@@ -70,14 +70,14 @@ export function MemberModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-[#1A2E26]/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Pilih atau Daftar Member Pelanggan"
     >
-      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
+      <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl sm:rounded-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#E5E7EB] px-6 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB] px-5 py-3.5 sm:px-6 sm:py-4">
           <div>
             <h3 className="text-base font-semibold text-[#1A2E26]">Member Pelanggan</h3>
             <p className="mt-0.5 text-xs text-[#6B7280]">
@@ -95,7 +95,7 @@ export function MemberModal({
         </div>
 
         {/* Mode Switcher Tabs */}
-        <div className="border-b border-[#E5E7EB] px-6 py-3">
+        <div className="shrink-0 border-b border-[#E5E7EB] px-5 py-3 sm:px-6">
           <div role="tablist" className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F4F6F5] p-1">
             <button
               type="button"
@@ -129,7 +129,7 @@ export function MemberModal({
         </div>
 
         {activeTab === 'select' ? (
-          <div className="p-6">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] [-webkit-overflow-scrolling:touch] sm:p-6">
             <div className="relative">
               <Search
                 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]"
@@ -194,7 +194,11 @@ export function MemberModal({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleRegister} className="space-y-4 p-6" noValidate>
+          <form
+            onSubmit={handleRegister}
+            className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] [-webkit-overflow-scrolling:touch] sm:p-6"
+            noValidate
+          >
             {errorMsg && (
               <p role="alert" className="rounded-xl bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#B91C1C]">
                 {errorMsg}

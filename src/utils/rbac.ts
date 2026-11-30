@@ -44,7 +44,7 @@ export const NAV_ITEMS: NavItemConfig[] = [
   },
   {
     id: 'purchasing',
-    label: 'Pembelian',
+    label: 'Keuangan',
     allowedRoles: ['owner', 'manager'],
   },
   {

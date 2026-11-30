@@ -1523,6 +1523,29 @@ EXCEPTION
 END;
 $$;
 
+-- 10f. Ambil daftar email Owner aktif untuk tujuan notifikasi keamanan login (hanya mengembalikan kolom email)
+CREATE OR REPLACE FUNCTION public.get_owner_alert_emails()
+RETURNS TABLE(email text)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT public.is_active_employee() THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT DISTINCT lower(trim(e.email)) AS email
+  FROM public.employees e
+  WHERE e.role = 'owner'
+    AND e.is_active = true
+    AND e.email IS NOT NULL
+    AND position('@' IN trim(e.email)) > 1
+  ORDER BY 1;
+END;
+$$;
+
 -- Izinkan eksekusi fungsi helper & RPC oleh anon/authenticated (validasi role dilakukan di dalam fungsi)
 GRANT EXECUTE ON FUNCTION public.get_app_session_token() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_current_employee_role() TO anon, authenticated;
@@ -1544,6 +1567,7 @@ GRANT EXECUTE ON FUNCTION public.get_pos_store_settings() TO anon, authenticated
 GRANT EXECUTE ON FUNCTION public.next_order_number() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.checkout_order_atomic(jsonb) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cancel_order_atomic(uuid, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_owner_alert_emails() TO anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- 11. STRICT RLS PER-ROLE (OWNER vs MANAGER vs CASHIER)

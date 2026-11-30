@@ -419,3 +419,76 @@ export async function persistCustomerToSupabase(
     };
   }
 }
+
+/**
+ * Persists a historical migrated order (from Excel import) directly into `orders` + `order_items`
+ * while preserving `created_at` and WITHOUT modifying current inventory stock or member points.
+ */
+export async function persistImportedOrderToSupabase(
+  order: OrderRecord,
+  enableSupabaseSync = false
+): Promise<SupabaseSyncStatus> {
+  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase) {
+    return { mode: 'local', synced: true, orderNumber: order.order_number };
+  }
+
+  try {
+    const { data: insertedOrder, error: orderError } = await supabase
+      .from('orders')
+      .insert({
+        order_number: order.order_number,
+        cashier_id: isUuid(order.cashier_id) ? order.cashier_id : null,
+        cashier_name: order.cashier_name,
+        customer_id: isUuid(order.customer_id) ? order.customer_id : null,
+        customer_name: order.customer_name,
+        order_type: order.order_type,
+        table_number: order.table_number,
+        subtotal: order.subtotal,
+        discount_amount: order.discount_amount,
+        tax_amount: order.tax_amount,
+        total_amount: order.total_amount,
+        payment_method: order.payment_method,
+        status: order.status,
+        notes: order.notes,
+        created_at: order.created_at,
+      })
+      .select('id')
+      .single();
+
+    if (orderError || !insertedOrder) {
+      return {
+        mode: 'supabase',
+        synced: false,
+        error: orderError?.message || 'Gagal menyimpan pesanan migrasi ke Supabase.',
+      };
+    }
+
+    if (order.items.length > 0) {
+      const itemRows = order.items.map((item) => ({
+        order_id: insertedOrder.id,
+        menu_id: isUuid(item.menu_id) ? item.menu_id : null,
+        menu_name: item.menu_name,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+        unit_hpp: item.unit_hpp ?? 0,
+        subtotal: item.subtotal,
+        notes: item.notes ?? null,
+      }));
+      await supabase.from('order_items').insert(itemRows);
+    }
+
+    return {
+      mode: 'supabase',
+      synced: true,
+      id: String(insertedOrder.id),
+      orderNumber: order.order_number,
+    };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menyinkronkan pesanan migrasi.',
+    };
+  }
+}
+

@@ -4,10 +4,13 @@ import { sanitizeSpreadsheetText } from './ooxmlWriter';
 import {
   buildInventoryExcelData,
   buildMenuHppExcelData,
+  buildMonthlyOwnerReportData,
   buildOrdersExcelData,
   buildPurchasingExcelData,
   buildStockOpnameExcelData,
+  createCsvContent,
   createExcelWorkbook,
+  getCsvFileName,
   isIsoDateInRange,
   resolvePeriodDateRange,
 } from './excelExport';
@@ -53,7 +56,7 @@ test('isIsoDateInRange enforces inclusive start/end boundaries', () => {
   assert.equal(isIsoDateInRange('2026-12-01', '', ''), true);
 });
 
-test('buildOrdersExcelData filters orders by date period and generates valid .xlsx bytes', () => {
+test('buildOrdersExcelData filters orders by date period and generates valid .xlsx and .csv', () => {
   const allData = buildOrdersExcelData({
     orders: INITIAL_ORDERS,
     startDate: '',
@@ -63,6 +66,7 @@ test('buildOrdersExcelData filters orders by date period and generates valid .xl
   assert.equal(allData.recordCount, INITIAL_ORDERS.length);
   assert.equal(allData.sheets.length, 3);
   assert.match(allData.fileName, /^BrewFlow_Coffee_Pesanan_Semua_Periode\.xlsx$/);
+  assert.equal(getCsvFileName(allData.fileName), 'BrewFlow_Coffee_Pesanan_Semua_Periode.csv');
 
   // Filter out all records using a distant past range
   const emptyPeriod = buildOrdersExcelData({
@@ -83,6 +87,22 @@ test('buildOrdersExcelData filters orders by date period and generates valid .xl
   assert.ok(textView.includes('xl/worksheets/sheet1.xml'));
   assert.equal(sanitizeSpreadsheetText('=CMD|calc'), "'=CMD|calc");
   assert.equal(sanitizeSpreadsheetText('Normal Kopi'), 'Normal Kopi');
+
+  // Verify UTF-8 BOM CSV output and formula neutralization
+  const csv = createCsvContent({
+    fileName: 'Test.xlsx',
+    recordCount: 1,
+    summaryText: '1',
+    sheets: [
+      {
+        name: 'Sheet1',
+        rows: [{ Item: '=HYPERLINK("evil")', Harga: 25000, Catatan: 'Kopi, Susu' }],
+      },
+    ],
+  });
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.ok(csv.includes("'=HYPERLINK(\"\"evil\"\")"));
+  assert.ok(csv.includes('"Kopi, Susu"'));
 });
 
 test('buildMenuHppExcelData enforces Owner RBAC by stripping HPP & BOM sheets when includeHpp is false', () => {
@@ -140,4 +160,41 @@ test('buildInventoryExcelData, buildPurchasingExcelData, and buildStockOpnameExc
   });
   assert.equal(opnameData.sheets.length, 3);
   assert.equal(opnameData.recordCount, INITIAL_OPNAME_LOGS.length);
+});
+
+test('buildMonthlyOwnerReportData produces 5-sheet monthly financial + stock report', () => {
+  const now = new Date();
+  const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const report = buildMonthlyOwnerReportData({
+    yearMonth: ym,
+    orders: INITIAL_ORDERS,
+    menus: INITIAL_MENUS,
+    inventory: INITIAL_INVENTORY,
+    purchases: INITIAL_PURCHASES,
+    opnameLogs: INITIAL_OPNAME_LOGS,
+    employeeAllowances: [
+      {
+        id: 'al-test',
+        employee_id: 'emp-1',
+        employee_name: 'Dimas Pratama',
+        menu_id: INITIAL_MENUS[0].id,
+        menu_name: INITIAL_MENUS[0].name,
+        category_kind: 'drink',
+        quantity: 1,
+        unit_hpp: 7500,
+        total_hpp: 7500,
+        selling_price_value: 28000,
+        recorded_by_name: 'Owner BrewFlow',
+        consumed_at: now.toISOString(),
+      },
+    ],
+    shopName: 'BrewFlow Coffee',
+  });
+
+  assert.equal(report.payload.sheets.length, 5);
+  assert.equal(report.metrics.employeeAllowanceCount, 1);
+  assert.equal(report.metrics.employeeAllowanceHppCost, 7500);
+  assert.equal(report.metrics.totalInventoryItems, INITIAL_INVENTORY.length);
+  assert.ok(report.metrics.totalStockValuation > 0);
+  assert.match(report.payload.fileName, /Laporan_Bulanan_/);
 });

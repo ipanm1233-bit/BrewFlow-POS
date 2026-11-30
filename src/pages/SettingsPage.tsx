@@ -1,43 +1,28 @@
 import React, { useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  Bluetooth,
   CalendarClock,
   CheckCircle2,
   Coffee,
   ImagePlus,
   Lock,
   MessageSquare,
-  Monitor,
   Percent,
   Printer,
   Send,
   Store,
   Terminal,
   Trash2,
-  Usb,
-  Wifi,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { PrintableReceipt } from '../components/common/PrintableReceipt';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import {
-  connectBluetoothThermalPrinter,
-  connectSerialThermalPrinter,
-  disconnectBluetoothThermalPrinter,
-  getActiveHardwareStatus,
-  isRunningInIframe,
-  isWebBluetoothSupported,
-  isWebSerialSupported,
-  printOrderReceipt,
-} from '../services/thermalPrinterService';
+import { printOrderReceipt } from '../services/thermalPrinterService';
 import type {
   ItemCategoryType,
   OpnameFrequency,
   OrderRecord,
   StoreSettings,
-  ThermalPrinterConnectionType,
   WhatsAppEventType,
 } from '../types';
 import { formatDateTime } from '../utils/format';
@@ -72,9 +57,7 @@ export function SettingsPage() {
 
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'store' | 'printer' | 'schedule' | 'whatsapp'>(
-    'store'
-  );
+  const [activeTab, setActiveTab] = useState<'store' | 'schedule' | 'whatsapp'>('store');
   const [deletingSchedule, setDeletingSchedule] = useState<{ id: string; title: string } | null>(
     null
   );
@@ -106,34 +89,6 @@ export function SettingsPage() {
     Boolean(settings.receiptShowCustomerService)
   );
   const [logoError, setLogoError] = useState<string | null>(null);
-
-  // Thermal Printer Hardware Sync State (Owner & Manager)
-  const [printerConnectionType, setPrinterConnectionType] =
-    useState<ThermalPrinterConnectionType>(settings.printerConnectionType ?? 'browser');
-  const [printerDeviceName, setPrinterDeviceName] = useState(settings.printerDeviceName ?? '');
-  const [printerNetworkIp, setPrinterNetworkIp] = useState(
-    settings.printerNetworkIp ?? '192.168.1.100'
-  );
-  const [printerNetworkPort, setPrinterNetworkPort] = useState(
-    String(settings.printerNetworkPort ?? 9100)
-  );
-  const [printerNetworkBridgeUrl, setPrinterNetworkBridgeUrl] = useState(
-    settings.printerNetworkBridgeUrl ?? 'http://localhost:8765/print'
-  );
-  const [printerBaudRate, setPrinterBaudRate] = useState(String(settings.printerBaudRate ?? 9600));
-  const [printerAutoCut, setPrinterAutoCut] = useState(Boolean(settings.printerAutoCut));
-  const [printerOpenCashDrawer, setPrinterOpenCashDrawer] = useState(
-    Boolean(settings.printerOpenCashDrawer)
-  );
-  const [printerAutoPrintAfterPayment, setPrinterAutoPrintAfterPayment] = useState(
-    Boolean(settings.printerAutoPrintAfterPayment)
-  );
-  const [printerCopies, setPrinterCopies] = useState(String(settings.printerCopies ?? 1));
-  const [printerStatusMsg, setPrinterStatusMsg] = useState<{
-    ok: boolean;
-    text: string;
-  } | null>(null);
-  const [hwStatusTick, setHwStatusTick] = useState(0);
   const [testingPrint, setTestingPrint] = useState(false);
 
   // Schedule form (Owner-only)
@@ -156,20 +111,13 @@ export function SettingsPage() {
 
   const [savedToast, setSavedToast] = useState<string | null>(null);
 
-  // RBAC: Manager can access 'store' and 'printer'; only Owner can access 'schedule' and 'whatsapp'
+  // RBAC: Manager can access 'store'; only Owner can access 'schedule' and 'whatsapp'
   const effectiveTab =
     !canSeeOpnameScheduleSettings && (activeTab === 'schedule' || activeTab === 'whatsapp')
       ? 'store'
       : activeTab;
 
   const parsedTaxPercent = Math.max(0, Math.min(100, Number(taxPercent) || 0));
-  const parsedPort = Math.max(1, Math.min(65535, Number(printerNetworkPort) || 9100));
-  const parsedBaud = Number(printerBaudRate) || 9600;
-  const parsedCopies = Math.max(1, Math.min(3, Number(printerCopies) || 1));
-
-  // Read live hardware pairing state (re-read when hwStatusTick changes)
-  void hwStatusTick;
-  const hwStatus = getActiveHardwareStatus();
   const dueScheduleIdSet = new Set(dueOpnameSchedules.map((s) => s.id));
 
   const draftPreviewSettings: StoreSettings = {
@@ -189,16 +137,6 @@ export function SettingsPage() {
     receiptShowCashierAndTable,
     receiptShowMemberInfo,
     receiptShowCustomerService,
-    printerConnectionType,
-    printerDeviceName,
-    printerNetworkIp,
-    printerNetworkPort: parsedPort,
-    printerNetworkBridgeUrl,
-    printerBaudRate: parsedBaud,
-    printerAutoCut,
-    printerOpenCashDrawer,
-    printerAutoPrintAfterPayment,
-    printerCopies: parsedCopies,
   };
 
   const sampleSubtotal = 88000;
@@ -298,51 +236,6 @@ export function SettingsPage() {
     );
   };
 
-  const handleSavePrinterSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await updateSettings(
-      {
-        receiptPaperWidth,
-        printerConnectionType,
-        printerDeviceName: printerDeviceName.trim(),
-        printerNetworkIp: printerNetworkIp.trim() || '192.168.1.100',
-        printerNetworkPort: parsedPort,
-        printerNetworkBridgeUrl: printerNetworkBridgeUrl.trim(),
-        printerBaudRate: parsedBaud,
-        printerAutoCut,
-        printerOpenCashDrawer,
-        printerAutoPrintAfterPayment,
-        printerCopies: parsedCopies,
-      },
-      liveSupabaseEnabled
-    );
-    notifySaved('Konfigurasi koneksi printer thermal & sinkronisasi ESC/POS berhasil disimpan.');
-  };
-
-  const handleConnectBluetooth = async () => {
-    const res = await connectBluetoothThermalPrinter();
-    if (res.ok && res.deviceName) {
-      setPrinterDeviceName(res.deviceName);
-    }
-    setPrinterStatusMsg({ ok: res.ok, text: res.message });
-    setHwStatusTick((t) => t + 1);
-  };
-
-  const handleDisconnectBluetooth = () => {
-    disconnectBluetoothThermalPrinter();
-    setPrinterStatusMsg({ ok: true, text: 'Koneksi Bluetooth printer thermal diputus.' });
-    setHwStatusTick((t) => t + 1);
-  };
-
-  const handleConnectSerial = async () => {
-    const res = await connectSerialThermalPrinter(parsedBaud);
-    if (res.ok && res.deviceName) {
-      setPrinterDeviceName(res.deviceName);
-    }
-    setPrinterStatusMsg({ ok: res.ok, text: res.message });
-    setHwStatusTick((t) => t + 1);
-  };
-
   const handleTestThermalPrint = async () => {
     setTestingPrint(true);
     const res = await printOrderReceipt(draftPreviewSettings, samplePreviewOrder, {
@@ -351,7 +244,7 @@ export function SettingsPage() {
       pointsEarned: Math.floor(sampleTotal / 10000),
     });
     setTestingPrint(false);
-    setPrinterStatusMsg({ ok: res.ok, text: res.message });
+    notifySaved(res.message);
   };
 
   const handleCreateSchedule = async (e: React.FormEvent) => {
@@ -434,8 +327,8 @@ export function SettingsPage() {
           <h1 className="text-xl font-semibold text-[#1A2E26]">Pengaturan Sistem</h1>
           <p className="mt-0.5 text-sm text-[#6B7280]">
             {canSeeOpnameScheduleSettings
-              ? 'Atur profil & logo toko, pajak kasir, sinkronisasi printer thermal, jadwal opname, dan WhatsApp.'
-              : 'Atur profil & logo toko, pajak kasir, format struk, dan koneksi printer thermal.'}
+              ? 'Atur profil & logo toko, pajak kasir, format struk, jadwal opname, dan WhatsApp.'
+              : 'Atur profil & logo toko, pajak kasir, dan format struk pembayaran.'}
           </p>
         </div>
 
@@ -457,21 +350,6 @@ export function SettingsPage() {
           >
             <Store className="h-3.5 w-3.5" />
             <span>Toko, Pajak &amp; Struk</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={effectiveTab === 'printer'}
-            onClick={() => setActiveTab('printer')}
-            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-              effectiveTab === 'printer'
-                ? 'bg-[#E6F5EE] text-[#109A58]'
-                : 'text-[#6B7280] hover:text-[#1A2E26]'
-            }`}
-          >
-            <Printer className="h-3.5 w-3.5" />
-            <span>Printer Thermal</span>
           </button>
 
           {canSeeOpnameScheduleSettings && (
@@ -824,6 +702,15 @@ export function SettingsPage() {
                 </label>
               </div>
 
+              <div className="flex items-start gap-2.5 rounded-xl border border-[#109A58]/20 bg-[#E6F5EE]/60 px-3.5 py-2.5 text-xs text-[#1A2E26]">
+                <Printer className="mt-0.5 h-4 w-4 shrink-0 text-[#109A58]" />
+                <p>
+                  Koneksi perangkat <strong>Printer Thermal (Bluetooth / USB / WiFi)</strong> kini
+                  tersedia langsung melalui tombol <strong>Printer di Top Bar</strong> atas sehingga
+                  dapat diatur dengan cepat oleh Owner, Manager, maupun Kasir.
+                </p>
+              </div>
+
               <div className="flex justify-end pt-2">
                 <button
                   type="submit"
@@ -847,485 +734,15 @@ export function SettingsPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => void handleTestThermalPrint()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#E6F5EE] px-4 text-xs font-semibold text-[#109A58] transition-colors hover:bg-[#D5EFE2] whitespace-nowrap"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>Test Print Struk</span>
-                </button>
-              </div>
-
-              <div className="rounded-2xl bg-[#F4F6F5] p-4">
-                <PrintableReceipt
-                  settings={draftPreviewSettings}
-                  order={samplePreviewOrder}
-                  cashReceived={100000}
-                  cashChange={Math.max(0, 100000 - sampleTotal)}
-                  pointsEarned={Math.floor(sampleTotal / 10000)}
-                  isPrintTarget
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: Thermal Printer Hardware Integration (Bluetooth, WiFi/LAN, USB Serial, Driver OS) */}
-      {effectiveTab === 'printer' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <form onSubmit={handleSavePrinterSettings} className="space-y-5 lg:col-span-7">
-            <section className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-6 space-y-5">
-              <div>
-                <h2 className="text-base font-semibold text-[#1A2E26]">
-                  Sinkronisasi Mesin Printer Thermal (ESC/POS)
-                </h2>
-                <p className="mt-0.5 text-xs text-[#6B7280]">
-                  Hubungkan printer thermal 58mm/80mm (Epson, Xprinter, Panda, Blueprint, Rongta,
-                  Eppos) menggunakan Bluetooth, jaringan WiFi/LAN, USB Serial, atau driver OS.
-                </p>
-              </div>
-
-              {/* Connection Mode Grid */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {[
-                  {
-                    id: 'bluetooth' as const,
-                    title: 'Bluetooth (BLE)',
-                    desc: 'Pairing langsung tanpa kabel ke printer thermal Bluetooth.',
-                    icon: Bluetooth,
-                  },
-                  {
-                    id: 'network' as const,
-                    title: 'Jaringan WiFi / LAN',
-                    desc: 'Cetak via IP Address & Port 9100 (Print Bridge / LAN).',
-                    icon: Wifi,
-                  },
-                  {
-                    id: 'usb_serial' as const,
-                    title: 'USB / Serial (ESC/POS)',
-                    desc: 'Koneksi kabel USB langsung via Web Serial API.',
-                    icon: Usb,
-                  },
-                  {
-                    id: 'browser' as const,
-                    title: 'Browser / Driver OS',
-                    desc: 'Gunakan driver printer Windows, macOS, atau Android.',
-                    icon: Monitor,
-                  },
-                ].map((opt) => {
-                  const Icon = opt.icon;
-                  const active = printerConnectionType === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-testid={`printer-mode-${opt.id}`}
-                      onClick={() => {
-                        setPrinterConnectionType(opt.id);
-                        setPrinterStatusMsg(null);
-                      }}
-                      className={`flex items-start gap-3 rounded-2xl border p-4 text-left transition-colors ${
-                        active
-                          ? 'border-[#109A58] bg-[#E6F5EE]/60'
-                          : 'border-[#E5E7EB] bg-[#FFFFFF] hover:border-[#109A58]/40'
-                      }`}
-                    >
-                      <div
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                          active
-                            ? 'bg-[#109A58] text-white'
-                            : 'bg-[#F4F6F5] text-[#6B7280]'
-                        }`}
-                      >
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[#1A2E26]">{opt.title}</p>
-                        <p className="mt-0.5 text-[11px] leading-relaxed text-[#6B7280]">
-                          {opt.desc}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Iframe Permissions-Policy Warning for Web Bluetooth & Web Serial */}
-              {isRunningInIframe() &&
-                (printerConnectionType === 'bluetooth' ||
-                  printerConnectionType === 'usb_serial') && (
-                  <div
-                    data-testid="printer-iframe-notice"
-                    className="rounded-2xl border border-[#F59E0B]/40 bg-[#FFFBEB] p-4 text-xs text-[#92400E]"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D97706]" />
-                      <div className="space-y-1.5">
-                        <p className="font-semibold text-[#78350F]">
-                          Catatan Keamanan Browser (Mode Preview / Iframe)
-                        </p>
-                        <p className="leading-relaxed">
-                          Chrome &amp; Edge memblokir akses langsung{' '}
-                          <strong>Web Bluetooth / Web Serial</strong> di dalam frame preview
-                          (muncul error <em>&ldquo;Failed to execute requestDevice/requestPort&rdquo;</em>
-                          ). Untuk pairing Bluetooth/USB langsung, buka URL aplikasi ini di{' '}
-                          <strong>tab browser penuh (HTTPS)</strong>, atau gunakan mode alternatif
-                          di bawah:
-                        </p>
-                        <div className="flex flex-wrap gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => setPrinterConnectionType('browser')}
-                            className="rounded-full bg-[#109A58] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#0D8A4E]"
-                          >
-                            Beralih ke Driver OS / Browser
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPrinterConnectionType('network')}
-                            className="rounded-full border border-[#D97706]/40 bg-white px-3 py-1 text-[11px] font-semibold text-[#92400E] hover:bg-[#FEF3C7]"
-                          >
-                            Gunakan WiFi / LAN (Port 9100)
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-              {/* Channel-Specific Configuration */}
-              {printerConnectionType === 'bluetooth' && (
-                <div className="space-y-3 rounded-2xl border border-[#E5E7EB] bg-[#F4F6F5]/70 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-semibold text-[#1A2E26]">
-                        Pairing Printer Thermal Bluetooth (GATT BLE)
-                      </p>
-                      <p className="text-[11px] text-[#6B7280]">
-                        {isWebBluetoothSupported()
-                          ? 'Browser mendukung Web Bluetooth. Pastikan Bluetooth printer menyala.'
-                          : 'Browser saat ini tidak mengekspos Web Bluetooth. Gunakan Chrome/Edge desktop atau Android.'}
-                      </p>
-                    </div>
-                    <span
-                      data-testid="printer-bt-status"
-                      className={`rounded-full px-3 py-1 text-[11px] font-semibold ${
-                        hwStatus.bluetoothConnected
-                          ? 'bg-[#E6F5EE] text-[#109A58]'
-                          : 'bg-white text-[#6B7280]'
-                      }`}
-                    >
-                      {hwStatus.bluetoothConnected
-                        ? `Terhubung: ${hwStatus.bluetoothName || 'Printer BLE'}`
-                        : 'Belum Terhubung'}
-                    </span>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="printer-device-name"
-                      className="block text-xs font-semibold text-[#1A2E26]"
-                    >
-                      Nama Perangkat Printer Tersimpan
-                    </label>
-                    <input
-                      id="printer-device-name"
-                      type="text"
-                      value={printerDeviceName}
-                      onChange={(e) => setPrinterDeviceName(e.target.value)}
-                      placeholder="Misal: RPP02N / Xprinter-58BT / BlueTooth Printer"
-                      className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleConnectBluetooth()}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#109A58] px-4 text-xs font-semibold text-white hover:bg-[#0D8A4E]"
-                    >
-                      <Bluetooth className="h-3.5 w-3.5" />
-                      <span>Cari &amp; Hubungkan Bluetooth</span>
-                    </button>
-                    {hwStatus.bluetoothConnected && (
-                      <button
-                        type="button"
-                        onClick={handleDisconnectBluetooth}
-                        className="inline-flex h-9 items-center rounded-full border border-[#E5E7EB] bg-white px-4 text-xs font-semibold text-[#6B7280] hover:text-[#EF4444]"
-                      >
-                        Putuskan Koneksi
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {printerConnectionType === 'network' && (
-                <div className="space-y-3 rounded-2xl border border-[#E5E7EB] bg-[#F4F6F5]/70 p-4">
-                  <p className="text-xs font-semibold text-[#1A2E26]">
-                    Konfigurasi Jaringan WiFi / LAN (TCP/IP Port 9100)
-                  </p>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div className="sm:col-span-2">
-                      <label
-                        htmlFor="printer-ip"
-                        className="block text-xs font-medium text-[#6B7280]"
-                      >
-                        IP Address Printer Thermal
-                      </label>
-                      <input
-                        id="printer-ip"
-                        type="text"
-                        value={printerNetworkIp}
-                        onChange={(e) => setPrinterNetworkIp(e.target.value)}
-                        placeholder="192.168.1.100"
-                        className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 font-mono text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="printer-port"
-                        className="block text-xs font-medium text-[#6B7280]"
-                      >
-                        Port TCP
-                      </label>
-                      <input
-                        id="printer-port"
-                        type="number"
-                        min={1}
-                        max={65535}
-                        value={printerNetworkPort}
-                        onChange={(e) => setPrinterNetworkPort(e.target.value)}
-                        className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 font-mono text-xs text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="printer-bridge"
-                      className="block text-xs font-medium text-[#6B7280]"
-                    >
-                      Endpoint Local Print Bridge / Gateway HTTP (untuk mengirim payload ESC/POS ke
-                      LAN)
-                    </label>
-                    <input
-                      id="printer-bridge"
-                      type="url"
-                      value={printerNetworkBridgeUrl}
-                      onChange={(e) => setPrinterNetworkBridgeUrl(e.target.value)}
-                      placeholder="http://localhost:8765/print"
-                      className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 font-mono text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {printerConnectionType === 'usb_serial' && (
-                <div className="space-y-3 rounded-2xl border border-[#E5E7EB] bg-[#F4F6F5]/70 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-semibold text-[#1A2E26]">
-                        Koneksi Kabel USB / Serial ESC/POS
-                      </p>
-                      <p className="text-[11px] text-[#6B7280]">
-                        {isWebSerialSupported()
-                          ? 'Web Serial API siap digunakan untuk printer kasir USB.'
-                          : 'Browser belum mendukung Web Serial API. Gunakan Chrome/Edge desktop.'}
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-[#6B7280]">
-                      {hwStatus.serialConnected ? 'Port Terhubung' : 'Belum Terhubung'}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-end gap-3">
-                    <div className="w-44">
-                      <label
-                        htmlFor="printer-baud"
-                        className="block text-xs font-medium text-[#6B7280]"
-                      >
-                        Baud Rate
-                      </label>
-                      <select
-                        id="printer-baud"
-                        value={printerBaudRate}
-                        onChange={(e) => setPrinterBaudRate(e.target.value)}
-                        className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                      >
-                        <option value="9600">9600 bps (Standar)</option>
-                        <option value="19200">19200 bps</option>
-                        <option value="38400">38400 bps</option>
-                        <option value="115200">115200 bps (Cepat)</option>
-                      </select>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleConnectSerial()}
-                      className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#109A58] px-4 text-xs font-semibold text-white hover:bg-[#0D8A4E]"
-                    >
-                      <Usb className="h-3.5 w-3.5" />
-                      <span>Pilih Port USB / Serial</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {printerConnectionType === 'browser' && (
-                <div className="rounded-2xl border border-[#E5E7EB] bg-[#F4F6F5]/70 p-4 text-xs text-[#6B7280]">
-                  Mode <strong className="text-[#1A2E26]">Browser / Driver OS</strong> kompatibel
-                  dengan seluruh mesin printer thermal yang sudah terpasang di sistem operasi
-                  (Windows, macOS, Android, iPadOS) melalui layout cetak thermal otomatis.
-                </div>
-              )}
-
-              {/* Hardware Behavior & Paper Controls */}
-              <div className="space-y-4 border-t border-[#E5E7EB] pt-4">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="printer-paper-width"
-                      className="block text-xs font-semibold text-[#1A2E26]"
-                    >
-                      Lebar Kertas Thermal
-                    </label>
-                    <select
-                      id="printer-paper-width"
-                      value={receiptPaperWidth}
-                      onChange={(e) => setReceiptPaperWidth(e.target.value as '58mm' | '80mm')}
-                      className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                    >
-                      <option value="58mm">58 mm (32 karakter / baris)</option>
-                      <option value="80mm">80 mm (48 karakter / baris)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="printer-copies"
-                      className="block text-xs font-semibold text-[#1A2E26]"
-                    >
-                      Jumlah Salinan Cetak
-                    </label>
-                    <select
-                      id="printer-copies"
-                      value={printerCopies}
-                      onChange={(e) => setPrinterCopies(e.target.value)}
-                      className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                    >
-                      <option value="1">1 Salinan (Pelanggan)</option>
-                      <option value="2">2 Salinan (Pelanggan + Barista/Dapur)</option>
-                      <option value="3">3 Salinan</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="space-y-2.5 text-xs text-[#1A2E26]">
-                  <label className="flex items-center gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={printerAutoCut}
-                      onChange={(e) => setPrinterAutoCut(e.target.checked)}
-                      className="h-4 w-4 accent-[#109A58]"
-                    />
-                    <span>Aktifkan Auto-Cut Kertas otomatis (ESC/POS GS V)</span>
-                  </label>
-                  <label className="flex items-center gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={printerOpenCashDrawer}
-                      onChange={(e) => setPrinterOpenCashDrawer(e.target.checked)}
-                      className="h-4 w-4 accent-[#109A58]"
-                    />
-                    <span>Buka Laci Kasir otomatis (Cash Drawer RJ11 Kick Pulse)</span>
-                  </label>
-                  <label className="flex items-center gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={printerAutoPrintAfterPayment}
-                      onChange={(e) => setPrinterAutoPrintAfterPayment(e.target.checked)}
-                      className="h-4 w-4 accent-[#109A58]"
-                    />
-                    <span>Cetak struk otomatis langsung setelah pembayaran POS dikonfirmasi</span>
-                  </label>
-                </div>
-              </div>
-
-              {printerStatusMsg && (
-                <div
-                  role="status"
-                  data-testid="printer-status-message"
-                  className={`rounded-xl border px-4 py-3 text-xs font-medium ${
-                    printerStatusMsg.ok
-                      ? 'border-[#109A58]/30 bg-[#E6F5EE] text-[#109A58]'
-                      : 'border-[#F59E0B]/40 bg-[#FFFBEB] text-[#B45309]'
-                  }`}
-                >
-                  {printerStatusMsg.text}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
-                <button
-                  type="button"
                   disabled={testingPrint}
                   onClick={() => void handleTestThermalPrint()}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#E6F5EE] px-5 text-xs font-semibold text-[#109A58] transition-colors hover:bg-[#D5EFE2] disabled:opacity-50"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#E6F5EE] px-4 text-xs font-semibold text-[#109A58] transition-colors hover:bg-[#D5EFE2] whitespace-nowrap disabled:opacity-50"
                 >
                   <Printer className="h-3.5 w-3.5" />
-                  <span>{testingPrint ? 'Mengirim...' : 'Test Cetak ESC/POS'}</span>
-                </button>
-                <button
-                  type="submit"
-                  className="h-10 rounded-full bg-[#109A58] px-6 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E]"
-                >
-                  Simpan Pengaturan Printer
+                  <span>{testingPrint ? 'Mencetak...' : 'Test Print Struk'}</span>
                 </button>
               </div>
-            </section>
-          </form>
 
-          {/* Right Column: Active Printer Summary & Receipt Preview */}
-          <div className="lg:col-span-5 space-y-4">
-            <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-[#1A2E26]">Ringkasan Koneksi Aktif</h3>
-              <dl className="space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <dt className="text-[#6B7280]">Jalur Koneksi</dt>
-                  <dd className="font-semibold text-[#1A2E26]">
-                    {printerConnectionType === 'bluetooth'
-                      ? 'Bluetooth (BLE ESC/POS)'
-                      : printerConnectionType === 'network'
-                        ? `WiFi / LAN (${printerNetworkIp}:${parsedPort})`
-                        : printerConnectionType === 'usb_serial'
-                          ? `USB / Serial (${parsedBaud} bps)`
-                          : 'Browser / Driver OS'}
-                  </dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-[#6B7280]">Ukuran Kertas</dt>
-                  <dd className="font-semibold text-[#1A2E26]">{receiptPaperWidth}</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-[#6B7280]">Auto-Cut / Cash Drawer</dt>
-                  <dd className="font-semibold text-[#1A2E26]">
-                    {printerAutoCut ? 'Auto-Cut' : 'Manual'} ·{' '}
-                    {printerOpenCashDrawer ? 'Kick Drawer' : 'Nonaktif'}
-                  </dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-[#6B7280]">Salinan / Auto-Print</dt>
-                  <dd className="font-semibold text-[#1A2E26]">
-                    {parsedCopies}x · {printerAutoPrintAfterPayment ? 'Auto-Print Aktif' : 'Manual'}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-
-            <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5">
-              <h3 className="mb-3 text-sm font-semibold text-[#1A2E26]">
-                Preview Output Kertas {receiptPaperWidth}
-              </h3>
               <div className="rounded-2xl bg-[#F4F6F5] p-4">
                 <PrintableReceipt
                   settings={draftPreviewSettings}

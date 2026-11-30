@@ -44,15 +44,21 @@ export function PrintableReceipt({
       {/* Header / Brand Logo */}
       <div className="flex flex-col items-center text-center">
         {settings.receiptShowLogo && (
-          <div className="mb-2 flex h-12 w-12 items-center justify-center overflow-hidden rounded-xl border border-[#E5E7EB] bg-[#F4F6F5]">
+          <div
+            data-testid="receipt-logo-container"
+            className="mb-2 flex h-14 w-14 items-center justify-center overflow-hidden rounded-xl border border-[#D1D5DB] bg-[#FFFFFF] print:border-black/20"
+          >
             {settings.shopLogoUrl ? (
               <img
                 src={settings.shopLogoUrl}
                 alt={`Logo ${settings.shopName}`}
-                className="h-full w-full object-contain p-1"
+                loading="eager"
+                decoding="sync"
+                crossOrigin="anonymous"
+                className="block h-12 w-12 object-contain"
               />
             ) : (
-              <Coffee className="h-6 w-6 text-[#109A58]" strokeWidth={2.1} />
+              <Coffee className="block h-7 w-7 text-[#109A58] print:text-black" strokeWidth={2.2} />
             )}
           </div>
         )}
@@ -138,19 +144,22 @@ export function PrintableReceipt({
             <span className="tabular-nums">-{formatRupiah(order.discount_amount)}</span>
           </div>
         )}
-        {order.tax_amount > 0 || settings.taxEnabled ? (
-          <div className="flex justify-between gap-2">
+        {(order.voucher_discount_amount ?? 0) > 0 && (
+          <div className="flex justify-between text-[#EF4444]">
+            <span>Voucher{order.voucher_code ? ` (${order.voucher_code})` : ''}</span>
+            <span className="tabular-nums">
+              -{formatRupiah(order.voucher_discount_amount ?? 0)}
+            </span>
+          </div>
+        )}
+        {settings.taxEnabled && (
+          <div data-testid="receipt-tax-row" className="flex justify-between gap-2">
             <span className="min-w-0 text-[#6B7280]">
-              {settings.taxLabel || 'Pajak'} ({settings.taxEnabled ? `${settings.taxPercent}%` : '0%'})
+              {settings.taxLabel || 'Pajak'} ({settings.taxPercent}%)
             </span>
             <span className="shrink-0 whitespace-nowrap tabular-nums">
               {formatRupiah(order.tax_amount)}
             </span>
-          </div>
-        ) : (
-          <div className="flex justify-between gap-2 text-[10px] text-[#6B7280]">
-            <span>Pajak</span>
-            <span className="shrink-0 whitespace-nowrap">Tidak dikenakan</span>
           </div>
         )}
 

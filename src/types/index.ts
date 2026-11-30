@@ -102,6 +102,12 @@ export interface MenuRecipeItem {
   quantity_needed: number;
 }
 
+export interface MenuBundleItem {
+  menu_id: string;
+  menu_name: string;
+  quantity: number;
+}
+
 export interface MenuItem {
   id: string;
   category_id: string;
@@ -112,6 +118,8 @@ export interface MenuItem {
   is_available: boolean;
   visual_tone: 'espresso' | 'latte' | 'matcha' | 'berry' | 'pastry' | 'savory' | 'chocolate' | 'citrus';
   recipes: MenuRecipeItem[];
+  is_bundle?: boolean;
+  bundle_items?: MenuBundleItem[];
 }
 
 export interface Customer {
@@ -166,12 +174,21 @@ export interface OrderRecord {
   created_at: string;
 }
 
+export type PurchaseChannel = 'offline' | 'marketplace';
+
 export interface PurchaseItemRecord {
   inventory_item_id: string | null;
   item_name: string;
   unit: string;
   quantity: number;
   unit_price: number;
+  /** Invoice-level packaging breakdown (auto-split to base stock unit & HPP) */
+  package_count?: number;
+  package_size?: number;
+  package_label?: string;
+  invoice_line_price?: number;
+  item_discount?: number;
+  net_line_total?: number;
 }
 
 export interface PurchaseRecord {
@@ -181,11 +198,67 @@ export interface PurchaseRecord {
   invoice_number: string;
   total_cost: number;
   payment_method?: ExpensePaymentMethod;
+  purchase_channel?: PurchaseChannel;
+  marketplace_name?: string;
+  subtotal_before_discount?: number;
+  total_item_discount?: number;
+  marketplace_voucher_discount?: number;
+  shipping_cost?: number;
+  service_fee?: number;
   notes?: string;
   purchased_by_name: string;
   purchase_date: string;
   items: PurchaseItemRecord[];
 }
+
+export type FinanceIncomeCategoryId =
+  | 'investor'
+  | 'tambahan_modal'
+  | 'catering_event'
+  | 'penjualan_biji_merch'
+  | 'sewa_tempat_kolaborasi'
+  | 'pendapatan_lainnya';
+
+export interface FinanceIncomeRecord {
+  id: string;
+  category: FinanceIncomeCategoryId;
+  source_name: string;
+  reference_number: string;
+  amount: number;
+  payment_method: ExpensePaymentMethod;
+  notes?: string;
+  recorded_by_name: string;
+  income_date: string; // ISO string
+}
+
+export type AllowanceCategoryKind = 'food' | 'drink';
+
+export interface EmployeeAllowanceQuota {
+  employee_id: string;
+  daily_food_quota: number;
+  daily_drink_quota: number;
+  monthly_budget_limit?: number;
+  is_active: boolean;
+  updated_at: string;
+}
+
+export interface EmployeeAllowanceLog {
+  id: string;
+  employee_id: string;
+  employee_name: string;
+  menu_id: string;
+  menu_name: string;
+  category_kind: AllowanceCategoryKind;
+  quantity: number;
+  unit_hpp: number;
+  total_hpp: number;
+  selling_price_value: number;
+  notes?: string;
+  recorded_by_name: string;
+  consumed_at: string;
+}
+
+export type ExportFileFormat = 'xlsx' | 'csv';
 
 export interface StockOpnameSchedule {
   id: string;

@@ -15,14 +15,16 @@ import {
   RefreshCw,
   Trash2,
   Users,
+  UtensilsCrossed,
   Wallet,
   X,
 } from 'lucide-react';
 import { AccessDenied } from '../components/common/AccessDenied';
 import { ConfirmDialog, type ConfirmDialogVariant } from '../components/common/ConfirmDialog';
+import { EmployeeAllowancePanel } from '../components/employees/EmployeeAllowancePanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { DEFAULT_OWNER_ALERT_EMAIL } from '../services/loginAlertService';
+import { resolveRegisteredOwnerEmails } from '../services/loginAlertService';
 import type { EmploymentStatus, PageId, UserProfile, UserRole } from '../types';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import { normalizeEmail } from '../utils/googleAuth';
@@ -75,6 +77,14 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
     revokeAllEmployeeSessions,
     updateEmployeeRole,
   } = useStore();
+
+  // Tab state (Owner-only Employees vs Meal/Drink Allowance)
+  const [activeTab, setActiveTab] = useState<'list' | 'allowance'>('list');
+
+  const registeredOwnerEmailsLabel = useMemo(
+    () => resolveRegisteredOwnerEmails(employees, settings.ownerLoginAlertEmail).join(', '),
+    [employees, settings.ownerLoginAlertEmail]
+  );
 
   // Add employee form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -428,42 +438,86 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 p-4 lg:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-semibold text-[#1A2E26]">Karyawan &amp; Hak Akses Role</h1>
-            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#109A58]">
-              <Lock className="h-3.5 w-3.5" />
-              Khusus Owner
-            </span>
-          </div>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            Kelola tim barista, kasir, dan manager beserta shift kerja, gaji bulanan, status
-            kepegawaian, dan kontak darurat.
-          </p>
+      <div>
+        <div className="flex items-center gap-2">
+          <h1 className="text-xl font-semibold text-[#1A2E26]">Karyawan &amp; Hak Akses Role</h1>
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#109A58]">
+            <Lock className="h-3.5 w-3.5" />
+            Khusus Owner
+          </span>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={syncingEmployees}
-            onClick={() => void handleManualSyncEmployees()}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-3.5 py-2 text-xs font-semibold text-[#1A2E26] hover:border-[#109A58] hover:text-[#109A58] disabled:opacity-50 whitespace-nowrap"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncingEmployees ? 'animate-spin' : ''}`} />
-            <span>{syncingEmployees ? 'Menyinkronkan...' : 'Sinkronkan Supabase'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowAddForm((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#109A58] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0D8A4E] whitespace-nowrap"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Tambah Karyawan</span>
-          </button>
-        </div>
+        <p className="mt-0.5 text-sm text-[#6B7280]">
+          Kelola tim barista, kasir, dan manager beserta shift kerja, gaji bulanan, status
+          kepegawaian, dan kontak darurat.
+        </p>
       </div>
 
+      {/* Dedicated left-anchored tab bar so tab buttons never shift position on click */}
+      <div className="flex flex-wrap items-start justify-between gap-2 rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-1.5">
+        <div
+          role="tablist"
+          aria-label="Tab Karyawan dan Jatah Makan Minum"
+          className="inline-flex items-center gap-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="employees-tab-list"
+            aria-selected={activeTab === 'list'}
+            onClick={() => setActiveTab('list')}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'list'
+                ? 'bg-[#109A58] text-white shadow-xs'
+                : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>Daftar Karyawan</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="employees-tab-allowance"
+            aria-selected={activeTab === 'allowance'}
+            onClick={() => setActiveTab('allowance')}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'allowance'
+                ? 'bg-[#109A58] text-white shadow-xs'
+                : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+            }`}
+          >
+            <UtensilsCrossed className="h-3.5 w-3.5" />
+            <span>Jatah Makan &amp; Minum</span>
+          </button>
+        </div>
+
+        {activeTab === 'list' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={syncingEmployees}
+              onClick={() => void handleManualSyncEmployees()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-3.5 text-xs font-semibold text-[#1A2E26] hover:border-[#109A58] hover:text-[#109A58] disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingEmployees ? 'animate-spin' : ''}`} />
+              <span>{syncingEmployees ? 'Menyinkronkan...' : 'Sinkronkan Supabase'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddForm((prev) => !prev)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#109A58] px-4 text-xs font-semibold text-white hover:bg-[#0D8A4E] whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Tambah Karyawan</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {activeTab === 'allowance' ? (
+        <EmployeeAllowancePanel />
+      ) : (
+        <>
       {employeesSyncStatus === 'error' && employeesSyncError && (
         <div
           role="alert"
@@ -947,7 +1001,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                             onDoubleClick={() => startInlineEdit(emp, 'join_date')}
                             className="cursor-pointer text-[11px] text-[#6B7280] tabular-nums hover:text-[#109A58]"
                           >
-                            Gabung: {emp.join_date || emp.created_at.slice(0, 10)}
+                            Gabung: {emp.join_date || (emp.created_at ? emp.created_at.slice(0, 10) : '—')}
                           </span>
                         )}
                       </div>
@@ -1086,15 +1140,12 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
             </div>
             <div>
               <h2 className="text-sm font-semibold text-[#1A2E26]">
-                Konfirmasi Email Login Username (Khusus Owner)
+                Konfirmasi Email Aktivitas Login (Khusus Owner)
               </h2>
               <p className="mt-0.5 text-xs text-[#6B7280]">
-                Setiap login tanpa Google OAuth (menggunakan Username &amp; Kata Sandi) akan
-                mengirim email konfirmasi otomatis ke{' '}
-                <strong className="text-[#1A2E26]">
-                  {settings.ownerLoginAlertEmail || DEFAULT_OWNER_ALERT_EMAIL}
-                </strong>
-                .
+                Setiap login baru (Google, Email &amp; Sandi, maupun Username &amp; Sandi) otomatis
+                mengirim notifikasi email ke email Owner terdaftar di Data Karyawan:{' '}
+                <strong className="text-[#1A2E26]">{registeredOwnerEmailsLabel}</strong>.
               </p>
             </div>
           </div>
@@ -1104,19 +1155,21 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
         </div>
 
         <div className="rounded-xl border border-[#109A58]/20 bg-[#E6F5EE]/40 px-3.5 py-2.5 text-[11px] leading-relaxed text-[#1A2E26]">
-          <strong>Pengiriman Langsung via Sandi Aplikasi Google (Gmail SMTP):</strong> Cukup tambahkan{' '}
-          <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px]">GMAIL_USER</code>,{' '}
-          <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px]">GMAIL_APP_PASSWORD</code>{' '}
-          (16 karakter dari Google Account → Keamanan → Sandi Aplikasi), dan{' '}
-          <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px]">OWNER_ALERT_EMAIL</code>{' '}
-          di <strong>Vercel → Settings → Environment Variables</strong> lalu redeploy.
+          <strong>Pengiriman Otomatis ke Email Owner di Data Karyawan:</strong> Cukup pasang{' '}
+          <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px]">GMAIL_USER</code>{' '}
+          dan{' '}
+          <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px]">
+            GMAIL_APP_PASSWORD
+          </code>{' '}
+          (Sandi Aplikasi 16 karakter) di <strong>Vercel → Settings → Environment Variables</strong>
+          . Tujuan pengiriman otomatis mengikuti email akun ber-role <strong>Owner</strong> yang
+          aktif di tabel Data Karyawan.
         </div>
 
         {usernameLoginLogs.length === 0 ? (
           <p className="rounded-xl border border-dashed border-[#E5E7EB] bg-[#F4F6F5]/50 px-4 py-4 text-xs text-[#6B7280]">
-            Belum ada aktivitas login menggunakan username. Klik ikon pensil /{' '}
-            <strong>Atur username login</strong> pada baris karyawan di atas untuk menetapkan
-            username &amp; kata sandi.
+            Belum ada riwayat notifikasi login yang tercatat pada perangkat ini. Setiap aktivitas
+            login baru akan otomatis tercatat di sini dan dikirim ke email Owner terdaftar.
           </p>
         ) : (
           <div className="divide-y divide-[#E5E7EB] overflow-hidden rounded-xl border border-[#E5E7EB]">
@@ -1265,9 +1318,9 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                   </div>
                 </div>
                 <p className="text-[11px] leading-relaxed text-[#4B5563]">
-                  Kata sandi dienkripsi dengan hash satu arah. Setiap login menggunakan username ini
-                  otomatis mengirim email konfirmasi ke{' '}
-                  <strong>{settings.ownerLoginAlertEmail || DEFAULT_OWNER_ALERT_EMAIL}</strong>.
+                  Kata sandi dienkripsi dengan hash satu arah. Setiap login karyawan otomatis
+                  mengirim email konfirmasi ke email Owner terdaftar:{' '}
+                  <strong>{registeredOwnerEmailsLabel}</strong>.
                 </p>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#109A58]/15 pt-2.5">
                   <span className="text-[11px] text-[#4B5563]">
@@ -1491,6 +1544,8 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
           }
         }}
       />
+        </>
+      )}
     </div>
   );
 }

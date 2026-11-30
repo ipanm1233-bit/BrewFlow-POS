@@ -6,14 +6,22 @@ import {
   Building2,
   CheckCircle2,
   Filter,
+  LayoutDashboard,
   MessageCircle,
   Plus,
   ReceiptText,
   ShoppingBag,
+  ShoppingCart,
+  Store,
+  Tag,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
+import { ExcelImportModal } from '../components/common/ExcelImportModal';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
+import { FinanceDashboardSection } from '../components/finance/FinanceDashboardSection';
+import { FinanceIncomeSection } from '../components/finance/FinanceIncomeSection';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type {
@@ -21,10 +29,11 @@ import type {
   ExpensePaymentMethod,
   InventoryItem,
   ItemCategoryType,
+  PurchaseChannel,
   PurchaseItemRecord,
   PurchaseRecord,
 } from '../types';
-import { buildPurchasingExcelData } from '../utils/excelExport';
+import { buildFinanceExcelData } from '../utils/excelExport';
 import {
   EXPENSE_CATEGORIES,
   getDefaultExpenseCategoryForInventory,
@@ -33,11 +42,23 @@ import {
   getInventoryTypeForExpenseCategory,
   isInventoryLinkedExpenseCategory,
 } from '../utils/expenseCategories';
+import {
+  calculateFinanceDashboardMetrics,
+  type FinancePeriodPreset,
+} from '../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import {
   buildVendorOrderMessage,
   buildVendorWhatsAppUrl,
 } from '../utils/operationalNotifications';
+import { canViewFinancialProfit } from '../utils/rbac';
+import {
+  calculateInvoiceBreakdown,
+  getDefaultPackageLabelForUnit,
+  getDefaultPackageSizeForUnit,
+  MARKETPLACE_PLATFORMS,
+  toPurchaseItemRecords,
+} from '../utils/purchaseCalculations';
 
 const OTHER_INVENTORY_VALUE = '__other__';
 
@@ -67,8 +88,15 @@ interface DraftPurchaseLine {
   new_item_category: ItemCategoryType;
   custom_name: string;
   custom_unit: string;
+  /** Used for custom (non-inventory) expense lines */
   quantity: string;
   unit_price: string;
+  /** Invoice-based fields for inventory purchases (auto-split into base gramasi/ml & HPP) */
+  package_count: string;
+  package_size: string;
+  package_label: string;
+  invoice_line_price: string;
+  item_discount: string;
 }
 
 const PAYMENT_METHOD_LABELS: Record<ExpensePaymentMethod, string> = {
@@ -81,8 +109,12 @@ const PAYMENT_METHOD_LABELS: Record<ExpensePaymentMethod, string> = {
 export function PurchasingPage() {
   const { user, authMode } = useAuth();
   const {
+    orders,
+    menus,
     inventory,
     purchases,
+    financeIncomes,
+    employeeAllowances,
     vendors,
     restockRequests,
     prefilledPurchaseVendorId,
@@ -91,8 +123,44 @@ export function PurchasingPage() {
     settings,
     addInventoryItem,
     createPurchase,
+    addFinanceIncome,
+    deleteFinanceIncome,
   } = useStore();
   const liveSupabaseEnabled = authMode === 'supabase';
+  const isOwner = user ? canViewFinancialProfit(user.role) : false;
+
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'income' | 'purchasing'>('dashboard');
+  const [financePeriodPreset, setFinancePeriodPreset] = useState<FinancePeriodPreset>('month');
+  const [financeCustomMonth, setFinanceCustomMonth] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
+
+  const financeMetrics = useMemo(
+    () =>
+      calculateFinanceDashboardMetrics({
+        orders,
+        purchases,
+        financeIncomes,
+        inventory,
+        menus,
+        employeeAllowances,
+        periodFilter: {
+          preset: financePeriodPreset,
+          customMonth: financePeriodPreset === 'custom_month' ? financeCustomMonth : undefined,
+        },
+      }),
+    [
+      orders,
+      purchases,
+      financeIncomes,
+      inventory,
+      menus,
+      employeeAllowances,
+      financePeriodPreset,
+      financeCustomMonth,
+    ]
+  );
 
   const inventoryById = useMemo(
     () => new Map(inventory.map((i) => [i.id, i])),
@@ -101,6 +169,11 @@ export function PurchasingPage() {
 
   const [expenseCategory, setExpenseCategory] =
     useState<ExpenseCategoryId>('pembelian_bahan_baku');
+  const [purchaseChannel, setPurchaseChannel] = useState<PurchaseChannel>('offline');
+  const [marketplaceName, setMarketplaceName] = useState<string>(MARKETPLACE_PLATFORMS[0]);
+  const [marketplaceVoucher, setMarketplaceVoucher] = useState<string>('');
+  const [shippingCost, setShippingCost] = useState<string>('');
+  const [serviceFee, setServiceFee] = useState<string>('');
   const [supplierName, setSupplierName] = useState('');
   const [selectedVendorId, setSelectedVendorId] = useState<string>('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
@@ -152,6 +225,12 @@ export function PurchasingPage() {
       const candidates = pool.length > 0 ? pool : inventory;
       const usedIds = new Set((preferUnusedFrom ?? []).map((l) => l.inventory_item_id));
       const picked = candidates.find((i) => !usedIds.has(i.id)) ?? candidates[0];
+      const baseUnit = picked?.unit ?? defaultInvUnit;
+      const defaultPkgSize = getDefaultPackageSizeForUnit(baseUnit);
+      const defaultInvoicePrice =
+        picked && picked.last_purchase_price > 0
+          ? String(Math.round(picked.last_purchase_price * defaultPkgSize))
+          : '';
       return {
         rowId,
         mode: 'inventory',
@@ -162,9 +241,14 @@ export function PurchasingPage() {
         new_item_min_stock: defaultInvCategory === 'asset' ? '0' : '10',
         new_item_category: defaultInvCategory,
         custom_name: '',
-        custom_unit: picked?.unit ?? defaultInvUnit,
+        custom_unit: baseUnit,
         quantity: '',
         unit_price: picked ? String(picked.last_purchase_price) : '',
+        package_count: '1',
+        package_size: String(defaultPkgSize),
+        package_label: getDefaultPackageLabelForUnit(baseUnit),
+        invoice_line_price: defaultInvoicePrice,
+        item_discount: '',
       };
     }
 
@@ -190,6 +274,11 @@ export function PurchasingPage() {
       custom_unit: defaultUnit,
       quantity: '1',
       unit_price: '',
+      package_count: '1',
+      package_size: '1',
+      package_label: defaultUnit,
+      invoice_line_price: '',
+      item_discount: '',
     };
   };
 
@@ -216,6 +305,7 @@ export function PurchasingPage() {
       const mappedCategory = getDefaultExpenseCategoryForInventory(vendor.category_type);
       setExpenseCategory(mappedCategory);
       setLines([makeDefaultLine(mappedCategory, `line-vendor-${Date.now()}`)]);
+      setActiveTab('purchasing');
     }
     setPrefilledPurchaseVendorId(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -237,6 +327,18 @@ export function PurchasingPage() {
       ? inv.expense_category ?? getDefaultExpenseCategoryForInventory(inv.category_type)
       : 'pembelian_bahan_baku';
 
+    const unitLower = req.unit.trim().toLowerCase();
+    const isBulkWeightOrVol =
+      (unitLower === 'gr' || unitLower === 'g' || unitLower === 'ml') &&
+      req.requested_quantity >= 1000 &&
+      req.requested_quantity % 500 === 0;
+    const pkgSize = isBulkWeightOrVol ? 1000 : req.requested_quantity;
+    const pkgCount = isBulkWeightOrVol ? req.requested_quantity / 1000 : 1;
+    const estLinePrice =
+      inv && inv.last_purchase_price > 0
+        ? String(Math.round(inv.last_purchase_price * req.requested_quantity))
+        : '';
+
     setExpenseCategory(targetExpenseCategory);
     setLines([
       {
@@ -252,6 +354,11 @@ export function PurchasingPage() {
         custom_unit: req.unit,
         quantity: String(req.requested_quantity),
         unit_price: inv ? String(inv.last_purchase_price) : '',
+        package_count: String(pkgCount),
+        package_size: String(pkgSize),
+        package_label: getDefaultPackageLabelForUnit(req.unit),
+        invoice_line_price: estLinePrice,
+        item_discount: '',
       },
     ]);
 
@@ -273,16 +380,58 @@ export function PurchasingPage() {
     setNotes(
       `Restock dari permintaan ${req.requested_by_name}${req.notes ? ` · ${req.notes}` : ''}`
     );
+    setActiveTab('purchasing');
     setErrorMsg(null);
   };
 
-  const draftTotalCost = useMemo(() => {
-    return lines.reduce((sum, line) => {
+  const invoiceSummary = useMemo(() => {
+    const mappedLines = lines.map((line) => {
+      if (line.mode === 'inventory') {
+        const isOther = line.inventory_item_id === OTHER_INVENTORY_VALUE;
+        const inv = !isOther ? inventoryById.get(line.inventory_item_id) : undefined;
+        const unit = isOther ? line.new_item_unit.trim() || 'gr' : inv?.unit ?? 'gr';
+        return {
+          inventory_item_id: isOther ? null : inv?.id ?? null,
+          item_name: isOther ? line.new_item_name.trim() || 'Item Baru' : inv?.name ?? 'Item',
+          unit,
+          package_count: Number(line.package_count) || 0,
+          package_size: Number(line.package_size) || 0,
+          package_label: line.package_label || getDefaultPackageLabelForUnit(unit),
+          invoice_line_price: Number(line.invoice_line_price) || 0,
+          item_discount: Number(line.item_discount) || 0,
+        };
+      }
       const qty = Number(line.quantity) || 0;
-      const price = Number(line.unit_price) || 0;
-      return sum + qty * price;
-    }, 0);
-  }, [lines]);
+      const unitPrice = Number(line.unit_price) || 0;
+      return {
+        inventory_item_id: null,
+        item_name: line.custom_name.trim() || 'Pengeluaran',
+        unit: line.custom_unit.trim() || 'paket',
+        package_count: qty,
+        package_size: 1,
+        package_label: line.custom_unit.trim() || 'paket',
+        invoice_line_price: Math.round(qty * unitPrice),
+        item_discount: Number(line.item_discount) || 0,
+      };
+    });
+
+    return calculateInvoiceBreakdown({
+      channel: purchaseChannel,
+      marketplace_name: purchaseChannel === 'marketplace' ? marketplaceName : undefined,
+      lines: mappedLines,
+      marketplace_voucher_discount: Number(marketplaceVoucher) || 0,
+      shipping_cost: Number(shippingCost) || 0,
+      service_fee: Number(serviceFee) || 0,
+    });
+  }, [
+    lines,
+    inventoryById,
+    purchaseChannel,
+    marketplaceName,
+    marketplaceVoucher,
+    shippingCost,
+    serviceFee,
+  ]);
 
   const purchaseStats = useMemo(() => {
     let totalAll = 0;
@@ -324,7 +473,12 @@ export function PurchasingPage() {
       | 'custom_name'
       | 'custom_unit'
       | 'quantity'
-      | 'unit_price',
+      | 'unit_price'
+      | 'package_count'
+      | 'package_size'
+      | 'package_label'
+      | 'invoice_line_price'
+      | 'item_discount',
     value: string
   ) => {
     setLines((prev) =>
@@ -335,6 +489,8 @@ export function PurchasingPage() {
           const defaultInvCat = getInventoryTypeForExpenseCategory(expenseCategory);
           if (nextMode === 'inventory') {
             const firstInv = suggestedInventoryForCategory[0] ?? inventory[0];
+            const baseUnit = firstInv?.unit ?? getDefaultUnitForInventoryCategory(defaultInvCat);
+            const pkgSize = getDefaultPackageSizeForUnit(baseUnit);
             return {
               ...line,
               mode: 'inventory',
@@ -342,6 +498,13 @@ export function PurchasingPage() {
               new_item_category: defaultInvCat,
               new_item_unit: getDefaultUnitForInventoryCategory(defaultInvCat),
               unit_price: firstInv ? String(firstInv.last_purchase_price) : line.unit_price,
+              package_count: '1',
+              package_size: String(pkgSize),
+              package_label: getDefaultPackageLabelForUnit(baseUnit),
+              invoice_line_price:
+                firstInv && firstInv.last_purchase_price > 0
+                  ? String(Math.round(firstInv.last_purchase_price * pkgSize))
+                  : '',
             };
           }
           return {
@@ -353,30 +516,55 @@ export function PurchasingPage() {
         if (field === 'inventory_item_id') {
           if (value === OTHER_INVENTORY_VALUE) {
             const defaultInvCat = getInventoryTypeForExpenseCategory(expenseCategory);
+            const nextUnit = line.new_item_unit || getDefaultUnitForInventoryCategory(defaultInvCat);
+            const pkgSize = getDefaultPackageSizeForUnit(nextUnit);
             return {
               ...line,
               inventory_item_id: OTHER_INVENTORY_VALUE,
               new_item_category: line.new_item_category || defaultInvCat,
-              new_item_unit:
-                line.new_item_unit || getDefaultUnitForInventoryCategory(defaultInvCat),
+              new_item_unit: nextUnit,
               new_item_min_stock: defaultInvCat === 'asset' ? '0' : line.new_item_min_stock || '10',
               unit_price: '',
+              package_count: '1',
+              package_size: String(pkgSize),
+              package_label: getDefaultPackageLabelForUnit(nextUnit),
+              invoice_line_price: '',
+              item_discount: '',
             };
           }
           const inv = inventoryById.get(value);
+          const pkgSize = getDefaultPackageSizeForUnit(inv?.unit ?? 'pcs');
+          const pkgCount = Math.max(1, Number(line.package_count) || 1);
           return {
             ...line,
             inventory_item_id: value,
             unit_price: inv ? String(inv.last_purchase_price) : line.unit_price,
+            package_size: String(pkgSize),
+            package_label: getDefaultPackageLabelForUnit(inv?.unit ?? 'pcs'),
+            invoice_line_price:
+              inv && inv.last_purchase_price > 0
+                ? String(Math.round(inv.last_purchase_price * pkgSize * pkgCount))
+                : '',
           };
         }
         if (field === 'new_item_category') {
           const nextCat = value as ItemCategoryType;
+          const nextUnit = getDefaultUnitForInventoryCategory(nextCat);
           return {
             ...line,
             new_item_category: nextCat,
-            new_item_unit: getDefaultUnitForInventoryCategory(nextCat),
+            new_item_unit: nextUnit,
             new_item_min_stock: nextCat === 'asset' ? '0' : line.new_item_min_stock || '10',
+            package_size: String(getDefaultPackageSizeForUnit(nextUnit)),
+            package_label: getDefaultPackageLabelForUnit(nextUnit),
+          };
+        }
+        if (field === 'new_item_unit') {
+          return {
+            ...line,
+            new_item_unit: value,
+            package_size: String(getDefaultPackageSizeForUnit(value)),
+            package_label: getDefaultPackageLabelForUnit(value),
           };
         }
         return { ...line, [field]: value };
@@ -393,40 +581,45 @@ export function PurchasingPage() {
     e.preventDefault();
     if (!user) return;
     if (!supplierName.trim()) {
-      setErrorMsg('Nama supplier / pihak penerima wajib diisi.');
+      setErrorMsg('Nama supplier / toko / pihak penerima wajib diisi.');
       return;
     }
 
     // Validate all lines upfront before mutating inventory or creating the purchase
     for (const line of lines) {
-      const qtyNum = Number(line.quantity);
-      const priceNum = Number(line.unit_price);
-
       if (line.mode === 'inventory') {
+        const pkgCount = Number(line.package_count);
+        const pkgSize = Number(line.package_size);
+        const invPrice = Number(line.invoice_line_price);
+
         if (line.inventory_item_id === OTHER_INVENTORY_VALUE) {
           if (
             !line.new_item_name.trim() ||
             !line.new_item_unit.trim() ||
-            !qtyNum ||
-            qtyNum <= 0 ||
-            !priceNum ||
-            priceNum <= 0
+            !pkgCount ||
+            pkgCount <= 0 ||
+            !pkgSize ||
+            pkgSize <= 0 ||
+            !invPrice ||
+            invPrice <= 0
           ) {
             setErrorMsg(
-              'Untuk pilihan "Lainnya", isi nama item inventori baru, satuan, jumlah (> 0), dan harga satuan (> 0).'
+              'Untuk pilihan "Lainnya", isi nama item baru, satuan, qty kemasan (> 0), isi per kemasan (> 0), dan harga total invoice (> 0).'
             );
             return;
           }
         } else {
           const inv = inventoryById.get(line.inventory_item_id);
-          if (!inv || !qtyNum || qtyNum <= 0 || !priceNum || priceNum <= 0) {
+          if (!inv || !pkgCount || pkgCount <= 0 || !pkgSize || pkgSize <= 0 || !invPrice || invPrice <= 0) {
             setErrorMsg(
-              'Pastikan setiap baris inventori memiliki item, jumlah (> 0), dan harga satuan (> 0) yang valid.'
+              'Pastikan setiap baris inventori memiliki item, qty kemasan (> 0), isi/gramasi kemasan (> 0), dan harga total invoice (> 0).'
             );
             return;
           }
         }
       } else {
+        const qtyNum = Number(line.quantity);
+        const priceNum = Number(line.unit_price);
         if (!line.custom_name.trim() || !qtyNum || qtyNum <= 0 || !priceNum || priceNum <= 0) {
           setErrorMsg(
             'Pastikan setiap baris pengeluaran memiliki deskripsi biaya, jumlah (> 0), dan nominal (> 0).'
@@ -442,13 +635,15 @@ export function PurchasingPage() {
     }
 
     setSubmitting(true);
-    const parsedItems: PurchaseItemRecord[] = [];
     const newlyCreatedInventoryItems: InventoryItem[] = [];
     const createdByKey = new Map<string, InventoryItem>();
+    const resolvedInventoryIds: Array<string | null> = [];
+    const resolvedItemNames: string[] = [];
+    const resolvedUnits: string[] = [];
 
-    for (const line of lines) {
-      const qtyNum = Number(line.quantity);
-      const priceNum = Number(line.unit_price);
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx];
+      const previewLine = invoiceSummary.lines[idx];
 
       if (line.mode === 'inventory') {
         if (line.inventory_item_id === OTHER_INVENTORY_VALUE) {
@@ -467,7 +662,7 @@ export function PurchasingPage() {
                 ? expenseCategory
                 : getDefaultExpenseCategoryForInventory(targetCategory);
 
-            // Start with current_stock: 0 because createPurchase immediately adds qtyNum
+            // Start with current_stock: 0 because createPurchase immediately adds total_base_quantity
             targetItem = await addInventoryItem({
               name: cleanName,
               sku: line.new_item_sku.trim(),
@@ -476,7 +671,7 @@ export function PurchasingPage() {
               unit: cleanUnit,
               current_stock: 0,
               min_stock_threshold: minStockNum,
-              last_purchase_price: priceNum,
+              last_purchase_price: previewLine?.effective_unit_price ?? 0,
               asset_condition: targetCategory === 'asset' ? 'Baik' : undefined,
               enableSupabaseSync: liveSupabaseEnabled,
             });
@@ -484,33 +679,56 @@ export function PurchasingPage() {
             newlyCreatedInventoryItems.push(targetItem);
           }
 
-          parsedItems.push({
-            inventory_item_id: targetItem.id,
-            item_name: targetItem.name,
-            unit: targetItem.unit,
-            quantity: qtyNum,
-            unit_price: priceNum,
-          });
+          resolvedInventoryIds.push(targetItem.id);
+          resolvedItemNames.push(targetItem.name);
+          resolvedUnits.push(targetItem.unit);
         } else {
           const inv = inventoryById.get(line.inventory_item_id)!;
-          parsedItems.push({
-            inventory_item_id: inv.id,
-            item_name: inv.name,
-            unit: inv.unit,
-            quantity: qtyNum,
-            unit_price: priceNum,
-          });
+          resolvedInventoryIds.push(inv.id);
+          resolvedItemNames.push(inv.name);
+          resolvedUnits.push(inv.unit);
         }
       } else {
-        parsedItems.push({
-          inventory_item_id: null,
-          item_name: line.custom_name.trim(),
-          unit: line.custom_unit.trim() || 'paket',
-          quantity: qtyNum,
-          unit_price: priceNum,
-        });
+        resolvedInventoryIds.push(null);
+        resolvedItemNames.push(line.custom_name.trim());
+        resolvedUnits.push(line.custom_unit.trim() || 'paket');
       }
     }
+
+    const finalBreakdown = calculateInvoiceBreakdown({
+      channel: purchaseChannel,
+      marketplace_name: purchaseChannel === 'marketplace' ? marketplaceName : undefined,
+      lines: lines.map((line, idx) =>
+        line.mode === 'inventory'
+          ? {
+              inventory_item_id: resolvedInventoryIds[idx],
+              item_name: resolvedItemNames[idx],
+              unit: resolvedUnits[idx],
+              package_count: Number(line.package_count) || 0,
+              package_size: Number(line.package_size) || 0,
+              package_label: line.package_label || getDefaultPackageLabelForUnit(resolvedUnits[idx]),
+              invoice_line_price: Number(line.invoice_line_price) || 0,
+              item_discount: Number(line.item_discount) || 0,
+            }
+          : {
+              inventory_item_id: null,
+              item_name: resolvedItemNames[idx],
+              unit: resolvedUnits[idx],
+              package_count: Number(line.quantity) || 0,
+              package_size: 1,
+              package_label: resolvedUnits[idx],
+              invoice_line_price: Math.round(
+                (Number(line.quantity) || 0) * (Number(line.unit_price) || 0)
+              ),
+              item_discount: Number(line.item_discount) || 0,
+            }
+      ),
+      marketplace_voucher_discount: Number(marketplaceVoucher) || 0,
+      shipping_cost: Number(shippingCost) || 0,
+      service_fee: Number(serviceFee) || 0,
+    });
+
+    const parsedItems: PurchaseItemRecord[] = toPurchaseItemRecords(finalBreakdown);
 
     const { purchase } = await createPurchase({
       expense_category: expenseCategory,
@@ -522,6 +740,14 @@ export function PurchasingPage() {
       purchased_by_name: user.full_name,
       items: parsedItems,
       extraInventoryItems: newlyCreatedInventoryItems,
+      purchase_channel: finalBreakdown.channel,
+      marketplace_name: finalBreakdown.marketplace_name,
+      subtotal_before_discount: finalBreakdown.subtotal_before_discount,
+      total_item_discount: finalBreakdown.total_item_discount,
+      marketplace_voucher_discount: finalBreakdown.marketplace_voucher_discount,
+      shipping_cost: finalBreakdown.shipping_cost,
+      service_fee: finalBreakdown.service_fee,
+      net_total_cost: finalBreakdown.net_invoice_total,
       enableSupabaseSync: liveSupabaseEnabled,
     });
     setSubmitting(false);
@@ -544,6 +770,8 @@ export function PurchasingPage() {
       const updatedUnitPrice = latestPriceById.get(nextResetLine.inventory_item_id);
       if (updatedUnitPrice !== undefined) {
         nextResetLine.unit_price = String(updatedUnitPrice);
+        const pkgSize = Number(nextResetLine.package_size) || 1;
+        nextResetLine.invoice_line_price = String(Math.round(updatedUnitPrice * pkgSize));
       }
     }
 
@@ -551,19 +779,27 @@ export function PurchasingPage() {
     setSelectedVendorId('');
     setInvoiceNumber('');
     setNotes('');
+    setMarketplaceVoucher('');
+    setShippingCost('');
+    setServiceFee('');
     setLines([nextResetLine]);
     setErrorMsg(null);
+
+    const discountNote =
+      finalBreakdown.total_discount > 0
+        ? ` (hemat diskon ${formatRupiah(finalBreakdown.total_discount)})`
+        : '';
 
     if (newlyCreatedInventoryItems.length > 0) {
       const addedNames = newlyCreatedInventoryItems.map((i) => i.name).join(', ');
       setSavedMsg(
-        `${getExpenseCategoryLabel(expenseCategory)} (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}) tersimpan. ${newlyCreatedInventoryItems.length} item inventori baru (${addedNames}) otomatis ditambahkan ke menu Inventori & stok diperbarui.`
+        `${getExpenseCategoryLabel(expenseCategory)} (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}${discountNote}) tersimpan. ${newlyCreatedInventoryItems.length} item inventori baru (${addedNames}) otomatis ditambahkan & dipecah ke satuan stok.`
       );
     } else {
       setSavedMsg(
         hasStockUpdates
-          ? `${getExpenseCategoryLabel(expenseCategory)} (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}) tersimpan. Stok inventori & harga referensi HPP otomatis diperbarui.`
-          : `Pengeluaran "${getExpenseCategoryLabel(expenseCategory)}" (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}) berhasil dicatat.`
+          ? `${getExpenseCategoryLabel(expenseCategory)} (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}${discountNote}) tersimpan. Gramasi invoice otomatis dipecah ke stok inventori & HPP.`
+          : `Pengeluaran "${getExpenseCategoryLabel(expenseCategory)}" (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}${discountNote}) berhasil dicatat.`
       );
     }
     window.setTimeout(() => setSavedMsg(null), 7000);
@@ -573,35 +809,161 @@ export function PurchasingPage() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-4 lg:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-[#1A2E26]">
-            Pembelian &amp; Pengeluaran Operasional
-          </h1>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-xl font-semibold text-[#1A2E26]">Keuangan</h1>
           <p className="mt-0.5 text-sm text-[#6B7280]">
-            Catat pembelian bahan baku, kemasan, aset, hingga seluruh biaya operasional kedai (gaji,
-            sewa, utilitas, perawatan mesin, promo, dan lainnya).
+            Dashboard laba rugi, pemasukan otomatis penjualan kasir &amp; non-penjualan, pembelian
+            stok, hingga valuasi aset &amp; bahan baku.
           </p>
         </div>
 
-        <PeriodicExcelExport
-          moduleTitle="Pembelian & Pengeluaran"
-          description="Tarik rekap pengeluaran per kategori, daftar invoice, dan rincian item pembelian per periode."
-          testId="export-purchasing-excel"
-          buildExport={({ startDate, endDate }) =>
-            buildPurchasingExcelData({
-              purchases,
-              startDate,
-              endDate,
-              categoryFilter: historyCategoryFilter,
-              shopName: settings.shopName,
-            })
-          }
-        />
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          <ExcelImportModal
+            mode="finance"
+            testId="import-finance-excel"
+            onImported={(msg) => {
+              setSavedMsg(msg);
+              window.setTimeout(() => setSavedMsg(null), 7000);
+            }}
+          />
+
+          <PeriodicExcelExport
+            moduleTitle="Keuangan"
+            description="Tarik laporan keuangan lengkap: ringkasan laba rugi, pemasukan penjualan kasir & non-penjualan, pembelian, serta rincian item per periode."
+            testId="export-purchasing-excel"
+            buildExport={({ startDate, endDate }) =>
+              buildFinanceExcelData({
+                orders,
+                purchases,
+                financeIncomes,
+                inventory,
+                menus,
+                employeeAllowances,
+                startDate,
+                endDate,
+                categoryFilter: historyCategoryFilter,
+                shopName: settings.shopName,
+              })
+            }
+          />
+        </div>
       </div>
 
-      {/* Expense Summary Strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      {/* Finance Hub Navigation Tabs */}
+      <div
+        role="tablist"
+        aria-label="Navigasi Modul Keuangan"
+        className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-1.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'dashboard'}
+          data-testid="finance-tab-dashboard"
+          onClick={() => setActiveTab('dashboard')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+            activeTab === 'dashboard'
+              ? 'bg-[#109A58] text-white shadow-xs'
+              : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+          }`}
+        >
+          <LayoutDashboard className="h-4 w-4" />
+          <span>Dashboard Keuangan</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'income'}
+          data-testid="finance-tab-income"
+          onClick={() => setActiveTab('income')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+            activeTab === 'income'
+              ? 'bg-[#109A58] text-white shadow-xs'
+              : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+          }`}
+        >
+          <Wallet className="h-4 w-4" />
+          <span>Pemasukan</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'purchasing'}
+          data-testid="finance-tab-purchasing"
+          onClick={() => setActiveTab('purchasing')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+            activeTab === 'purchasing'
+              ? 'bg-[#109A58] text-white shadow-xs'
+              : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+          }`}
+        >
+          <ShoppingBag className="h-4 w-4" />
+          <span>Pembelian &amp; Pengeluaran</span>
+          {openRestockRequests.length > 0 && (
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                activeTab === 'purchasing'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-[#FFFBEB] text-[#D97706]'
+              }`}
+            >
+              {openRestockRequests.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {savedMsg && (
+        <div
+          role="status"
+          data-testid="purchase-saved-banner"
+          className="flex items-center justify-between gap-3 rounded-xl border border-[#109A58]/30 bg-[#E6F5EE] px-4 py-3 text-xs font-semibold text-[#109A58]"
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{savedMsg}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setSavedMsg(null)}
+            aria-label="Tutup pesan sukses keuangan"
+            className="text-[#109A58] hover:text-[#0D8A4E]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'dashboard' && (
+        <FinanceDashboardSection
+          metrics={financeMetrics}
+          periodPreset={financePeriodPreset}
+          customMonth={financeCustomMonth}
+          onChangePeriodPreset={setFinancePeriodPreset}
+          onChangeCustomMonth={setFinanceCustomMonth}
+          isOwner={isOwner}
+          onJumpToIncome={() => setActiveTab('income')}
+          onJumpToPurchasing={() => setActiveTab('purchasing')}
+        />
+      )}
+
+      {activeTab === 'income' && (
+        <FinanceIncomeSection
+          orders={orders}
+          financeIncomes={financeIncomes}
+          recordedByName={user?.full_name ?? 'Owner'}
+          onAddIncome={addFinanceIncome}
+          onDeleteIncome={deleteFinanceIncome}
+        />
+      )}
+
+      {activeTab === 'purchasing' && (
+        <>
+          {/* Expense Summary Strip */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-4">
           <p className="text-xs font-medium text-[#6B7280]">Total Pengeluaran Tercatat</p>
           <p className="mt-1.5 text-xl font-bold text-[#1A2E26] tabular-nums">
@@ -624,27 +986,6 @@ export function PurchasingPage() {
           <p className="mt-1 text-[11px] text-[#6B7280]">Gaji, sewa, utilitas, promo, dll.</p>
         </div>
       </div>
-
-      {savedMsg && (
-        <div
-          role="status"
-          data-testid="purchase-saved-banner"
-          className="flex items-center justify-between gap-3 rounded-xl border border-[#109A58]/30 bg-[#E6F5EE] px-4 py-3 text-xs font-semibold text-[#109A58]"
-        >
-          <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{savedMsg}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setSavedMsg(null)}
-            aria-label="Tutup pesan sukses pembelian"
-            className="text-[#109A58] hover:text-[#0D8A4E]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
 
       {/* Pending Cashier Restock Requests Strip */}
       {openRestockRequests.length > 0 && (
@@ -728,22 +1069,86 @@ export function PurchasingPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] pb-4">
           <div>
             <h2 className="text-base font-semibold text-[#1A2E26]">
-              Form Catat Pembelian / Pengeluaran
+              Form Catat Pembelian / Pengeluaran (Sesuai Invoice)
             </h2>
             <p className="mt-0.5 text-xs text-[#6B7280]">
-              Pilih kategori biaya di bawah. Pembelian stok otomatis memperbarui inventori &amp;
-              harga modal HPP.
+              Masukkan nominal &amp; gramasi sesuai invoice kemasan — sistem otomatis memecah ke
+              satuan stok &amp; modal HPP (termasuk diskon produk &amp; voucher marketplace).
             </p>
           </div>
-          <div className="rounded-xl bg-[#F4F6F5] px-4 py-2 text-right">
-            <p className="text-[11px] font-medium text-[#6B7280]">Estimasi Total Nota</p>
+          <div className="rounded-xl bg-[#E6F5EE]/70 px-4 py-2 text-right">
+            <p className="text-[11px] font-medium text-[#065F46]">Total Netto Invoice</p>
             <p
               data-testid="purchase-draft-total"
-              className="text-base font-bold text-[#1A2E26] tabular-nums"
+              className="text-base font-bold text-[#109A58] tabular-nums"
             >
-              {formatRupiah(Math.round(draftTotalCost))}
+              {formatRupiah(invoiceSummary.net_invoice_total)}
             </p>
+            {invoiceSummary.total_discount > 0 && (
+              <p className="text-[10px] font-semibold text-[#109A58] tabular-nums">
+                Hemat {formatRupiah(invoiceSummary.total_discount)}
+              </p>
+            )}
           </div>
+        </div>
+
+        {/* Purchase Channel Switcher: Supplier Offline vs Marketplace Online */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-[#1A2E26]">Saluran Pembelian:</span>
+            <div className="inline-flex rounded-xl border border-[#E5E7EB] bg-white p-0.5">
+              <button
+                type="button"
+                data-testid="po-channel-offline"
+                onClick={() => setPurchaseChannel('offline')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  purchaseChannel === 'offline'
+                    ? 'bg-[#E6F5EE] text-[#109A58]'
+                    : 'text-[#6B7280] hover:text-[#1A2E26]'
+                }`}
+              >
+                <Store className="h-3.5 w-3.5" />
+                <span>Supplier / Offline</span>
+              </button>
+              <button
+                type="button"
+                data-testid="po-channel-marketplace"
+                onClick={() => setPurchaseChannel('marketplace')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  purchaseChannel === 'marketplace'
+                    ? 'bg-[#E6F5EE] text-[#109A58]'
+                    : 'text-[#6B7280] hover:text-[#1A2E26]'
+                }`}
+              >
+                <ShoppingCart className="h-3.5 w-3.5" />
+                <span>Marketplace Online</span>
+              </button>
+            </div>
+          </div>
+
+          {purchaseChannel === 'marketplace' && (
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="po-marketplace-platform"
+                className="text-xs font-semibold text-[#1A2E26] whitespace-nowrap"
+              >
+                Platform:
+              </label>
+              <select
+                id="po-marketplace-platform"
+                data-testid="po-marketplace-platform"
+                value={marketplaceName}
+                onChange={(e) => setMarketplaceName(e.target.value)}
+                className="h-9 rounded-xl border border-[#109A58]/40 bg-white px-3 text-xs font-semibold text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              >
+                {MARKETPLACE_PLATFORMS.map((platform) => (
+                  <option key={platform} value={platform}>
+                    {platform}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {errorMsg && (
@@ -912,10 +1317,14 @@ export function PurchasingPage() {
                     ? line.new_item_unit.trim() || 'unit'
                     : selectedInv?.unit ?? 'unit'
                   : line.custom_unit || 'unit';
-              const qtyNum = Number(line.quantity) || 0;
-              const priceNum = Number(line.unit_price) || 0;
-              const lineSubtotal = qtyNum * priceNum;
-              const priceDelta = selectedInv ? priceNum - selectedInv.last_purchase_price : 0;
+              const computedLine = invoiceSummary.lines[index];
+              const totalBaseQty = computedLine?.total_base_quantity ?? 0;
+              const effectiveUnitPrice = computedLine?.effective_unit_price ?? 0;
+              const allocatedNet = computedLine?.allocated_net_total ?? 0;
+              const priceDelta =
+                selectedInv && effectiveUnitPrice > 0
+                  ? Math.round((effectiveUnitPrice - selectedInv.last_purchase_price) * 100) / 100
+                  : 0;
 
               return (
                 <div
@@ -923,40 +1332,181 @@ export function PurchasingPage() {
                   className="grid grid-cols-1 gap-3 rounded-xl border border-[#E5E7EB] bg-[#F4F6F5]/60 p-3.5 lg:grid-cols-12 lg:items-end"
                 >
                   {line.mode === 'inventory' ? (
-                    <div className="lg:col-span-5">
-                      <div className="flex items-center justify-between">
+                    <>
+                      <div className="lg:col-span-4">
+                        <div className="flex items-center justify-between">
+                          <label
+                            htmlFor={`po-item-${index}`}
+                            className="block text-[11px] font-medium text-[#6B7280]"
+                          >
+                            Item Inventori #{index + 1}
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateLine(line.rowId, 'mode', 'custom')}
+                            className="text-[11px] font-semibold text-[#109A58] hover:underline"
+                          >
+                            Input Bebas
+                          </button>
+                        </div>
+                        <select
+                          id={`po-item-${index}`}
+                          value={line.inventory_item_id}
+                          onChange={(e) =>
+                            handleUpdateLine(line.rowId, 'inventory_item_id', e.target.value)
+                          }
+                          className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+                        >
+                          {suggestedInventoryForCategory.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name} ({item.sku} · Stok: {item.current_stock} {item.unit})
+                            </option>
+                          ))}
+                          <option value={OTHER_INVENTORY_VALUE}>
+                            Lainnya (Tambah Item Inventori Baru)
+                          </option>
+                        </select>
+                      </div>
+
+                      <div className="lg:col-span-2">
                         <label
-                          htmlFor={`po-item-${index}`}
+                          htmlFor={`po-pkg-count-${index}`}
                           className="block text-[11px] font-medium text-[#6B7280]"
                         >
-                          Item Inventori #{index + 1}
+                          Qty Kemasan
                         </label>
+                        <input
+                          id={`po-pkg-count-${index}`}
+                          data-testid={`po-line-pkg-count-${index}`}
+                          type="number"
+                          min={0.1}
+                          step="any"
+                          value={line.package_count}
+                          onChange={(e) =>
+                            handleUpdateLine(line.rowId, 'package_count', e.target.value)
+                          }
+                          placeholder="1"
+                          className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="lg:col-span-2">
+                        <label
+                          htmlFor={`po-pkg-size-${index}`}
+                          className="block text-[11px] font-medium text-[#6B7280] whitespace-nowrap"
+                        >
+                          Isi / Kemasan ({activeUnit})
+                        </label>
+                        <input
+                          id={`po-pkg-size-${index}`}
+                          data-testid={`po-line-pkg-size-${index}`}
+                          type="number"
+                          min={0.1}
+                          step="any"
+                          value={line.package_size}
+                          onChange={(e) =>
+                            handleUpdateLine(line.rowId, 'package_size', e.target.value)
+                          }
+                          placeholder={String(getDefaultPackageSizeForUnit(activeUnit))}
+                          className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="lg:col-span-2">
+                        <label
+                          htmlFor={`po-inv-price-${index}`}
+                          className="block text-[11px] font-medium text-[#6B7280] whitespace-nowrap"
+                        >
+                          Harga Invoice (Rp)
+                        </label>
+                        <input
+                          id={`po-inv-price-${index}`}
+                          data-testid={`po-line-invoice-price-${index}`}
+                          type="number"
+                          min={1}
+                          step="any"
+                          value={line.invoice_line_price}
+                          onChange={(e) =>
+                            handleUpdateLine(line.rowId, 'invoice_line_price', e.target.value)
+                          }
+                          placeholder="250000"
+                          className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-end gap-2 lg:col-span-2">
+                        <div className="min-w-0 flex-1">
+                          <label
+                            htmlFor={`po-item-discount-${index}`}
+                            className="block text-[11px] font-medium text-[#6B7280] whitespace-nowrap"
+                          >
+                            Diskon Produk (Rp)
+                          </label>
+                          <input
+                            id={`po-item-discount-${index}`}
+                            data-testid={`po-line-discount-${index}`}
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={line.item_discount}
+                            onChange={(e) =>
+                              handleUpdateLine(line.rowId, 'item_discount', e.target.value)
+                            }
+                            placeholder="0"
+                            className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-[#109A58] tabular-nums focus:border-[#109A58] focus:outline-none"
+                          />
+                        </div>
                         <button
                           type="button"
-                          onClick={() => handleUpdateLine(line.rowId, 'mode', 'custom')}
-                          className="text-[11px] font-semibold text-[#109A58] hover:underline"
+                          disabled={lines.length <= 1}
+                          onClick={() => handleRemoveLine(line.rowId)}
+                          aria-label={`Hapus baris rincian #${index + 1}`}
+                          className="mb-1 rounded-lg p-2 text-[#6B7280] transition-colors hover:bg-[#FEF2F2] hover:text-[#EF4444] disabled:cursor-not-allowed disabled:opacity-30"
                         >
-                          Input Bebas
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
-                      <select
-                        id={`po-item-${index}`}
-                        value={line.inventory_item_id}
-                        onChange={(e) =>
-                          handleUpdateLine(line.rowId, 'inventory_item_id', e.target.value)
-                        }
-                        className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+
+                      {/* Auto-Split Stock & HPP Preview Strip */}
+                      <div
+                        data-testid={`po-line-split-preview-${index}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#109A58]/25 bg-white px-3 py-2 text-[11px] lg:col-span-12"
                       >
-                        {suggestedInventoryForCategory.map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.name} ({item.sku} · Stok: {item.current_stock} {item.unit})
-                          </option>
-                        ))}
-                        <option value={OTHER_INVENTORY_VALUE}>
-                          Lainnya (Tambah Item Inventori Baru)
-                        </option>
-                      </select>
-                    </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#4B5563]">
+                          <span>
+                            Pecahan Stok:{' '}
+                            <strong className="text-[#1A2E26] tabular-nums">
+                              +{totalBaseQty.toLocaleString('id-ID')} {activeUnit}
+                            </strong>
+                          </span>
+                          <span>·</span>
+                          <span>
+                            HPP Efektif:{' '}
+                            <strong className="text-[#109A58] tabular-nums">
+                              {formatRupiah(effectiveUnitPrice)}/{activeUnit}
+                            </strong>
+                          </span>
+                          {selectedInv && effectiveUnitPrice > 0 && priceDelta !== 0 && (
+                            <span
+                              className={`inline-flex items-center gap-0.5 font-semibold tabular-nums ${
+                                priceDelta > 0 ? 'text-[#EF4444]' : 'text-[#109A58]'
+                              }`}
+                            >
+                              {priceDelta > 0 ? (
+                                <ArrowUpRight className="h-3 w-3" />
+                              ) : (
+                                <ArrowDownRight className="h-3 w-3" />
+                              )}
+                              {priceDelta > 0 ? '+' : ''}
+                              {formatRupiah(priceDelta)}/{activeUnit} vs lalu
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-bold text-[#1A2E26] tabular-nums">
+                          Netto Baris: {formatRupiah(Math.round(allocatedNet))}
+                        </span>
+                      </div>
+                    </>
                   ) : (
                     <>
                       <div className="lg:col-span-4">
@@ -1004,80 +1554,78 @@ export function PurchasingPage() {
                           className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
                         />
                       </div>
+
+                      <div className="lg:col-span-2">
+                        <label
+                          htmlFor={`po-qty-${index}`}
+                          className="block text-[11px] font-medium text-[#6B7280]"
+                        >
+                          Jumlah ({activeUnit})
+                        </label>
+                        <input
+                          id={`po-qty-${index}`}
+                          type="number"
+                          min={0.1}
+                          step="any"
+                          value={line.quantity}
+                          onChange={(e) => handleUpdateLine(line.rowId, 'quantity', e.target.value)}
+                          placeholder="1"
+                          className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="lg:col-span-2">
+                        <label
+                          htmlFor={`po-price-${index}`}
+                          className="block text-[11px] font-medium text-[#6B7280]"
+                        >
+                          Nominal / {activeUnit} (Rp)
+                        </label>
+                        <input
+                          id={`po-price-${index}`}
+                          type="number"
+                          min={1}
+                          step="any"
+                          value={line.unit_price}
+                          onChange={(e) => handleUpdateLine(line.rowId, 'unit_price', e.target.value)}
+                          placeholder="0"
+                          className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-end justify-between gap-2 lg:col-span-3">
+                        <div className="min-w-0 flex-1">
+                          <label
+                            htmlFor={`po-custom-discount-${index}`}
+                            className="block text-[11px] font-medium text-[#6B7280]"
+                          >
+                            Diskon (Rp)
+                          </label>
+                          <input
+                            id={`po-custom-discount-${index}`}
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={line.item_discount}
+                            onChange={(e) =>
+                              handleUpdateLine(line.rowId, 'item_discount', e.target.value)
+                            }
+                            placeholder="0"
+                            className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-[#109A58] tabular-nums focus:border-[#109A58] focus:outline-none"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={lines.length <= 1}
+                          onClick={() => handleRemoveLine(line.rowId)}
+                          aria-label={`Hapus baris rincian #${index + 1}`}
+                          className="mb-1 rounded-lg p-2 text-[#6B7280] transition-colors hover:bg-[#FEF2F2] hover:text-[#EF4444] disabled:cursor-not-allowed disabled:opacity-30"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </>
                   )}
-
-                  <div className="lg:col-span-2">
-                    <label
-                      htmlFor={`po-qty-${index}`}
-                      className="block text-[11px] font-medium text-[#6B7280]"
-                    >
-                      Jumlah ({activeUnit})
-                    </label>
-                    <input
-                      id={`po-qty-${index}`}
-                      type="number"
-                      min={0.1}
-                      step="any"
-                      value={line.quantity}
-                      onChange={(e) => handleUpdateLine(line.rowId, 'quantity', e.target.value)}
-                      placeholder="1"
-                      className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="lg:col-span-2">
-                    <label
-                      htmlFor={`po-price-${index}`}
-                      className="block text-[11px] font-medium text-[#6B7280]"
-                    >
-                      Nominal / {activeUnit} (Rp)
-                    </label>
-                    <input
-                      id={`po-price-${index}`}
-                      type="number"
-                      min={1}
-                      step="any"
-                      value={line.unit_price}
-                      onChange={(e) => handleUpdateLine(line.rowId, 'unit_price', e.target.value)}
-                      placeholder="0"
-                      className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 lg:col-span-3">
-                    <div className="min-w-0">
-                      <p className="text-[11px] text-[#6B7280]">Subtotal</p>
-                      <p className="text-xs font-bold text-[#1A2E26] tabular-nums">
-                        {formatRupiah(Math.round(lineSubtotal))}
-                      </p>
-                      {selectedInv && priceNum > 0 && priceDelta !== 0 && (
-                        <p
-                          className={`mt-0.5 inline-flex items-center gap-0.5 text-[10px] font-semibold tabular-nums ${
-                            priceDelta > 0 ? 'text-[#EF4444]' : 'text-[#109A58]'
-                          }`}
-                        >
-                          {priceDelta > 0 ? (
-                            <ArrowUpRight className="h-3 w-3" />
-                          ) : (
-                            <ArrowDownRight className="h-3 w-3" />
-                          )}
-                          {priceDelta > 0 ? '+' : ''}
-                          {formatRupiah(priceDelta)} vs lalu
-                        </p>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={lines.length <= 1}
-                      onClick={() => handleRemoveLine(line.rowId)}
-                      aria-label={`Hapus baris rincian #${index + 1}`}
-                      className="rounded-lg p-2 text-[#6B7280] transition-colors hover:bg-[#FEF2F2] hover:text-[#EF4444] disabled:cursor-not-allowed disabled:opacity-30"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
 
                   {/* Inline New Inventory Item Fields when "Lainnya" is selected */}
                   {isOtherInventory && (
@@ -1207,6 +1755,127 @@ export function PurchasingPage() {
           </div>
         </div>
 
+        {/* Detailed Financial Breakdown: Voucher, Shipping, Service Fee & Net Invoice */}
+        <div
+          data-testid="po-financial-summary"
+          className="grid grid-cols-1 gap-4 rounded-2xl border border-[#E5E7EB] bg-[#F9FAFB] p-4 lg:grid-cols-12"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:col-span-7">
+            <div>
+              <label
+                htmlFor="po-voucher-discount"
+                className="block text-[11px] font-semibold text-[#1A2E26]"
+              >
+                {purchaseChannel === 'marketplace'
+                  ? 'Voucher / Diskon Marketplace (Rp)'
+                  : 'Diskon Tambahan Nota (Rp)'}
+              </label>
+              <input
+                id="po-voucher-discount"
+                data-testid="po-voucher-input"
+                type="number"
+                min={0}
+                step="any"
+                value={marketplaceVoucher}
+                onChange={(e) => setMarketplaceVoucher(e.target.value)}
+                placeholder="0"
+                className="mt-1 h-9 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#109A58] tabular-nums focus:border-[#109A58] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="po-shipping-cost"
+                className="block text-[11px] font-semibold text-[#1A2E26]"
+              >
+                Ongkos Kirim (Rp)
+              </label>
+              <input
+                id="po-shipping-cost"
+                data-testid="po-shipping-input"
+                type="number"
+                min={0}
+                step="any"
+                value={shippingCost}
+                onChange={(e) => setShippingCost(e.target.value)}
+                placeholder="0"
+                className="mt-1 h-9 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="po-service-fee"
+                className="block text-[11px] font-semibold text-[#1A2E26]"
+              >
+                Biaya Layanan / Admin (Rp)
+              </label>
+              <input
+                id="po-service-fee"
+                data-testid="po-service-fee-input"
+                type="number"
+                min={0}
+                step="any"
+                value={serviceFee}
+                onChange={(e) => setServiceFee(e.target.value)}
+                placeholder="0"
+                className="mt-1 h-9 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5 rounded-xl border border-[#E5E7EB] bg-white p-3 text-xs lg:col-span-5">
+            <div className="flex items-center justify-between text-[#6B7280]">
+              <span>Subtotal Harga Bruto</span>
+              <span className="font-semibold text-[#1A2E26] tabular-nums">
+                {formatRupiah(invoiceSummary.subtotal_before_discount)}
+              </span>
+            </div>
+            {invoiceSummary.total_item_discount > 0 && (
+              <div className="flex items-center justify-between text-[#109A58]">
+                <span>Diskon Produk</span>
+                <span className="font-semibold tabular-nums">
+                  -{formatRupiah(invoiceSummary.total_item_discount)}
+                </span>
+              </div>
+            )}
+            {invoiceSummary.marketplace_voucher_discount > 0 && (
+              <div className="flex items-center justify-between text-[#109A58]">
+                <span>
+                  {purchaseChannel === 'marketplace'
+                    ? `Voucher ${marketplaceName}`
+                    : 'Diskon Tambahan Nota'}
+                </span>
+                <span className="font-semibold tabular-nums">
+                  -{formatRupiah(invoiceSummary.marketplace_voucher_discount)}
+                </span>
+              </div>
+            )}
+            {invoiceSummary.shipping_cost > 0 && (
+              <div className="flex items-center justify-between text-[#6B7280]">
+                <span>Ongkos Kirim</span>
+                <span className="font-semibold text-[#1A2E26] tabular-nums">
+                  +{formatRupiah(invoiceSummary.shipping_cost)}
+                </span>
+              </div>
+            )}
+            {invoiceSummary.service_fee > 0 && (
+              <div className="flex items-center justify-between text-[#6B7280]">
+                <span>Biaya Layanan / Admin</span>
+                <span className="font-semibold text-[#1A2E26] tabular-nums">
+                  +{formatRupiah(invoiceSummary.service_fee)}
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-between border-t border-dashed border-[#E5E7EB] pt-1.5">
+              <span className="font-bold text-[#1A2E26]">Total Netto Dibayar</span>
+              <span className="text-sm font-bold text-[#109A58] tabular-nums">
+                {formatRupiah(invoiceSummary.net_invoice_total)}
+              </span>
+            </div>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E7EB] pt-4">
           <input
             type="text"
@@ -1287,10 +1956,18 @@ export function PurchasingPage() {
               ) : (
                 filteredPurchases.map((po) => {
                   const stockLinked = isInventoryLinkedExpenseCategory(po.expense_category);
+                  const totalSavings =
+                    (po.total_item_discount ?? 0) + (po.marketplace_voucher_discount ?? 0);
                   return (
                     <tr key={po.id} className="hover:bg-[#F4F6F5]/50">
                       <td className="px-5 py-3.5 font-mono text-xs font-medium text-[#1A2E26] whitespace-nowrap">
-                        {po.invoice_number}
+                        <div>{po.invoice_number}</div>
+                        {po.purchase_channel === 'marketplace' && (
+                          <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] px-2 py-0.5 font-sans text-[10px] font-semibold text-[#2563EB]">
+                            <ShoppingCart className="h-2.5 w-2.5" />
+                            {po.marketplace_name || 'Marketplace'}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 whitespace-nowrap">
                         <span
@@ -1308,14 +1985,24 @@ export function PurchasingPage() {
                       </td>
                       <td className="px-4 py-3.5 text-xs text-[#6B7280]">
                         {po.items
-                          .map((i) => `${i.item_name} (${i.quantity} ${i.unit})`)
+                          .map((i) =>
+                            i.package_count && i.package_size && i.package_size > 1
+                              ? `${i.item_name} (${i.package_count}×${i.package_size}${i.unit} = ${i.quantity} ${i.unit})`
+                              : `${i.item_name} (${i.quantity} ${i.unit})`
+                          )
                           .join(', ')}
                       </td>
                       <td className="px-4 py-3.5 text-xs text-[#6B7280] tabular-nums whitespace-nowrap">
                         {formatDateTime(po.purchase_date)}
                       </td>
                       <td className="px-4 py-3.5 text-right text-xs font-bold text-[#1A2E26] tabular-nums whitespace-nowrap">
-                        {formatRupiah(po.total_cost)}
+                        <div>{formatRupiah(po.total_cost)}</div>
+                        {totalSavings > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#109A58]">
+                            <Tag className="h-2.5 w-2.5" />
+                            Hemat {formatRupiah(totalSavings)}
+                          </span>
+                        )}
                       </td>
                       <td className="px-5 py-3.5 text-right whitespace-nowrap">
                         <button
@@ -1335,6 +2022,8 @@ export function PurchasingPage() {
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* Purchase / Expense Detail Modal */}
       {selectedPurchase && (
@@ -1347,9 +2036,17 @@ export function PurchasingPage() {
           <div className="w-full max-w-lg rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-3.5">
               <div>
-                <span className="inline-flex rounded-full bg-[#E6F5EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#109A58]">
-                  {getExpenseCategoryLabel(selectedPurchase.expense_category)}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex rounded-full bg-[#E6F5EE] px-2.5 py-0.5 text-[11px] font-semibold text-[#109A58]">
+                    {getExpenseCategoryLabel(selectedPurchase.expense_category)}
+                  </span>
+                  {selectedPurchase.purchase_channel === 'marketplace' && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#2563EB]">
+                      <ShoppingCart className="h-3 w-3" />
+                      {selectedPurchase.marketplace_name || 'Marketplace'}
+                    </span>
+                  )}
+                </div>
                 <h3 className="mt-1.5 text-base font-semibold text-[#1A2E26]">
                   Nota {selectedPurchase.invoice_number}
                 </h3>
@@ -1375,20 +2072,77 @@ export function PurchasingPage() {
               {selectedPurchase.items.map((item, idx) => (
                 <div
                   key={`${item.inventory_item_id ?? 'custom'}-${idx}`}
-                  className="flex items-center justify-between py-2.5 text-xs"
+                  className="flex items-start justify-between gap-3 py-2.5 text-xs"
                 >
                   <div>
                     <p className="font-semibold text-[#1A2E26]">{item.item_name}</p>
                     <p className="text-[#6B7280] tabular-nums">
-                      {item.quantity} {item.unit} × {formatRupiah(item.unit_price)}/{item.unit}
+                      {item.package_count && item.package_size && item.package_size > 1
+                        ? `${item.package_count} kemasan × ${item.package_size} ${item.unit} = ${item.quantity} ${item.unit} · HPP ${formatRupiah(item.unit_price)}/${item.unit}`
+                        : `${item.quantity} ${item.unit} × ${formatRupiah(item.unit_price)}/${item.unit}`}
                     </p>
+                    {(item.item_discount ?? 0) > 0 && (
+                      <p className="mt-0.5 text-[11px] font-semibold text-[#109A58] tabular-nums">
+                        Diskon Produk: -{formatRupiah(item.item_discount ?? 0)}
+                      </p>
+                    )}
                   </div>
-                  <span className="font-bold text-[#1A2E26] tabular-nums">
-                    {formatRupiah(Math.round(item.quantity * item.unit_price))}
+                  <span className="shrink-0 font-bold text-[#1A2E26] tabular-nums">
+                    {formatRupiah(
+                      item.net_line_total ?? Math.round(item.quantity * item.unit_price)
+                    )}
                   </span>
                 </div>
               ))}
             </div>
+
+            {((selectedPurchase.total_item_discount ?? 0) > 0 ||
+              (selectedPurchase.marketplace_voucher_discount ?? 0) > 0 ||
+              (selectedPurchase.shipping_cost ?? 0) > 0 ||
+              (selectedPurchase.service_fee ?? 0) > 0) && (
+              <div className="mt-3 space-y-1 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3 text-xs">
+                {selectedPurchase.subtotal_before_discount !== undefined && (
+                  <div className="flex justify-between text-[#6B7280]">
+                    <span>Subtotal Harga Bruto</span>
+                    <span className="font-semibold text-[#1A2E26] tabular-nums">
+                      {formatRupiah(selectedPurchase.subtotal_before_discount)}
+                    </span>
+                  </div>
+                )}
+                {(selectedPurchase.total_item_discount ?? 0) > 0 && (
+                  <div className="flex justify-between text-[#109A58]">
+                    <span>Diskon Produk</span>
+                    <span className="font-semibold tabular-nums">
+                      -{formatRupiah(selectedPurchase.total_item_discount ?? 0)}
+                    </span>
+                  </div>
+                )}
+                {(selectedPurchase.marketplace_voucher_discount ?? 0) > 0 && (
+                  <div className="flex justify-between text-[#109A58]">
+                    <span>Voucher / Diskon Marketplace</span>
+                    <span className="font-semibold tabular-nums">
+                      -{formatRupiah(selectedPurchase.marketplace_voucher_discount ?? 0)}
+                    </span>
+                  </div>
+                )}
+                {(selectedPurchase.shipping_cost ?? 0) > 0 && (
+                  <div className="flex justify-between text-[#6B7280]">
+                    <span>Ongkos Kirim</span>
+                    <span className="font-semibold text-[#1A2E26] tabular-nums">
+                      +{formatRupiah(selectedPurchase.shipping_cost ?? 0)}
+                    </span>
+                  </div>
+                )}
+                {(selectedPurchase.service_fee ?? 0) > 0 && (
+                  <div className="flex justify-between text-[#6B7280]">
+                    <span>Biaya Layanan / Admin</span>
+                    <span className="font-semibold text-[#1A2E26] tabular-nums">
+                      +{formatRupiah(selectedPurchase.service_fee ?? 0)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {selectedPurchase.notes && (
               <p className="mt-3 rounded-xl bg-[#F4F6F5] px-3 py-2 text-xs text-[#4B5563]">

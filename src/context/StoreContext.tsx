@@ -19,9 +19,13 @@ import type {
   CartItem,
   Category,
   Customer,
+  EmployeeAllowanceLog,
+  EmployeeAllowanceQuota,
   EmploymentStatus,
   ExpenseCategoryId,
   ExpensePaymentMethod,
+  FinanceIncomeCategoryId,
+  FinanceIncomeRecord,
   InventoryItem,
   ItemCategoryType,
   MemberRedemptionLog,
@@ -29,6 +33,7 @@ import type {
   MembershipProgramConfig,
   MembershipPromoProgram,
   MembershipTierRule,
+  MenuBundleItem,
   MenuItem,
   OpnameFrequency,
   OperationalNotificationType,
@@ -37,6 +42,7 @@ import type {
   OrderType,
   PageId,
   PaymentMethod,
+  PurchaseChannel,
   PurchaseItemRecord,
   PurchaseRecord,
   RedeemableRewardItem,
@@ -56,7 +62,20 @@ import type {
   WhatsAppEventType,
   WhatsAppLogEntry,
 } from '../types';
-import { DEFAULT_OWNER_ALERT_EMAIL } from '../services/loginAlertService';
+import {
+  computeEmployeeAllowanceUsage,
+  createDefaultAllowanceQuota,
+  inferAllowanceKindFromMenu,
+  validateAllowanceClaim,
+} from '../utils/employeeAllowance';
+import {
+  DEFAULT_OWNER_ALERT_EMAIL,
+  resolveRegisteredOwnerEmails,
+} from '../services/loginAlertService';
+import {
+  ensureAllCategoryTab,
+  resolveMenuCategoryId,
+} from '../utils/menuCategoryMatcher';
 import {
   hashPasswordLocal,
   normalizeUsername,
@@ -87,6 +106,7 @@ import {
   computeRecipeStockDeductions,
   computeUpdatedMember,
   persistCustomerToSupabase,
+  persistImportedOrderToSupabase,
   persistOrderToSupabase,
   type StockDeductionSummary,
   type SupabaseSyncStatus,
@@ -161,6 +181,8 @@ interface CreateOrderInput {
   cashier: UserProfile;
   replacesDraftId?: string | null;
   appliedVoucher?: VoucherRecord | null;
+  customerNameOverride?: string | null;
+  allowanceDiscountAmount?: number;
   enableSupabaseSync?: boolean;
   forceOfflineQueue?: boolean;
 }
@@ -195,6 +217,8 @@ export interface MenuItemInput {
   image_url?: string;
   is_available?: boolean;
   recipes?: MenuItem['recipes'];
+  is_bundle?: boolean;
+  bundle_items?: MenuBundleItem[];
   enableSupabaseSync?: boolean;
 }
 
@@ -227,12 +251,15 @@ interface StoreContextValue {
   prefilledPurchaseVendorId: string | null;
   setPrefilledPurchaseVendorId: (vendorId: string | null) => void;
   purchases: PurchaseRecord[];
+  financeIncomes: FinanceIncomeRecord[];
   opnameSchedules: StockOpnameSchedule[];
   dueOpnameSchedules: StockOpnameSchedule[];
   opnameLogs: StockOpnameLog[];
   whatsappLogs: WhatsAppLogEntry[];
   usernameLoginLogs: UsernameLoginAuditLog[];
   employees: UserProfile[];
+  employeeAllowances: EmployeeAllowanceLog[];
+  employeeAllowanceQuotas: Record<string, EmployeeAllowanceQuota>;
   employeesSyncStatus: 'idle' | 'synced' | 'local_only' | 'error';
   employeesSyncError: string | null;
   settings: StoreSettings;
@@ -292,6 +319,23 @@ interface StoreContextValue {
     cancelledByName: string;
     cancelledByRole: UserRole;
   }) => Promise<{ ok: boolean; error?: string }>;
+  importOrdersBulk: (
+    importedOrders: OrderRecord[],
+    options?: { enableSupabaseSync?: boolean }
+  ) => Promise<{ importedCount: number; skippedDuplicates: number; syncedCount: number }>;
+  importFinanceBulk: (input: {
+    purchases: PurchaseRecord[];
+    incomes: FinanceIncomeRecord[];
+    purchasedById: string;
+    updateInventoryStock?: boolean;
+    enableSupabaseSync?: boolean;
+  }) => Promise<{
+    importedPurchasesCount: number;
+    importedIncomesCount: number;
+    skippedDuplicateInvoices: number;
+    skippedDuplicateIncomes: number;
+    syncedPurchasesCount: number;
+  }>;
   addCustomer: (input: {
     name: string;
     phone_number: string;
@@ -355,8 +399,47 @@ interface StoreContextValue {
     purchased_by_name: string;
     items: PurchaseItemRecord[];
     extraInventoryItems?: InventoryItem[];
+    purchase_channel?: PurchaseChannel;
+    marketplace_name?: string;
+    subtotal_before_discount?: number;
+    total_item_discount?: number;
+    marketplace_voucher_discount?: number;
+    shipping_cost?: number;
+    service_fee?: number;
+    net_total_cost?: number;
     enableSupabaseSync?: boolean;
   }) => Promise<{ purchase: PurchaseRecord; syncStatus: SupabaseSyncStatus }>;
+  setEmployeeAllowanceQuota: (
+    employeeId: string,
+    patch: Partial<Omit<EmployeeAllowanceQuota, 'employee_id'>>
+  ) => void;
+  recordEmployeeAllowance: (input: {
+    employeeId: string;
+    menuId: string;
+    quantity: number;
+    notes?: string;
+    recordedByName: string;
+  }) => { ok: boolean; message: string; log?: EmployeeAllowanceLog };
+  recordEmployeeAllowanceBatch: (input: {
+    employeeId: string;
+    items: Array<{ menuId: string; quantity: number; note?: string }>;
+    orderNote?: string;
+    orderNumber?: string;
+    skipInventoryDeduction?: boolean;
+    recordedByName: string;
+  }) => { ok: boolean; message: string; logs: EmployeeAllowanceLog[] };
+  deleteEmployeeAllowance: (logId: string) => void;
+  addFinanceIncome: (input: {
+    category: FinanceIncomeCategoryId;
+    source_name: string;
+    reference_number?: string;
+    amount: number;
+    payment_method: ExpensePaymentMethod;
+    notes?: string;
+    recorded_by_name: string;
+    income_date?: string;
+  }) => FinanceIncomeRecord;
+  deleteFinanceIncome: (incomeId: string) => void;
   submitStockOpname: (input: {
     scheduleId: string | null;
     scheduleTitle: string;
@@ -538,6 +621,151 @@ function loadInitialVouchers(): VoucherRecord[] {
 const VENDORS_STORAGE_KEY = 'brewflow_vendors_v1';
 const RESTOCK_REQUESTS_STORAGE_KEY = 'brewflow_restock_requests_v1';
 const OPS_NOTIFICATIONS_STORAGE_KEY = 'brewflow_ops_notifications_v1';
+const EMPLOYEE_ALLOWANCES_STORAGE_KEY = 'brewflow_employee_allowances_v1';
+const EMPLOYEE_ALLOWANCE_QUOTAS_STORAGE_KEY = 'brewflow_employee_allowance_quotas_v1';
+const MENU_BUNDLES_STORAGE_KEY = 'brewflow_menu_bundles_v1';
+const PURCHASE_META_STORAGE_KEY = 'brewflow_purchase_meta_v1';
+const FINANCE_INCOMES_STORAGE_KEY = 'brewflow_finance_incomes_v1';
+
+type StoredBundleMeta = Record<string, { is_bundle: boolean; bundle_items: MenuBundleItem[] }>;
+type StoredPurchaseMeta = Record<
+  string,
+  Pick<
+    PurchaseRecord,
+    | 'purchase_channel'
+    | 'marketplace_name'
+    | 'subtotal_before_discount'
+    | 'total_item_discount'
+    | 'marketplace_voucher_discount'
+    | 'shipping_cost'
+    | 'service_fee'
+    | 'total_cost'
+    | 'items'
+  >
+>;
+
+function loadBundleMetaMap(): StoredBundleMeta {
+  try {
+    const raw = window.localStorage.getItem(MENU_BUNDLES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as StoredBundleMeta;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveBundleMetaEntry(menuId: string, isBundle?: boolean, bundleItems?: MenuBundleItem[]) {
+  try {
+    const current = loadBundleMetaMap();
+    if (isBundle && bundleItems && bundleItems.length > 0) {
+      current[menuId] = { is_bundle: true, bundle_items: bundleItems };
+    } else {
+      delete current[menuId];
+    }
+    window.localStorage.setItem(MENU_BUNDLES_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function applyBundleMetaToMenus(list: MenuItem[]): MenuItem[] {
+  const meta = loadBundleMetaMap();
+  return list.map((m) => {
+    const entry = meta[m.id];
+    if (!entry) return m;
+    return {
+      ...m,
+      is_bundle: entry.is_bundle,
+      bundle_items: entry.bundle_items,
+    };
+  });
+}
+
+function loadPurchaseMetaMap(): StoredPurchaseMeta {
+  try {
+    const raw = window.localStorage.getItem(PURCHASE_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as StoredPurchaseMeta;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePurchaseMetaEntry(record: PurchaseRecord) {
+  try {
+    const current = loadPurchaseMetaMap();
+    current[record.invoice_number] = {
+      purchase_channel: record.purchase_channel,
+      marketplace_name: record.marketplace_name,
+      subtotal_before_discount: record.subtotal_before_discount,
+      total_item_discount: record.total_item_discount,
+      marketplace_voucher_discount: record.marketplace_voucher_discount,
+      shipping_cost: record.shipping_cost,
+      service_fee: record.service_fee,
+      total_cost: record.total_cost,
+      items: record.items,
+    };
+    window.localStorage.setItem(PURCHASE_META_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function applyPurchaseMeta(list: PurchaseRecord[]): PurchaseRecord[] {
+  const meta = loadPurchaseMetaMap();
+  return list.map((p) => {
+    const entry = meta[p.invoice_number];
+    if (!entry) return p;
+    return {
+      ...p,
+      purchase_channel: entry.purchase_channel ?? p.purchase_channel,
+      marketplace_name: entry.marketplace_name ?? p.marketplace_name,
+      subtotal_before_discount: entry.subtotal_before_discount ?? p.subtotal_before_discount,
+      total_item_discount: entry.total_item_discount ?? p.total_item_discount,
+      marketplace_voucher_discount:
+        entry.marketplace_voucher_discount ?? p.marketplace_voucher_discount,
+      shipping_cost: entry.shipping_cost ?? p.shipping_cost,
+      service_fee: entry.service_fee ?? p.service_fee,
+      total_cost: entry.total_cost ?? p.total_cost,
+      items: entry.items && entry.items.length > 0 ? entry.items : p.items,
+    };
+  });
+}
+
+function loadInitialEmployeeAllowances(): EmployeeAllowanceLog[] {
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_ALLOWANCES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as EmployeeAllowanceLog[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadInitialEmployeeAllowanceQuotas(): Record<string, EmployeeAllowanceQuota> {
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_ALLOWANCE_QUOTAS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, EmployeeAllowanceQuota>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadInitialFinanceIncomes(): FinanceIncomeRecord[] {
+  try {
+    const raw = window.localStorage.getItem(FINANCE_INCOMES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as FinanceIncomeRecord[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 function loadInitialVendors(): VendorRecord[] {
   try {
@@ -602,7 +830,7 @@ function formatShortTimeLabel(date: Date = new Date()): string {
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
-  const [menus, setMenus] = useState<MenuItem[]>(INITIAL_MENUS);
+  const [menus, setMenus] = useState<MenuItem[]>(() => applyBundleMetaToMenus(INITIAL_MENUS));
   const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
   const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
   const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
@@ -621,7 +849,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     loadInitialOpsNotifications
   );
   const [readAutoNotifIds, setReadAutoNotifIds] = useState<Set<string>>(() => new Set());
-  const [purchases, setPurchases] = useState<PurchaseRecord[]>(INITIAL_PURCHASES);
+  const [purchases, setPurchases] = useState<PurchaseRecord[]>(() =>
+    applyPurchaseMeta(INITIAL_PURCHASES)
+  );
+  const [financeIncomes, setFinanceIncomes] = useState<FinanceIncomeRecord[]>(
+    loadInitialFinanceIncomes
+  );
   const [opnameSchedules, setOpnameSchedules] =
     useState<StockOpnameSchedule[]>(INITIAL_OPNAME_SCHEDULES);
   const [opnameLogs, setOpnameLogs] = useState<StockOpnameLog[]>(INITIAL_OPNAME_LOGS);
@@ -630,6 +863,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     loadInitialUsernameLoginLogs
   );
   const [employees, setEmployees] = useState<UserProfile[]>(loadInitialEmployees);
+  const [employeeAllowances, setEmployeeAllowances] = useState<EmployeeAllowanceLog[]>(
+    loadInitialEmployeeAllowances
+  );
+  const [employeeAllowanceQuotas, setEmployeeAllowanceQuotas] = useState<
+    Record<string, EmployeeAllowanceQuota>
+  >(loadInitialEmployeeAllowanceQuotas);
   const [employeesSyncStatus, setEmployeesSyncStatus] = useState<
     'idle' | 'synced' | 'local_only' | 'error'
   >('idle');
@@ -1149,7 +1388,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const appliedVoucherValid = Boolean(input.appliedVoucher && voucherEval?.valid);
       const voucherDiscount = appliedVoucherValid ? voucherEval!.discountAmount : 0;
 
-      const summary = calculateCartSummary(input.items, input.customer?.tier ?? null, {
+      const baseSummary = calculateCartSummary(input.items, input.customer?.tier ?? null, {
         taxEnabled: settings.taxEnabled,
         taxPercent: settings.taxPercent,
         tierRules: membershipProgram.tiers,
@@ -1158,6 +1397,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         voucherCode: appliedVoucherValid ? input.appliedVoucher!.code : null,
         voucherStackableWithMember: input.appliedVoucher?.stackable_with_member_discount ?? true,
       });
+
+      const allowanceDiscountOverride =
+        typeof input.allowanceDiscountAmount === 'number' && input.allowanceDiscountAmount > 0
+          ? Math.min(baseSummary.subtotal, Math.round(input.allowanceDiscountAmount))
+          : 0;
+
+      const summary =
+        allowanceDiscountOverride > 0
+          ? (() => {
+              const taxableAmount = Math.max(0, baseSummary.subtotal - allowanceDiscountOverride);
+              const taxAmount =
+                settings.taxEnabled && taxableAmount > 0
+                  ? Math.round(taxableAmount * (Math.max(0, settings.taxPercent) / 100))
+                  : 0;
+              return {
+                ...baseSummary,
+                discountAmount: allowanceDiscountOverride,
+                taxableAmount,
+                taxAmount,
+                totalAmount: Math.round(taxableAmount + taxAmount),
+                pointsEarned: 0,
+              };
+            })()
+          : baseSummary;
 
       const orderNumber = generateNextOrderNumber(
         orders.map((o) => o.order_number),
@@ -1176,7 +1439,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         cashier_id: input.cashier.id,
         cashier_name: input.cashier.full_name,
         customer_id: input.customer?.id ?? null,
-        customer_name: input.customer?.name ?? null,
+        customer_name: input.customer?.name ?? input.customerNameOverride ?? null,
         order_type: input.orderType,
         table_number:
           input.orderType === 'dine_in'
@@ -1359,7 +1622,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (deductions.length > 0) {
-          setInventory(stockCalc.updatedInventory);
+          setInventory((prev) => computeRecipeStockDeductions(input.items, prev).updatedInventory);
         }
 
         if (input.customer && updatedCustomer) {
@@ -1956,6 +2219,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addMenuItem = useCallback(async (input: MenuItemInput): Promise<MenuItem> => {
     const tempId = `menu-${Date.now()}`;
+    const resolvedCategoryId = resolveMenuCategoryId(input.category_id, categories);
     const initialRecipes: MenuItem['recipes'] = (input.recipes ?? []).map((r, idx) => ({
       ...r,
       id: r.id || `rec-${Date.now()}-${idx}`,
@@ -1963,7 +2227,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }));
     const created: MenuItem = {
       id: tempId,
-      category_id: input.category_id,
+      category_id: resolvedCategoryId,
       name: input.name.trim(),
       description: input.description.trim(),
       image_url: input.image_url,
@@ -1971,13 +2235,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       is_available: input.is_available ?? true,
       visual_tone: input.visual_tone,
       recipes: initialRecipes,
+      is_bundle: input.is_bundle ?? false,
+      bundle_items: input.is_bundle ? input.bundle_items ?? [] : undefined,
     };
+    saveBundleMetaEntry(created.id, created.is_bundle, created.bundle_items);
     setMenus((prev) => [created, ...prev]);
     const enableSync = input.enableSupabaseSync ?? false;
     const sync = await upsertMenuItemToSupabase(created, true, enableSync);
     if (sync.synced && sync.id) {
       const syncedRecipes = initialRecipes.map((r) => ({ ...r, menu_id: sync.id! }));
       const persisted: MenuItem = { ...created, id: sync.id, recipes: syncedRecipes };
+      saveBundleMetaEntry(created.id, false, undefined);
+      saveBundleMetaEntry(persisted.id, persisted.is_bundle, persisted.bundle_items);
       setMenus((prev) => prev.map((m) => (m.id === created.id ? persisted : m)));
       if (syncedRecipes.length > 0) {
         await syncMenuRecipesToSupabase(sync.id, syncedRecipes, enableSync);
@@ -1985,11 +2254,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return persisted;
     }
     return created;
-  }, []);
+  }, [categories]);
 
   const updateMenuItem = useCallback(
     async (menuId: string, patch: Partial<MenuItemInput>): Promise<void> => {
       let updatedMenu: MenuItem | null = null;
+      const resolvedPatchCategoryId =
+        patch.category_id !== undefined
+          ? resolveMenuCategoryId(patch.category_id, categories)
+          : undefined;
       const normalizedRecipes =
         patch.recipes !== undefined
           ? patch.recipes.map((r, idx) => ({
@@ -2001,10 +2274,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setMenus((prev) =>
         prev.map((m) => {
           if (m.id !== menuId) return m;
+          const nextIsBundle = patch.is_bundle !== undefined ? patch.is_bundle : m.is_bundle;
+          const nextBundleItems =
+            patch.bundle_items !== undefined
+              ? nextIsBundle
+                ? patch.bundle_items
+                : undefined
+              : nextIsBundle
+                ? m.bundle_items
+                : undefined;
           updatedMenu = {
             ...m,
             name: patch.name !== undefined ? patch.name.trim() : m.name,
-            category_id: patch.category_id ?? m.category_id,
+            category_id: resolvedPatchCategoryId ?? m.category_id,
             selling_price: patch.selling_price ?? m.selling_price,
             description:
               patch.description !== undefined ? patch.description.trim() : m.description,
@@ -2012,7 +2294,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             image_url: 'image_url' in patch ? patch.image_url : m.image_url,
             is_available: patch.is_available ?? m.is_available,
             recipes: normalizedRecipes !== undefined ? normalizedRecipes : m.recipes,
+            is_bundle: nextIsBundle,
+            bundle_items: nextBundleItems,
           };
+          saveBundleMetaEntry(menuId, updatedMenu.is_bundle, updatedMenu.bundle_items);
           return updatedMenu;
         })
       );
@@ -2024,11 +2309,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    []
+    [categories]
   );
 
   const deleteMenuItem = useCallback(
     async (menuId: string, enableSupabaseSync = false): Promise<void> => {
+      saveBundleMetaEntry(menuId, false, undefined);
       setMenus((prev) => prev.filter((m) => m.id !== menuId));
       await deleteMenuItemFromSupabase(menuId, enableSupabaseSync);
     },
@@ -2203,22 +2489,48 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       purchased_by_name: string;
       items: PurchaseItemRecord[];
       extraInventoryItems?: InventoryItem[];
+      purchase_channel?: PurchaseChannel;
+      marketplace_name?: string;
+      subtotal_before_discount?: number;
+      total_item_discount?: number;
+      marketplace_voucher_discount?: number;
+      shipping_cost?: number;
+      service_fee?: number;
+      net_total_cost?: number;
       enableSupabaseSync?: boolean;
     }): Promise<{ purchase: PurchaseRecord; syncStatus: SupabaseSyncStatus }> => {
       const nowIso = new Date().toISOString();
-      const totalCost = input.items.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
+      const computedItemsTotal = Math.round(
+        input.items.reduce(
+          (sum, item) => sum + (item.net_line_total ?? item.quantity * item.unit_price),
+          0
+        )
+      );
+      const totalCost =
+        input.net_total_cost !== undefined ? Math.max(0, Math.round(input.net_total_cost)) : computedItemsTotal;
       const record: PurchaseRecord = {
         id: `po-${Date.now()}`,
         expense_category: input.expense_category,
         supplier_name: input.supplier_name.trim(),
         invoice_number: input.invoice_number.trim() || `EXP-${Date.now().toString().slice(-6)}`,
         total_cost: totalCost,
+        purchase_channel: input.purchase_channel ?? 'offline',
+        marketplace_name:
+          input.purchase_channel === 'marketplace'
+            ? input.marketplace_name?.trim() || 'Marketplace'
+            : undefined,
+        subtotal_before_discount: input.subtotal_before_discount,
+        total_item_discount: input.total_item_discount,
+        marketplace_voucher_discount: input.marketplace_voucher_discount,
+        shipping_cost: input.shipping_cost,
+        service_fee: input.service_fee,
         payment_method: input.payment_method ?? 'transfer',
         notes: input.notes?.trim() || undefined,
         purchased_by_name: input.purchased_by_name,
         purchase_date: nowIso,
         items: input.items,
       };
+      savePurchaseMetaEntry(record);
       setPurchases((prev) => [record, ...prev]);
 
       // Update inventory stock and latest purchase price for any stock-linked items
@@ -2289,6 +2601,514 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return { purchase: finalPurchase, syncStatus };
     },
     [inventory, persistRestockRequests, pushOperationalNotification]
+  );
+
+  const persistEmployeeAllowances = useCallback((next: EmployeeAllowanceLog[]) => {
+    try {
+      window.localStorage.setItem(EMPLOYEE_ALLOWANCES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const persistEmployeeAllowanceQuotas = useCallback(
+    (next: Record<string, EmployeeAllowanceQuota>) => {
+      try {
+        window.localStorage.setItem(EMPLOYEE_ALLOWANCE_QUOTAS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    []
+  );
+
+  const setEmployeeAllowanceQuota = useCallback(
+    (employeeId: string, patch: Partial<Omit<EmployeeAllowanceQuota, 'employee_id'>>) => {
+      setEmployeeAllowanceQuotas((prev) => {
+        const base = prev[employeeId] ?? createDefaultAllowanceQuota(employeeId);
+        const updated: EmployeeAllowanceQuota = {
+          ...base,
+          ...patch,
+          employee_id: employeeId,
+          daily_food_quota: Math.max(0, Math.round(patch.daily_food_quota ?? base.daily_food_quota)),
+          daily_drink_quota: Math.max(
+            0,
+            Math.round(patch.daily_drink_quota ?? base.daily_drink_quota)
+          ),
+          monthly_budget_limit: Math.max(
+            0,
+            Math.round(patch.monthly_budget_limit ?? base.monthly_budget_limit ?? 0)
+          ),
+          updated_at: new Date().toISOString(),
+        };
+        const next = { ...prev, [employeeId]: updated };
+        persistEmployeeAllowanceQuotas(next);
+        return next;
+      });
+    },
+    [persistEmployeeAllowanceQuotas]
+  );
+
+  const recordEmployeeAllowance = useCallback(
+    (input: {
+      employeeId: string;
+      menuId: string;
+      quantity: number;
+      notes?: string;
+      recordedByName: string;
+    }): { ok: boolean; message: string; log?: EmployeeAllowanceLog } => {
+      const emp = employees.find((e) => e.id === input.employeeId);
+      const menu = menus.find((m) => m.id === input.menuId);
+      if (!emp) {
+        return { ok: false, message: 'Karyawan tidak ditemukan.' };
+      }
+      if (!menu) {
+        return { ok: false, message: 'Menu tidak ditemukan.' };
+      }
+
+      const qty = Math.max(1, Math.round(input.quantity));
+      const invPriceMap = new Map(inventory.map((i) => [i.id, i.last_purchase_price]));
+      const unitHpp = Math.round(
+        menu.recipes.reduce(
+          (sum, r) => sum + r.quantity_needed * (invPriceMap.get(r.inventory_item_id) ?? 0),
+          0
+        )
+      );
+      const totalHpp = unitHpp * qty;
+      const categoryKind = inferAllowanceKindFromMenu(menu, categories);
+      const quota =
+        employeeAllowanceQuotas[emp.id] ?? createDefaultAllowanceQuota(emp.id);
+      const usage = computeEmployeeAllowanceUsage(emp.id, quota, employeeAllowances);
+
+      const validation = validateAllowanceClaim({
+        quota,
+        usage,
+        categoryKind,
+        quantity: qty,
+        estimatedTotalHpp: totalHpp,
+      });
+
+      if (!validation.allowed) {
+        return { ok: false, message: validation.warning ?? 'Jatah karyawan tidak mencukupi.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const log: EmployeeAllowanceLog = {
+        id: `alw-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        employee_id: emp.id,
+        employee_name: emp.full_name,
+        menu_id: menu.id,
+        menu_name: menu.name,
+        category_kind: categoryKind,
+        quantity: qty,
+        unit_hpp: unitHpp,
+        total_hpp: totalHpp,
+        selling_price_value: Math.round(menu.selling_price * qty),
+        notes: input.notes?.trim() || undefined,
+        recorded_by_name: input.recordedByName,
+        consumed_at: nowIso,
+      };
+
+      setEmployeeAllowances((prev) => {
+        const next = [log, ...prev];
+        persistEmployeeAllowances(next);
+        return next;
+      });
+
+      // Deduct BOM ingredients functionally so stock reflects employee meal/drink consumption without stale-closure races
+      if (menu.recipes.length > 0) {
+        const fakeCartItem: CartItem = { menu, quantity: qty, note: '' };
+        setInventory((prev) => computeRecipeStockDeductions([fakeCartItem], prev).updatedInventory);
+      }
+
+      return {
+        ok: true,
+        message: `Jatah ${categoryKind === 'food' ? 'makanan' : 'minuman'} ${emp.full_name} (${qty}x ${menu.name}) dicatat & stok bahan otomatis disesuaikan.`,
+        log,
+      };
+    },
+    [
+      categories,
+      employeeAllowanceQuotas,
+      employeeAllowances,
+      employees,
+      inventory,
+      menus,
+      persistEmployeeAllowances,
+    ]
+  );
+
+  const recordEmployeeAllowanceBatch = useCallback(
+    (input: {
+      employeeId: string;
+      items: Array<{ menuId: string; quantity: number; note?: string }>;
+      orderNote?: string;
+      orderNumber?: string;
+      skipInventoryDeduction?: boolean;
+      recordedByName: string;
+    }): { ok: boolean; message: string; logs: EmployeeAllowanceLog[] } => {
+      const emp = employees.find((e) => e.id === input.employeeId);
+      if (!emp) {
+        return { ok: false, message: 'Karyawan tidak ditemukan.', logs: [] };
+      }
+      if (input.items.length === 0) {
+        return { ok: false, message: 'Tidak ada item jatah untuk dicatat.', logs: [] };
+      }
+
+      const menuMap = new Map(menus.map((m) => [m.id, m]));
+      const invPriceMap = new Map(inventory.map((i) => [i.id, i.last_purchase_price]));
+      const quota =
+        employeeAllowanceQuotas[emp.id] ?? createDefaultAllowanceQuota(emp.id);
+
+      const nowIso = new Date().toISOString();
+      const createdLogs: EmployeeAllowanceLog[] = [];
+      const deductionItems: CartItem[] = [];
+      const runningLogs = [...employeeAllowances];
+
+      for (let idx = 0; idx < input.items.length; idx += 1) {
+        const entry = input.items[idx];
+        const menu = menuMap.get(entry.menuId);
+        const qty = Math.max(1, Math.round(entry.quantity));
+        if (!menu) continue;
+
+        const unitHpp = Math.round(
+          menu.recipes.reduce(
+            (sum, r) => sum + r.quantity_needed * (invPriceMap.get(r.inventory_item_id) ?? 0),
+            0
+          )
+        );
+        const totalHpp = unitHpp * qty;
+        const categoryKind = inferAllowanceKindFromMenu(menu, categories);
+        const usage = computeEmployeeAllowanceUsage(emp.id, quota, runningLogs);
+        const validation = validateAllowanceClaim({
+          quota,
+          usage,
+          categoryKind,
+          quantity: qty,
+          estimatedTotalHpp: totalHpp,
+        });
+        if (!validation.allowed) {
+          return {
+            ok: false,
+            message: validation.warning ?? 'Jatah karyawan tidak mencukupi.',
+            logs: [],
+          };
+        }
+
+        const noteParts = [
+          input.orderNumber ? `Klaim via POS · Order ${input.orderNumber}` : 'Klaim via POS',
+          entry.note?.trim(),
+          input.orderNote?.trim(),
+        ].filter(Boolean);
+        const log: EmployeeAllowanceLog = {
+          id: `alw-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          employee_id: emp.id,
+          employee_name: emp.full_name,
+          menu_id: menu.id,
+          menu_name: menu.name,
+          category_kind: categoryKind,
+          quantity: qty,
+          unit_hpp: unitHpp,
+          total_hpp: totalHpp,
+          selling_price_value: Math.round(menu.selling_price * qty),
+          notes: noteParts.join(' · '),
+          recorded_by_name: input.recordedByName,
+          consumed_at: nowIso,
+        };
+        createdLogs.push(log);
+        runningLogs.unshift(log);
+        if (menu.recipes.length > 0) {
+          deductionItems.push({ menu, quantity: qty, note: entry.note });
+        }
+      }
+
+      if (createdLogs.length === 0) {
+        return { ok: false, message: 'Tidak ada item jatah valid untuk dicatat.', logs: [] };
+      }
+
+      setEmployeeAllowances((prev) => {
+        const next = [...createdLogs, ...prev];
+        persistEmployeeAllowances(next);
+        return next;
+      });
+
+      if (!input.skipInventoryDeduction && deductionItems.length > 0) {
+        setInventory((prev) => computeRecipeStockDeductions(deductionItems, prev).updatedInventory);
+      }
+
+      const itemsLabel = createdLogs.map((l) => `${l.quantity}x ${l.menu_name}`).join(', ');
+      pushOperationalNotification({
+        type: 'new_order',
+        title: `Klaim Jatah Karyawan · ${emp.full_name}`,
+        message: `${emp.full_name} mengambil jatah via POS${input.orderNumber ? ` (${input.orderNumber})` : ''}: ${itemsLabel}. Stok bahan otomatis disesuaikan.`,
+        targetRoles: ['owner', 'manager'],
+        senderName: input.recordedByName,
+        targetPage: 'employees',
+      });
+
+      return {
+        ok: true,
+        message: `Jatah karyawan ${emp.full_name} (${itemsLabel}) berhasil diklaim${input.orderNumber ? ` (${input.orderNumber})` : ''} & stok bahan otomatis terpotong.`,
+        logs: createdLogs,
+      };
+    },
+    [
+      categories,
+      employeeAllowanceQuotas,
+      employeeAllowances,
+      employees,
+      inventory,
+      menus,
+      persistEmployeeAllowances,
+      pushOperationalNotification,
+    ]
+  );
+
+  const deleteEmployeeAllowance = useCallback(
+    (logId: string) => {
+      setEmployeeAllowances((prev) => {
+        const next = prev.filter((item) => item.id !== logId);
+        persistEmployeeAllowances(next);
+        return next;
+      });
+    },
+    [persistEmployeeAllowances]
+  );
+
+  const persistFinanceIncomes = useCallback((next: FinanceIncomeRecord[]) => {
+    try {
+      window.localStorage.setItem(FINANCE_INCOMES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const addFinanceIncome = useCallback(
+    (input: {
+      category: FinanceIncomeCategoryId;
+      source_name: string;
+      reference_number?: string;
+      amount: number;
+      payment_method: ExpensePaymentMethod;
+      notes?: string;
+      recorded_by_name: string;
+      income_date?: string;
+    }): FinanceIncomeRecord => {
+      const now = new Date();
+      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+        now.getDate()
+      ).padStart(2, '0')}`;
+      const record: FinanceIncomeRecord = {
+        id: `inc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        category: input.category,
+        source_name: input.source_name.trim() || 'Pemasukan Non-Penjualan',
+        reference_number:
+          input.reference_number?.trim() ||
+          `INC-${stamp}-${String(Math.floor(100 + Math.random() * 900))}`,
+        amount: Math.max(0, Math.round(Number(input.amount) || 0)),
+        payment_method: input.payment_method,
+        notes: input.notes?.trim() || undefined,
+        recorded_by_name: input.recorded_by_name,
+        income_date: input.income_date ? new Date(input.income_date).toISOString() : now.toISOString(),
+      };
+      setFinanceIncomes((prev) => {
+        const next = [record, ...prev];
+        persistFinanceIncomes(next);
+        return next;
+      });
+      return record;
+    },
+    [persistFinanceIncomes]
+  );
+
+  const deleteFinanceIncome = useCallback(
+    (incomeId: string) => {
+      setFinanceIncomes((prev) => {
+        const next = prev.filter((item) => item.id !== incomeId);
+        persistFinanceIncomes(next);
+        return next;
+      });
+    },
+    [persistFinanceIncomes]
+  );
+
+  const importOrdersBulk = useCallback(
+    async (
+      importedOrders: OrderRecord[],
+      options?: { enableSupabaseSync?: boolean }
+    ): Promise<{ importedCount: number; skippedDuplicates: number; syncedCount: number }> => {
+      const existingNums = new Set(orders.map((o) => o.order_number.trim().toUpperCase()));
+      const fresh: OrderRecord[] = [];
+      let skippedDuplicates = 0;
+
+      for (const ord of importedOrders) {
+        const key = ord.order_number.trim().toUpperCase();
+        if (existingNums.has(key)) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        existingNums.add(key);
+        fresh.push(ord);
+      }
+
+      if (fresh.length === 0) {
+        return { importedCount: 0, skippedDuplicates, syncedCount: 0 };
+      }
+
+      const enableSync = options?.enableSupabaseSync ?? false;
+      const persistedRecords: OrderRecord[] = [];
+      let syncedCount = 0;
+
+      for (const ord of fresh) {
+        if (enableSync) {
+          const syncRes = await persistImportedOrderToSupabase(ord, true);
+          if (syncRes.synced && syncRes.id) {
+            syncedCount += 1;
+            persistedRecords.push({ ...ord, id: syncRes.id, sync_status: 'synced' });
+          } else {
+            persistedRecords.push({ ...ord, sync_status: 'local' });
+          }
+        } else {
+          persistedRecords.push(ord);
+        }
+      }
+
+      setOrders((prev) =>
+        [...persistedRecords, ...prev].sort(
+          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        )
+      );
+
+      return {
+        importedCount: persistedRecords.length,
+        skippedDuplicates,
+        syncedCount,
+      };
+    },
+    [orders]
+  );
+
+  const importFinanceBulk = useCallback(
+    async (input: {
+      purchases: PurchaseRecord[];
+      incomes: FinanceIncomeRecord[];
+      purchasedById: string;
+      updateInventoryStock?: boolean;
+      enableSupabaseSync?: boolean;
+    }): Promise<{
+      importedPurchasesCount: number;
+      importedIncomesCount: number;
+      skippedDuplicateInvoices: number;
+      skippedDuplicateIncomes: number;
+      syncedPurchasesCount: number;
+    }> => {
+      const existingInvoices = new Set(
+        purchases.map((p) => p.invoice_number.trim().toUpperCase())
+      );
+      const existingIncomeRefs = new Set(
+        financeIncomes.map((inc) => inc.reference_number.trim().toUpperCase())
+      );
+
+      const freshPurchases: PurchaseRecord[] = [];
+      let skippedDuplicateInvoices = 0;
+      for (const p of input.purchases) {
+        const key = p.invoice_number.trim().toUpperCase();
+        if (existingInvoices.has(key)) {
+          skippedDuplicateInvoices += 1;
+          continue;
+        }
+        existingInvoices.add(key);
+        freshPurchases.push(p);
+      }
+
+      const freshIncomes: FinanceIncomeRecord[] = [];
+      let skippedDuplicateIncomes = 0;
+      for (const inc of input.incomes) {
+        const key = inc.reference_number.trim().toUpperCase();
+        if (existingIncomeRefs.has(key)) {
+          skippedDuplicateIncomes += 1;
+          continue;
+        }
+        existingIncomeRefs.add(key);
+        freshIncomes.push(inc);
+      }
+
+      const enableSync = input.enableSupabaseSync ?? false;
+      const shouldUpdateStock = input.updateInventoryStock === true;
+      let rollingInventory = inventory;
+      const persistedPurchases: PurchaseRecord[] = [];
+      let syncedPurchasesCount = 0;
+
+      for (const purchase of freshPurchases) {
+        savePurchaseMetaEntry(purchase);
+        let updatedInvForPurchase: InventoryItem[] = [];
+        if (shouldUpdateStock) {
+          const touchedIds = new Set(
+            purchase.items
+              .map((i) => i.inventory_item_id)
+              .filter((id): id is string => Boolean(id))
+          );
+          if (touchedIds.size > 0) {
+            rollingInventory = applyPurchaseToInventory(
+              rollingInventory,
+              purchase.items,
+              purchase.purchase_date
+            );
+            updatedInvForPurchase = rollingInventory.filter((inv) => touchedIds.has(inv.id));
+          }
+        }
+
+        if (enableSync) {
+          const syncRes = await persistPurchaseToSupabase({
+            purchase,
+            purchasedById: input.purchasedById,
+            updatedInventoryItems: updatedInvForPurchase,
+            enableSupabaseSync: true,
+          });
+          if (syncRes.synced && syncRes.id) {
+            syncedPurchasesCount += 1;
+            const syncedRec = { ...purchase, id: syncRes.id };
+            savePurchaseMetaEntry(syncedRec);
+            persistedPurchases.push(syncedRec);
+          } else {
+            persistedPurchases.push(purchase);
+          }
+        } else {
+          persistedPurchases.push(purchase);
+        }
+      }
+
+      if (shouldUpdateStock && rollingInventory !== inventory) {
+        setInventory(rollingInventory);
+      }
+
+      if (persistedPurchases.length > 0) {
+        setPurchases((prev) =>
+          [...persistedPurchases, ...prev].sort(
+            (a, b) => new Date(b.purchase_date).getTime() - new Date(a.purchase_date).getTime()
+          )
+        );
+      }
+
+      if (freshIncomes.length > 0) {
+        setFinanceIncomes((prev) => {
+          const next = [...freshIncomes, ...prev].sort(
+            (a, b) => new Date(b.income_date).getTime() - new Date(a.income_date).getTime()
+          );
+          persistFinanceIncomes(next);
+          return next;
+        });
+      }
+
+      return {
+        importedPurchasesCount: persistedPurchases.length,
+        importedIncomesCount: freshIncomes.length,
+        skippedDuplicateInvoices,
+        skippedDuplicateIncomes,
+        syncedPurchasesCount,
+      };
+    },
+    [financeIncomes, inventory, persistFinanceIncomes, purchases]
   );
 
   const submitStockOpname = useCallback(
@@ -2478,12 +3298,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       ]);
 
       if (hydrated) {
-        if (hydrated.categories) setCategories(hydrated.categories);
+        if (hydrated.categories && hydrated.categories.length > 0) {
+          setCategories(ensureAllCategoryTab(hydrated.categories));
+        }
         if (hydrated.inventory) setInventory(hydrated.inventory);
-        if (hydrated.menus) setMenus(hydrated.menus);
+        if (hydrated.menus) setMenus(applyBundleMetaToMenus(hydrated.menus));
         if (hydrated.customers) setCustomers(hydrated.customers);
         if (hydrated.orders) setOrders(hydrated.orders);
-        if (hydrated.purchases) setPurchases(hydrated.purchases);
+        if (hydrated.purchases) setPurchases(applyPurchaseMeta(hydrated.purchases));
         if (hydrated.opnameSchedules) setOpnameSchedules(hydrated.opnameSchedules);
         if (hydrated.opnameLogs) setOpnameLogs(hydrated.opnameLogs);
         if (hydrated.settings) {
@@ -3167,6 +3989,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [settings]
   );
 
+  // Sinkronkan email Owner aktif dari Data Karyawan ke store_settings agar notifikasi login
+  // (termasuk login Kasir/Manajer di server) selalu mengirim ke email Owner terdaftar.
+  useEffect(() => {
+    const activeOwnerEmails = resolveRegisteredOwnerEmails(employees, '');
+    if (activeOwnerEmails.length === 0) return;
+    const syncedValue = activeOwnerEmails.join(', ');
+    if ((settings.ownerLoginAlertEmail || '').trim().toLowerCase() === syncedValue.toLowerCase()) {
+      return;
+    }
+    const nextSettings: StoreSettings = {
+      ...settings,
+      ownerLoginAlertEmail: syncedValue,
+    };
+    setSettings(nextSettings);
+    try {
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(nextSettings));
+    } catch {
+      // Ignore storage quota errors
+    }
+    void persistStoreSettingsToSupabase(nextSettings, true);
+  }, [employees, settings]);
+
   const addVoucher = useCallback(
     async (
       input: Omit<VoucherRecord, 'id' | 'used_count' | 'created_at'>
@@ -3344,12 +4188,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       prefilledPurchaseVendorId,
       setPrefilledPurchaseVendorId,
       purchases,
+      financeIncomes,
       opnameSchedules,
       dueOpnameSchedules,
       opnameLogs,
       whatsappLogs,
       usernameLoginLogs,
       employees,
+      employeeAllowances,
+      employeeAllowanceQuotas,
       employeesSyncStatus,
       employeesSyncError,
       settings,
@@ -3378,6 +4225,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       createOrder,
       deleteDraftOrder,
       cancelOrder,
+      importOrdersBulk,
+      importFinanceBulk,
       addCustomer,
       adjustCustomerPoints,
       updateMembershipLimits,
@@ -3404,6 +4253,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteInventoryItem,
       updateAssetCondition,
       createPurchase,
+      setEmployeeAllowanceQuota,
+      recordEmployeeAllowance,
+      recordEmployeeAllowanceBatch,
+      deleteEmployeeAllowance,
+      addFinanceIncome,
+      deleteFinanceIncome,
       submitStockOpname,
       addOpnameSchedule,
       toggleOpnameSchedule,
@@ -3431,12 +4286,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       restockRequests,
       prefilledPurchaseVendorId,
       purchases,
+      financeIncomes,
       opnameSchedules,
       dueOpnameSchedules,
       opnameLogs,
       whatsappLogs,
       usernameLoginLogs,
       employees,
+      employeeAllowances,
+      employeeAllowanceQuotas,
       employeesSyncStatus,
       employeesSyncError,
       settings,
@@ -3465,6 +4323,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       createOrder,
       deleteDraftOrder,
       cancelOrder,
+      importOrdersBulk,
+      importFinanceBulk,
       addCustomer,
       adjustCustomerPoints,
       updateMembershipLimits,
@@ -3491,6 +4351,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteInventoryItem,
       updateAssetCondition,
       createPurchase,
+      setEmployeeAllowanceQuota,
+      recordEmployeeAllowance,
+      recordEmployeeAllowanceBatch,
+      deleteEmployeeAllowance,
+      addFinanceIncome,
+      deleteFinanceIncome,
       submitStockOpname,
       addOpnameSchedule,
       toggleOpnameSchedule,

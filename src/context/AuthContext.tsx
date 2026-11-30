@@ -29,8 +29,9 @@ import {
   canViewHPP,
 } from '../utils/rbac';
 import {
-  DEFAULT_OWNER_ALERT_EMAIL,
+  resolveRegisteredOwnerEmails,
   sendOwnerUsernameLoginAlert,
+  type LoginAlertMethod,
 } from '../services/loginAlertService';
 import {
   clearAppSessionCookie,
@@ -149,8 +150,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   authProviderRef.current = authProvider;
   const [authError, setAuthError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const lastLoginAlertRef = useRef<{ key: string; at: number } | null>(null);
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
+
+  const dispatchOwnerLoginAlert = useCallback(
+    (profile: UserProfile, loginMethod: LoginAlertMethod) => {
+      const dedupeKey = `${loginMethod}:${profile.id || profile.email || profile.username || ''}`;
+      const now = Date.now();
+      if (
+        lastLoginAlertRef.current &&
+        lastLoginAlertRef.current.key === dedupeKey &&
+        now - lastLoginAlertRef.current.at < 15_000
+      ) {
+        return;
+      }
+      lastLoginAlertRef.current = { key: dedupeKey, at: now };
+
+      const ownerEmails = resolveRegisteredOwnerEmails(
+        employeesRef.current,
+        settingsRef.current.ownerLoginAlertEmail
+      );
+      void sendOwnerUsernameLoginAlert({
+        loginMethod,
+        username: profile.username,
+        employeeName: profile.full_name,
+        employeeEmail: profile.email,
+        role: profile.role,
+        shopName: settingsRef.current.shopName,
+        ownerEmail: ownerEmails.join(', '),
+      }).then((auditLog) => {
+        recordUsernameLoginLog(auditLog);
+      });
+    },
+    [recordUsernameLoginLog]
+  );
 
   /**
    * Resolves a Supabase authenticated user (Google OAuth or Email/Password) against:
@@ -357,10 +391,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setAppSessionToken(null);
             void clearAppSessionCookie();
             setAuthError(null);
-            setUser(mergeGoogleProfileIntoEmployee(dbEmployee, identity));
+            const resolvedProfile = mergeGoogleProfileIntoEmployee(dbEmployee, identity);
+            setUser(resolvedProfile);
             setAuthMode('supabase');
             setAuthProvider(isGoogleLogin ? 'google' : 'email');
             void refreshAllFromSupabase();
+            if (!options?.isSessionRestore) {
+              dispatchOwnerLoginAlert(resolvedProfile, isGoogleLogin ? 'google' : 'email');
+            }
             return;
           }
         } catch (err) {
@@ -376,10 +414,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAppSessionToken(null);
         void clearAppSessionCookie();
         setAuthError(null);
-        setUser(mergeGoogleProfileIntoEmployee(localMatch.employee, identity));
+        const resolvedProfile = mergeGoogleProfileIntoEmployee(localMatch.employee, identity);
+        setUser(resolvedProfile);
         setAuthMode('supabase');
         setAuthProvider(isGoogleLogin ? 'google' : 'email');
         void refreshAllFromSupabase();
+        if (!options?.isSessionRestore) {
+          dispatchOwnerLoginAlert(resolvedProfile, isGoogleLogin ? 'google' : 'email');
+        }
         return;
       }
 
@@ -415,7 +457,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAppSessionToken(null);
       void clearAppSessionCookie();
       setAuthError(null);
-      setUser({
+      const fallbackProfile: UserProfile = {
         id: sbUser.id,
         full_name: fallbackName,
         email: normalizedEmail,
@@ -424,12 +466,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         avatar_initials: fallbackName.slice(0, 2).toUpperCase(),
         is_active: true,
         created_at: new Date().toISOString(),
-      });
+      };
+      setUser(fallbackProfile);
       setAuthMode('supabase');
       setAuthProvider('email');
       void refreshAllFromSupabase();
+      if (!options?.isSessionRestore) {
+        dispatchOwnerLoginAlert(fallbackProfile, 'email');
+      }
     },
-    [refreshAllFromSupabase]
+    [dispatchOwnerLoginAlert, refreshAllFromSupabase]
   );
 
   const resolveSupabaseUser = useCallback(
@@ -827,21 +873,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthProvider('username');
       void refreshAllFromSupabase();
 
-      // Send Owner login confirmation email alert (default: parisramaproject@gmail.com)
-      void sendOwnerUsernameLoginAlert({
-        username: authenticatedUser.username || cleanUsername,
-        employeeName: authenticatedUser.full_name,
-        employeeEmail: authenticatedUser.email,
-        role: authenticatedUser.role,
-        shopName: settingsRef.current.shopName,
-        ownerEmail: settingsRef.current.ownerLoginAlertEmail || DEFAULT_OWNER_ALERT_EMAIL,
-      }).then((auditLog) => {
-        recordUsernameLoginLog(auditLog);
-      });
+      // Send login confirmation email alert to the registered Owner email(s) in Data Karyawan
+      dispatchOwnerLoginAlert(authenticatedUser, 'username');
 
       return { error: null };
     },
-    [recordUsernameLoginLog, refreshAllFromSupabase]
+    [dispatchOwnerLoginAlert, refreshAllFromSupabase]
   );
 
   const logout = useCallback(async () => {

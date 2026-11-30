@@ -1,7 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { OrderRecord, StoreSettings } from '../types';
-import { buildEscPosReceiptBytes } from './thermalPrinterService';
+import {
+  buildEscPosRasterBitmapBytes,
+  buildEscPosReceiptBytes,
+} from './thermalPrinterService';
 import { normalizeWhatsAppPhone } from './whatsappService';
 
 const SAMPLE_SETTINGS: StoreSettings = {
@@ -107,6 +110,55 @@ describe('thermalPrinterService & whatsappService pure helpers', () => {
     const decoded = new TextDecoder().decode(bytes);
     assert.ok(decoded.includes('-'.repeat(48)));
     assert.notDeepEqual(Array.from(bytes.slice(bytes.length - 4)), [0x1d, 0x56, 0x42, 0x03]);
+  });
+
+  it('completely omits tax line when taxEnabled is false', () => {
+    const bytes = buildEscPosReceiptBytes(
+      {
+        ...SAMPLE_SETTINGS,
+        taxEnabled: false,
+        taxPercent: 0,
+      },
+      {
+        ...SAMPLE_ORDER,
+        tax_amount: 0,
+        total_amount: 56000,
+      }
+    );
+    const decoded = new TextDecoder().decode(bytes);
+    assert.doesNotMatch(decoded, /PB1/);
+    assert.doesNotMatch(decoded, /Pajak/i);
+    assert.doesNotMatch(decoded, /Nonaktif/i);
+  });
+
+  it('encodes monochrome logo pixels as ESC/POS GS v 0 raster bitmap and embeds into receipt', () => {
+    // 8x2 image: first row alternating dark/light, second row solid white
+    const rgba = new Uint8ClampedArray(8 * 2 * 4);
+    for (let x = 0; x < 8; x++) {
+      const dark = x % 2 === 0;
+      const idx0 = x * 4;
+      rgba[idx0] = dark ? 0 : 255;
+      rgba[idx0 + 1] = dark ? 0 : 255;
+      rgba[idx0 + 2] = dark ? 0 : 255;
+      rgba[idx0 + 3] = 255;
+
+      const idx1 = (8 + x) * 4;
+      rgba[idx1] = 255;
+      rgba[idx1 + 1] = 255;
+      rgba[idx1 + 2] = 255;
+      rgba[idx1 + 3] = 255;
+    }
+
+    const raster = buildEscPosRasterBitmapBytes(rgba, 8, 2);
+    assert.deepEqual(Array.from(raster.slice(0, 8)), [0x1d, 0x76, 0x30, 0x00, 1, 0, 2, 0]);
+    assert.equal(raster[8], 0b10101010);
+    assert.equal(raster[9], 0b00000000);
+
+    const receiptBytes = buildEscPosReceiptBytes(SAMPLE_SETTINGS, SAMPLE_ORDER, {
+      logoRasterBytes: raster,
+    });
+    // GS v 0 command immediately follows ESC @ (2 bytes) + ESC a 1 (3 bytes)
+    assert.deepEqual(Array.from(receiptBytes.slice(5, 9)), [0x1d, 0x76, 0x30, 0x00]);
   });
 
   it('normalizes Indonesian phone numbers for WhatsApp gateway', () => {

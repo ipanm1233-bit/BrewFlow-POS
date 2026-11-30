@@ -61,6 +61,124 @@ export interface ReceiptPrintExtras {
   cashReceived?: number;
   cashChange?: number;
   pointsEarned?: number;
+  /** Optional pre-encoded ESC/POS GS v 0 monochrome raster bitmap bytes for the store logo */
+  logoRasterBytes?: Uint8Array | null;
+}
+
+/**
+ * Pure function: converts an RGBA pixel buffer into an ESC/POS GS v 0 monochrome raster bitmap.
+ * Dark opaque pixels (luma < 165 & alpha >= 96) render as printed thermal dots.
+ */
+export function buildEscPosRasterBitmapBytes(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number
+): Uint8Array {
+  const safeWidth = Math.max(1, Math.floor(width));
+  const safeHeight = Math.max(1, Math.floor(height));
+  const bytesPerRow = Math.ceil(safeWidth / 8);
+  const xL = bytesPerRow & 0xff;
+  const xH = (bytesPerRow >> 8) & 0xff;
+  const yL = safeHeight & 0xff;
+  const yH = (safeHeight >> 8) & 0xff;
+
+  const output = new Uint8Array(8 + bytesPerRow * safeHeight);
+  // GS v 0 m xL xH yL yH
+  output[0] = 0x1d;
+  output[1] = 0x76;
+  output[2] = 0x30;
+  output[3] = 0x00;
+  output[4] = xL;
+  output[5] = xH;
+  output[6] = yL;
+  output[7] = yH;
+
+  let offset = 8;
+  for (let y = 0; y < safeHeight; y++) {
+    for (let bx = 0; bx < bytesPerRow; bx++) {
+      let byteVal = 0;
+      for (let bit = 0; bit < 8; bit++) {
+        const x = bx * 8 + bit;
+        if (x < safeWidth) {
+          const idx = (y * safeWidth + x) * 4;
+          const r = rgba[idx] ?? 255;
+          const g = rgba[idx + 1] ?? 255;
+          const b = rgba[idx + 2] ?? 255;
+          const a = rgba[idx + 3] ?? 255;
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (a >= 96 && luma < 165) {
+            byteVal |= 1 << (7 - bit);
+          }
+        }
+      }
+      output[offset++] = byteVal;
+    }
+  }
+  return output;
+}
+
+async function rasterizeLogoUrlForEscPos(
+  logoUrl: string,
+  maxWidthPx: number
+): Promise<Uint8Array | null> {
+  if (typeof document === 'undefined' || !logoUrl) return null;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = 'anonymous';
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Gagal memuat gambar logo'));
+      el.src = logoUrl;
+    });
+    const naturalW = img.naturalWidth || 120;
+    const naturalH = img.naturalHeight || 120;
+    const targetW = Math.min(maxWidthPx, Math.max(64, naturalW));
+    const scale = targetW / naturalW;
+    const targetH = Math.max(24, Math.min(180, Math.round(naturalH * scale)));
+    const alignedW = Math.ceil(targetW / 8) * 8;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = alignedW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, alignedW, targetH);
+    const dx = Math.floor((alignedW - targetW) / 2);
+    ctx.drawImage(img, dx, 0, targetW, targetH);
+    const imageData = ctx.getImageData(0, 0, alignedW, targetH);
+    return buildEscPosRasterBitmapBytes(imageData.data, alignedW, targetH);
+  } catch {
+    return null;
+  }
+}
+
+async function waitForPrintAreaImages(): Promise<void> {
+  if (typeof document === 'undefined') return;
+  const printArea = document.getElementById('brewflow-print-area');
+  if (!printArea) return;
+  const imgs = Array.from(printArea.querySelectorAll('img'));
+  await Promise.all(
+    imgs.map(async (img) => {
+      if (img.complete && img.naturalWidth > 0) {
+        try {
+          if (typeof img.decode === 'function') await img.decode();
+        } catch {
+          // ignore decode error
+        }
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        const timeout = window.setTimeout(resolve, 1200);
+        const done = () => {
+          window.clearTimeout(timeout);
+          resolve();
+        };
+        img.addEventListener('load', done, { once: true });
+        img.addEventListener('error', done, { once: true });
+      });
+    })
+  );
 }
 
 function padLine(left: string, right: string, width: number): string {
@@ -100,6 +218,10 @@ export function buildEscPosReceiptBytes(
 
   // Header (Center aligned)
   pushBytes(0x1b, 0x61, 0x01); // ESC a 1 (center)
+  if (settings.receiptShowLogo && extras.logoRasterBytes && extras.logoRasterBytes.length > 8) {
+    for (const b of extras.logoRasterBytes) chunks.push(b);
+    pushTextLine('');
+  }
   pushBytes(0x1b, 0x45, 0x01); // ESC E 1 (bold on)
   pushTextLine(settings.shopName.toUpperCase());
   pushBytes(0x1b, 0x45, 0x00); // bold off
@@ -139,11 +261,13 @@ export function buildEscPosReceiptBytes(
   if (order.discount_amount > 0) {
     pushTextLine(padLine('Diskon Member', `-${formatRupiah(order.discount_amount)}`, cols));
   }
-  if (settings.taxEnabled || order.tax_amount > 0) {
-    const label = `${settings.taxLabel || 'Pajak'} (${settings.taxEnabled ? settings.taxPercent : 0}%)`;
+  if ((order.voucher_discount_amount ?? 0) > 0) {
+    const voucherLabel = order.voucher_code ? `Voucher (${order.voucher_code})` : 'Voucher';
+    pushTextLine(padLine(voucherLabel, `-${formatRupiah(order.voucher_discount_amount ?? 0)}`, cols));
+  }
+  if (settings.taxEnabled) {
+    const label = `${settings.taxLabel || 'Pajak'} (${settings.taxPercent}%)`;
     pushTextLine(padLine(label, formatRupiah(order.tax_amount), cols));
-  } else {
-    pushTextLine(padLine('Pajak', 'Nonaktif', cols));
   }
   pushTextLine(divider);
 
@@ -376,7 +500,7 @@ function uint8ToBase64(bytes: Uint8Array): string {
 
 async function sendBytesOverBluetooth(bytes: Uint8Array): Promise<void> {
   if (!activeBluetoothChar) {
-    throw new Error('Printer Bluetooth belum terhubung. Hubungkan dulu di Pengaturan > Printer Thermal.');
+    throw new Error('Printer Bluetooth belum terhubung. Hubungkan dulu lewat tombol Printer di Top Bar.');
   }
   // Chunk to 180 bytes to respect BLE MTU limits across all thermal printer chipsets
   const chunkSize = 180;
@@ -392,7 +516,7 @@ async function sendBytesOverBluetooth(bytes: Uint8Array): Promise<void> {
 
 async function sendBytesOverSerial(bytes: Uint8Array): Promise<void> {
   if (!activeSerialPort?.writable) {
-    throw new Error('Port USB/Serial belum terhubung. Hubungkan dulu di Pengaturan > Printer Thermal.');
+    throw new Error('Port USB/Serial belum terhubung. Hubungkan dulu lewat tombol Printer di Top Bar.');
   }
   const writer = activeSerialPort.writable.getWriter();
   try {
@@ -436,6 +560,7 @@ export async function printOrderReceipt(
   const copies = Math.max(1, Math.min(3, settings.printerCopies || 1));
 
   if (settings.printerConnectionType === 'browser') {
+    await waitForPrintAreaImages();
     window.print();
     return {
       ok: true,
@@ -444,7 +569,16 @@ export async function printOrderReceipt(
     };
   }
 
-  const escposBytes = buildEscPosReceiptBytes(settings, order, extras);
+  let logoRasterBytes = extras.logoRasterBytes ?? null;
+  if (!logoRasterBytes && settings.receiptShowLogo && settings.shopLogoUrl) {
+    const maxPx = settings.receiptPaperWidth === '80mm' ? 240 : 168;
+    logoRasterBytes = await rasterizeLogoUrlForEscPos(settings.shopLogoUrl, maxPx);
+  }
+
+  const escposBytes = buildEscPosReceiptBytes(settings, order, {
+    ...extras,
+    logoRasterBytes,
+  });
 
   try {
     for (let c = 0; c < copies; c++) {

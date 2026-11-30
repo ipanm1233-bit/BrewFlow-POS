@@ -8,12 +8,12 @@ import {
   MonitorPlay,
   ReceiptText,
   Settings,
-  ShoppingBag,
   Store,
   Ticket,
   Truck,
   UserCheck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -36,7 +36,7 @@ const PAGE_ICONS: Record<PageId, React.ComponentType<{ className?: string }>> = 
   vouchers: Ticket,
   'menu-hpp': Calculator,
   inventory: Boxes,
-  purchasing: ShoppingBag,
+  purchasing: Wallet,
   vendors: Truck,
   'stock-opname': ClipboardCheck,
   membership: Users,

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calculator,
   CheckCircle2,
+  Layers,
   Lock,
   Pencil,
   Plus,
@@ -18,8 +19,10 @@ import { OwnerPricingAdvisor } from '../components/menu/OwnerPricingAdvisor';
 import { useAuth } from '../context/AuthContext';
 import { useStore, type MenuItemInput } from '../context/StoreContext';
 import type { MenuItem } from '../types';
+import { calculateBundleEconomics, formatBundleItemsSummary } from '../utils/bundleMenu';
 import { buildMenuHppExcelData } from '../utils/excelExport';
 import { formatPercent, formatRupiah } from '../utils/format';
+import { resolveMenuCategoryId } from '../utils/menuCategoryMatcher';
 import { calculateMenuHpp } from '../utils/posCalculations';
 
 interface MenuHPPPageProps {
@@ -348,6 +351,18 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                   const hpp = isOwnerHppAuthorized
                     ? calculateMenuHpp(menu.selling_price, menu.recipes, inventory)
                     : null;
+                  const isBundleMenu = Boolean(menu.is_bundle && menu.bundle_items?.length);
+                  const bundleSummaryText = isBundleMenu
+                    ? formatBundleItemsSummary(menu.bundle_items)
+                    : '';
+                  const bundleEcon = isBundleMenu
+                    ? calculateBundleEconomics(
+                        menu.bundle_items ?? [],
+                        menu.selling_price,
+                        menus,
+                        inventory
+                      )
+                    : null;
                   return (
                     <tr key={menu.id} className="hover:bg-[#F4F6F5]/50">
                       <td className="px-5 py-3">
@@ -359,18 +374,43 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                             size="sm"
                           />
                           <div>
-                            <p className="text-xs font-semibold text-[#1A2E26]">{menu.name}</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-xs font-semibold text-[#1A2E26]">{menu.name}</p>
+                              {isBundleMenu && (
+                                <span
+                                  data-testid={`menu-bundle-badge-${menu.id}`}
+                                  className="inline-flex items-center gap-1 rounded-full bg-[#E6F5EE] px-2 py-0.5 text-[10px] font-bold text-[#109A58]"
+                                >
+                                  <Layers className="h-2.5 w-2.5" />
+                                  Bundling
+                                </span>
+                              )}
+                            </div>
                             <p className="max-w-xs truncate text-[11px] text-[#6B7280]">
-                              {menu.description}
+                              {isBundleMenu && bundleSummaryText
+                                ? `Isi paket: ${bundleSummaryText}`
+                                : menu.description}
                             </p>
                           </div>
                         </div>
                       </td>
                       <td className="px-5 py-3 text-xs text-[#6B7280]">
-                        {categoryNameMap.get(menu.category_id) ?? 'Lainnya'}
+                        {categoryNameMap.get(menu.category_id) ??
+                          categoryNameMap.get(resolveMenuCategoryId(menu.category_id, categories)) ??
+                          'Lainnya'}
                       </td>
                       <td className="px-5 py-3 text-right text-xs font-semibold text-[#1A2E26] tabular-nums">
-                        {formatRupiah(menu.selling_price)}
+                        {bundleEcon && bundleEcon.savingsAmount > 0 && (
+                          <p className="text-[10px] font-normal text-[#9CA3AF] line-through">
+                            {formatRupiah(bundleEcon.normalPrice)}
+                          </p>
+                        )}
+                        <p>{formatRupiah(menu.selling_price)}</p>
+                        {bundleEcon && bundleEcon.savingsAmount > 0 && (
+                          <p className="text-[10px] font-semibold text-[#109A58]">
+                            Hemat {formatRupiah(bundleEcon.savingsAmount)}
+                          </p>
+                        )}
                       </td>
                       {isOwnerHppAuthorized && hpp && (
                         <>
@@ -765,6 +805,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
         isOpen={menuModalOpen}
         categories={categories}
         editingMenu={editingMenu}
+        allMenus={menus}
         inventory={inventory}
         showHppWorkflow={isOwnerHppAuthorized}
         onClose={() => {

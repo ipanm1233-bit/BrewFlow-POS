@@ -428,7 +428,7 @@ export function NotificationCenterDropdown({
                           className="inline-flex items-center gap-1 rounded-lg bg-[#109A58] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0D8A4E]"
                         >
                           <Truck className="h-3 w-3" />
-                          <span>Buka Pembelian</span>
+                          <span>Buka Keuangan</span>
                         </button>
                       </div>
                     )}

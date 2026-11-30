@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
-import { DEFAULT_OWNER_ALERT_EMAIL } from '../services/loginAlertService';
+import { resolveRegisteredOwnerEmails } from '../services/loginAlertService';
 
 function GoogleLogoSvg() {
   return (
@@ -49,7 +49,7 @@ type CredentialTab = 'username' | 'email';
 export function LoginPage() {
   const { signInWithGoogle, signInWithEmail, signInWithUsername, authError, clearAuthError } =
     useAuth();
-  const { settings } = useStore();
+  const { employees, settings } = useStore();
   const [credentialTab, setCredentialTab] = useState<CredentialTab>('username');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -60,7 +60,10 @@ export function LoginPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const displayedError = errorMessage || authError;
-  const ownerAlertEmail = settings.ownerLoginAlertEmail || DEFAULT_OWNER_ALERT_EMAIL;
+  const ownerAlertEmail = resolveRegisteredOwnerEmails(
+    employees,
+    settings.ownerLoginAlertEmail
+  ).join(', ');
 
   const handleGoogleSignIn = async () => {
     setErrorMessage(null);
@@ -268,12 +271,10 @@ export function LoginPage() {
             </div>
           </div>
 
-          {credentialTab === 'username' && (
-            <p className="rounded-xl border border-[#109A58]/20 bg-[#E6F5EE]/50 px-3.5 py-2.5 text-[11px] leading-relaxed text-[#1A2E26]">
-              Setiap login menggunakan username akan otomatis mengirim email konfirmasi ke Owner (
-              <span className="font-semibold text-[#109A58]">{ownerAlertEmail}</span>).
-            </p>
-          )}
+          <p className="rounded-xl border border-[#109A58]/20 bg-[#E6F5EE]/50 px-3.5 py-2.5 text-[11px] leading-relaxed text-[#1A2E26]">
+            Setiap login ke sistem otomatis mengirim email notifikasi ke email Owner yang terdaftar di
+            data karyawan (<span className="font-semibold text-[#109A58]">{ownerAlertEmail}</span>).
+          </p>
 
           <button
             type="submit"

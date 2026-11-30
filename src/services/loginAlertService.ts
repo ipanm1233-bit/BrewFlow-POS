@@ -1,11 +1,50 @@
 import { getAppSessionToken, isSupabaseConfigured, supabase } from '../lib/supabase';
-import type { UserRole, UsernameLoginAuditLog } from '../types';
+import type { UserProfile, UserRole, UsernameLoginAuditLog } from '../types';
 import { getBrowserDeviceSummary } from '../utils/usernameAuth';
 
 export const DEFAULT_OWNER_ALERT_EMAIL = 'parisramaproject@gmail.com';
+const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export type LoginAlertMethod = 'username' | 'email' | 'google';
+
+/**
+ * Resolves the authoritative Owner notification email(s) directly from active Owner records
+ * registered in the employees list, falling back to store settings or default only if empty.
+ */
+export function resolveRegisteredOwnerEmails(
+  employees: Array<Pick<UserProfile, 'role' | 'email' | 'is_active'>>,
+  fallbackSettingsEmail?: string | null
+): string[] {
+  const seen = new Set<string>();
+  const ownerEmails: string[] = [];
+
+  for (const emp of employees) {
+    if (emp.role !== 'owner' || !emp.is_active) continue;
+    const clean = String(emp.email ?? '').trim().toLowerCase();
+    if (clean && SIMPLE_EMAIL_REGEX.test(clean) && !seen.has(clean)) {
+      seen.add(clean);
+      ownerEmails.push(clean);
+    }
+  }
+
+  if (ownerEmails.length > 0) {
+    return ownerEmails;
+  }
+
+  const fromSettings = String(fallbackSettingsEmail ?? '')
+    .split(/[,;\s]+/)
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => SIMPLE_EMAIL_REGEX.test(e));
+  if (fromSettings.length > 0) {
+    return Array.from(new Set(fromSettings));
+  }
+
+  return [DEFAULT_OWNER_ALERT_EMAIL];
+}
 
 export interface SendOwnerLoginAlertParams {
-  username: string;
+  loginMethod?: LoginAlertMethod;
+  username?: string;
   employeeName: string;
   employeeEmail?: string;
   role: UserRole;
@@ -14,8 +53,8 @@ export interface SendOwnerLoginAlertParams {
 }
 
 /**
- * Sends an email confirmation alert to the Owner whenever a staff member signs in
- * using Username & Password (non-Google OAuth).
+ * Sends an email confirmation alert to the Owner email registered in employee data
+ * whenever any staff member or Owner signs in (Username, Email, or Google OAuth).
  *
  * Delivery order:
  * 1. Same-origin Vercel Serverless API `/api/send-login-alert` (supports Google Gmail App Password SMTP directly & Resend)
@@ -24,23 +63,29 @@ export interface SendOwnerLoginAlertParams {
 export async function sendOwnerUsernameLoginAlert(
   params: SendOwnerLoginAlertParams
 ): Promise<UsernameLoginAuditLog> {
+  const loginMethod: LoginAlertMethod = params.loginMethod ?? 'username';
   const ownerEmail = (params.ownerEmail || DEFAULT_OWNER_ALERT_EMAIL).trim().toLowerCase();
   const nowIso = new Date().toISOString();
   const deviceInfo = getBrowserDeviceSummary();
+  const displayIdentifier =
+    (params.username ?? '').trim() ||
+    (params.employeeEmail ?? '').trim() ||
+    params.employeeName;
   const baseLog: UsernameLoginAuditLog = {
     id: `login-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    username: params.username,
+    username: displayIdentifier,
     employee_name: params.employeeName,
     role: params.role,
     owner_email: ownerEmail,
     email_status: 'queued',
-    device_info: deviceInfo,
+    device_info: `${deviceInfo} (${loginMethod === 'google' ? 'Google' : loginMethod === 'email' ? 'Email' : 'Username'})`,
     logged_in_at: nowIso,
   };
 
   const payload = {
+    loginMethod,
     ownerEmail,
-    username: params.username,
+    username: (params.username ?? '').trim(),
     employeeName: params.employeeName,
     employeeEmail: params.employeeEmail || '',
     role: params.role,

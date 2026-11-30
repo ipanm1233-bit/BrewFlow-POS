@@ -1,5 +1,12 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, ClipboardCheck, TrendingUp } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  ClipboardCheck,
+  FileSpreadsheet,
+  TrendingUp,
+} from 'lucide-react';
+import { OwnerMonthlyReportModal } from '../components/dashboard/OwnerMonthlyReportModal';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { PageId } from '../types';
@@ -32,6 +39,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const { orders, menus, inventory, customers, lowStockItems, hasDueOpname, dueOpnameSchedules } =
     useStore();
   const [period, setPeriod] = useState<DashboardPeriod>('today');
+  const [monthlyReportOpen, setMonthlyReportOpen] = useState(false);
 
   const completedOrders = useMemo(() => {
     const now = new Date();
@@ -119,6 +127,17 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
               );
             })}
           </div>
+          {canSeeProfit && (
+            <button
+              type="button"
+              data-testid="open-monthly-report-btn"
+              onClick={() => setMonthlyReportOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#109A58] bg-[#FFFFFF] px-4 py-2.5 text-xs font-semibold text-[#109A58] transition-colors hover:bg-[#E6F5EE] whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              <span>Laporan Bulanan</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onNavigate('pos')}
@@ -129,6 +148,10 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           </button>
         </div>
       </div>
+
+      {monthlyReportOpen && canSeeProfit && (
+        <OwnerMonthlyReportModal onClose={() => setMonthlyReportOpen(false)} />
+      )}
 
       {/* Prominent Scheduled Stock Opname Alert Banner (Owner & Manager) */}
       {hasDueOpname && primaryDueSchedule && canAccessPage(user.role, 'stock-opname') && (

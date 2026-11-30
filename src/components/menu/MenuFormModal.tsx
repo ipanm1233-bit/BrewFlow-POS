@@ -1,8 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Calculator, ImagePlus, Lock, Plus, Trash2, X } from 'lucide-react';
+import { Calculator, ImagePlus, Layers, Lock, Minus, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { MenuItemInput } from '../../context/StoreContext';
-import type { Category, InventoryItem, MenuItem, MenuRecipeItem } from '../../types';
+import type { Category, InventoryItem, MenuBundleItem, MenuItem, MenuRecipeItem } from '../../types';
+import {
+  aggregateBundleRecipes,
+  calculateBundleEconomics,
+  formatBundleItemsSummary,
+} from '../../utils/bundleMenu';
 import { formatPercent, formatRupiah } from '../../utils/format';
+import { inferCategoryVisualTone, resolveMenuCategoryId } from '../../utils/menuCategoryMatcher';
 import { calculateMenuHpp } from '../../utils/posCalculations';
 import { ProductVisual } from '../common/ProductVisual';
 import { OwnerPricingAdvisor } from './OwnerPricingAdvisor';
@@ -11,6 +17,7 @@ interface MenuFormModalProps {
   isOpen: boolean;
   categories: Category[];
   editingMenu: MenuItem | null;
+  allMenus?: MenuItem[];
   inventory?: InventoryItem[];
   showHppWorkflow?: boolean;
   onClose: () => void;
@@ -28,6 +35,7 @@ export function MenuFormModal({
   isOpen,
   categories,
   editingMenu,
+  allMenus = [],
   inventory = [],
   showHppWorkflow = false,
   onClose,
@@ -35,12 +43,22 @@ export function MenuFormModal({
 }: MenuFormModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const selectableCategories = useMemo(
+    () => categories.filter((c) => c.id !== 'all'),
+    [categories]
+  );
+  const defaultCategoryId = selectableCategories[0]?.id ?? 'cat-coffee';
+
   const [name, setName] = useState('');
-  const [categoryId, setCategoryId] = useState('cat-coffee');
+  const [categoryId, setCategoryId] = useState(defaultCategoryId);
   const [sellingPrice, setSellingPrice] = useState('');
   const [description, setDescription] = useState('');
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const [isAvailable, setIsAvailable] = useState(true);
+  const [isBundle, setIsBundle] = useState(false);
+  const [bundleItems, setBundleItems] = useState<MenuBundleItem[]>([]);
+  const [selectedBundleMenuId, setSelectedBundleMenuId] = useState('');
+  const [selectedBundleQty, setSelectedBundleQty] = useState('1');
   const [draftRecipes, setDraftRecipes] = useState<MenuRecipeItem[]>([]);
   const [ingredientId, setIngredientId] = useState('');
   const [ingredientQty, setIngredientQty] = useState('');
@@ -61,30 +79,52 @@ export function MenuFormModal({
     [inventory]
   );
 
+  const availableConstituentMenus = useMemo(
+    () => allMenus.filter((m) => !m.is_bundle && m.id !== editingMenu?.id),
+    [allMenus, editingMenu?.id]
+  );
+
   useEffect(() => {
     if (!isOpen) return;
     if (editingMenu) {
+      const resolvedEditCat = resolveMenuCategoryId(editingMenu.category_id, categories);
+      const validEditCat = selectableCategories.some((c) => c.id === resolvedEditCat)
+        ? resolvedEditCat
+        : defaultCategoryId;
       setName(editingMenu.name);
-      setCategoryId(editingMenu.category_id);
+      setCategoryId(validEditCat);
       setSellingPrice(String(editingMenu.selling_price));
       setDescription(editingMenu.description);
       setImageUrl(editingMenu.image_url);
       setIsAvailable(editingMenu.is_available);
+      setIsBundle(Boolean(editingMenu.is_bundle));
+      setBundleItems(editingMenu.bundle_items ? editingMenu.bundle_items.map((b) => ({ ...b })) : []);
       setDraftRecipes(editingMenu.recipes.map((r) => ({ ...r })));
     } else {
       setName('');
-      setCategoryId('cat-coffee');
+      setCategoryId(defaultCategoryId);
       setSellingPrice('');
       setDescription('');
       setImageUrl(undefined);
       setIsAvailable(true);
+      setIsBundle(false);
+      setBundleItems([]);
       setDraftRecipes([]);
     }
+    setSelectedBundleMenuId(availableConstituentMenus[0]?.id ?? '');
+    setSelectedBundleQty('1');
     setIngredientId(consumableInventory[0]?.id ?? '');
     setIngredientQty('');
     setRecipeInlineError(null);
     setErrorMsg(null);
-  }, [isOpen, editingMenu, consumableInventory]);
+  }, [isOpen, editingMenu, consumableInventory, availableConstituentMenus, categories, selectableCategories, defaultCategoryId]);
+
+  useEffect(() => {
+    if (!isOpen || selectableCategories.length === 0) return;
+    if (!selectableCategories.some((c) => c.id === categoryId)) {
+      setCategoryId(defaultCategoryId);
+    }
+  }, [isOpen, selectableCategories, categoryId, defaultCategoryId]);
 
   const parsedSellingPrice = Number(sellingPrice) || 0;
 
@@ -93,12 +133,85 @@ export function MenuFormModal({
     [parsedSellingPrice, draftRecipes, inventory]
   );
 
+  const bundleEconomics = useMemo(
+    () =>
+      isBundle
+        ? calculateBundleEconomics(bundleItems, parsedSellingPrice, allMenus, inventory)
+        : null,
+    [isBundle, bundleItems, parsedSellingPrice, allMenus, inventory]
+  );
+
   if (!isOpen) return null;
 
-  const selectableCategories = categories.filter((c) => c.id !== 'all');
   const selectedIngredientMeta = consumableInventory.find((i) => i.id === ingredientId);
   const requiresHppBeforePrice = showHppWorkflow && consumableInventory.length > 0;
   const isPriceStepUnlocked = !requiresHppBeforePrice || hppSummary.totalHpp > 0;
+
+  const syncRecipesFromBundle = (nextBundleItems: MenuBundleItem[]) => {
+    const merged = aggregateBundleRecipes(
+      nextBundleItems,
+      allMenus,
+      editingMenu?.id ?? 'bundle-draft'
+    );
+    setDraftRecipes(merged);
+  };
+
+  const handleToggleBundle = (checked: boolean) => {
+    setIsBundle(checked);
+    setErrorMsg(null);
+    if (checked) {
+      if (bundleItems.length > 0) {
+        syncRecipesFromBundle(bundleItems);
+      }
+    } else {
+      setBundleItems([]);
+    }
+  };
+
+  const handleAddBundleItem = () => {
+    const qty = Math.max(1, Math.floor(Number(selectedBundleQty) || 1));
+    const picked = availableConstituentMenus.find((m) => m.id === selectedBundleMenuId);
+    if (!picked) return;
+    const exists = bundleItems.some((b) => b.menu_id === picked.id);
+    const nextItems: MenuBundleItem[] = exists
+      ? bundleItems.map((b) =>
+          b.menu_id === picked.id ? { ...b, quantity: b.quantity + qty } : b
+        )
+      : [
+          ...bundleItems,
+          {
+            menu_id: picked.id,
+            menu_name: picked.name,
+            quantity: qty,
+          },
+        ];
+    setBundleItems(nextItems);
+    syncRecipesFromBundle(nextItems);
+    setSelectedBundleQty('1');
+    setErrorMsg(null);
+  };
+
+  const handleUpdateBundleQty = (menuId: string, delta: number) => {
+    const nextItems = bundleItems
+      .map((b) => (b.menu_id === menuId ? { ...b, quantity: b.quantity + delta } : b))
+      .filter((b) => b.quantity > 0);
+    setBundleItems(nextItems);
+    syncRecipesFromBundle(nextItems);
+  };
+
+  const handleRemoveBundleItem = (menuId: string) => {
+    const nextItems = bundleItems.filter((b) => b.menu_id !== menuId);
+    setBundleItems(nextItems);
+    syncRecipesFromBundle(nextItems);
+  };
+
+  const applyBundleDiscountPreset = (discountPercent: number) => {
+    if (!bundleEconomics || bundleEconomics.normalPrice <= 0) return;
+    const raw = bundleEconomics.normalPrice * (1 - discountPercent / 100);
+    const rounded = Math.max(500, Math.round(raw / 500) * 500);
+    setSellingPrice(String(rounded));
+    setErrorMsg(null);
+  };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -170,6 +283,10 @@ export function MenuFormModal({
       setErrorMsg('Nama menu wajib diisi.');
       return;
     }
+    if (isBundle && bundleItems.length === 0) {
+      setErrorMsg('Pilih minimal 1 menu penyusun untuk paket bundling.');
+      return;
+    }
     if (requiresHppBeforePrice && hppSummary.totalHpp <= 0) {
       setErrorMsg(
         'Lengkapi Kalkulasi HPP (minimal 1 bahan baku/kemasan) pada Langkah 2 terlebih dahulu sebelum menentukan harga jual.'
@@ -181,17 +298,30 @@ export function MenuFormModal({
       return;
     }
 
+    const defaultDesc = isBundle
+      ? `Paket Bundling: ${formatBundleItemsSummary(bundleItems)}`
+      : 'Menu pilihan BrewFlow Coffee Shop';
+
+    const effectiveCategoryId = selectableCategories.some((c) => c.id === categoryId)
+      ? categoryId
+      : defaultCategoryId;
+
     setSubmitting(true);
     await onSubmit(
       {
         name,
-        category_id: categoryId,
+        category_id: effectiveCategoryId,
         selling_price: priceNum,
-        description: description.trim() || 'Menu pilihan BrewFlow Coffee Shop',
-        visual_tone: editingMenu?.visual_tone ?? CATEGORY_DEFAULT_TONES[categoryId] ?? 'latte',
+        description: description.trim() || defaultDesc,
+        visual_tone:
+          editingMenu?.visual_tone ??
+          CATEGORY_DEFAULT_TONES[effectiveCategoryId] ??
+          inferCategoryVisualTone(effectiveCategoryId, categories),
         image_url: imageUrl,
         is_available: isAvailable,
-        ...(showHppWorkflow ? { recipes: draftRecipes } : {}),
+        is_bundle: isBundle,
+        bundle_items: isBundle ? bundleItems : [],
+        ...(showHppWorkflow || isBundle ? { recipes: draftRecipes } : {}),
       },
       editingMenu?.id ?? null
     );
@@ -375,7 +505,7 @@ export function MenuFormModal({
                   />
                 </div>
 
-                <div className="sm:col-span-2">
+                <div className="sm:col-span-2 space-y-3">
                   <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1A2E26]">
                     <input
                       type="checkbox"
@@ -385,6 +515,170 @@ export function MenuFormModal({
                     />
                     <span>Tampilkan menu sebagai tersedia di layar Kasir / POS</span>
                   </label>
+
+                  {/* Menu Bundling Toggle & Composer */}
+                  {availableConstituentMenus.length > 0 && (
+                    <div className="rounded-xl border border-[#109A58]/30 bg-[#E6F5EE]/40 p-3.5 space-y-3">
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          data-testid="menu-bundle-toggle"
+                          checked={isBundle}
+                          onChange={(e) => handleToggleBundle(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 accent-[#109A58]"
+                        />
+                        <div className="min-w-0">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1A2E26]">
+                            <Layers className="h-3.5 w-3.5 text-[#109A58]" />
+                            Jadikan Menu Bundling (Paket Harga Khusus)
+                          </span>
+                          <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                            Gabungkan beberapa menu dalam 1 paket harga spesial. Resep bahan baku
+                            (BOM) &amp; pemotongan stok POS otomatis digabung dari semua menu penyusun.
+                          </p>
+                        </div>
+                      </label>
+
+                      {isBundle && (
+                        <div
+                          data-testid="bundle-composer-panel"
+                          className="space-y-3 border-t border-[#109A58]/20 pt-3"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              aria-label="Pilih menu penyusun paket bundling"
+                              data-testid="bundle-menu-select"
+                              value={selectedBundleMenuId}
+                              onChange={(e) => setSelectedBundleMenuId(e.target.value)}
+                              className="h-9 min-w-[190px] flex-1 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+                            >
+                              {availableConstituentMenus.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name} ({formatRupiah(m.selling_price)})
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="number"
+                              min={1}
+                              step={1}
+                              aria-label="Jumlah porsi menu dalam paket"
+                              data-testid="bundle-menu-qty"
+                              value={selectedBundleQty}
+                              onChange={(e) => setSelectedBundleQty(e.target.value)}
+                              className="h-9 w-20 rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-center text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              data-testid="bundle-add-item-btn"
+                              onClick={handleAddBundleItem}
+                              className="inline-flex h-9 items-center gap-1 rounded-full bg-[#109A58] px-3.5 text-xs font-semibold text-white hover:bg-[#0D8A4E] whitespace-nowrap"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>Tambah ke Paket</span>
+                            </button>
+                          </div>
+
+                          {bundleItems.length === 0 ? (
+                            <p className="rounded-lg border border-dashed border-[#109A58]/30 bg-white px-3 py-2.5 text-center text-[11px] text-[#6B7280]">
+                              Belum ada menu dalam paket. Pilih minimal 2 menu lalu klik &ldquo;Tambah
+                              ke Paket&rdquo;.
+                            </p>
+                          ) : (
+                            <div className="space-y-2">
+                              <div className="divide-y divide-[#E5E7EB] overflow-hidden rounded-xl border border-[#E5E7EB] bg-white">
+                                {bundleItems.map((entry) => {
+                                  const refMenu = allMenus.find((m) => m.id === entry.menu_id);
+                                  const lineNormal = (refMenu?.selling_price ?? 0) * entry.quantity;
+                                  return (
+                                    <div
+                                      key={entry.menu_id}
+                                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="truncate font-semibold text-[#1A2E26]">
+                                          {entry.menu_name}
+                                        </p>
+                                        <p className="text-[11px] text-[#6B7280] tabular-nums">
+                                          Normal: {formatRupiah(refMenu?.selling_price ?? 0)} ×{' '}
+                                          {entry.quantity} = {formatRupiah(lineNormal)}
+                                        </p>
+                                      </div>
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleUpdateBundleQty(entry.menu_id, -1)}
+                                          aria-label={`Kurangi ${entry.menu_name}`}
+                                          className="flex h-6 w-6 items-center justify-center rounded-full border border-[#E5E7EB] bg-[#F4F6F5] text-[#1A2E26] hover:border-[#109A58]"
+                                        >
+                                          <Minus className="h-3 w-3" />
+                                        </button>
+                                        <span className="w-5 text-center font-bold tabular-nums">
+                                          {entry.quantity}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleUpdateBundleQty(entry.menu_id, 1)}
+                                          aria-label={`Tambah ${entry.menu_name}`}
+                                          className="flex h-6 w-6 items-center justify-center rounded-full bg-[#109A58] text-white hover:bg-[#0D8A4E]"
+                                        >
+                                          <Plus className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveBundleItem(entry.menu_id)}
+                                          aria-label={`Hapus ${entry.menu_name} dari paket`}
+                                          className="ml-1 rounded-lg p-1 text-[#6B7280] hover:bg-[#FEF2F2] hover:text-[#EF4444]"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {bundleEconomics && bundleEconomics.normalPrice > 0 && (
+                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs border border-[#109A58]/25">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-[#6B7280]">Total Harga Normal:</span>
+                                    <strong
+                                      data-testid="bundle-normal-price"
+                                      className="font-bold text-[#1A2E26] tabular-nums"
+                                    >
+                                      {formatRupiah(bundleEconomics.normalPrice)}
+                                    </strong>
+                                    {parsedSellingPrice > 0 && bundleEconomics.savingsAmount > 0 && (
+                                      <span
+                                        data-testid="bundle-savings-badge"
+                                        className="inline-flex items-center gap-1 rounded-full bg-[#E6F5EE] px-2 py-0.5 text-[11px] font-bold text-[#109A58] tabular-nums"
+                                      >
+                                        <Sparkles className="h-3 w-3" />
+                                        Hemat {formatRupiah(bundleEconomics.savingsAmount)} (
+                                        {bundleEconomics.savingsPercent.toFixed(0)}%)
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1">
+                                    {[10, 15, 20].map((pct) => (
+                                      <button
+                                        key={pct}
+                                        type="button"
+                                        onClick={() => applyBundleDiscountPreset(pct)}
+                                        className="rounded-full border border-[#109A58]/30 bg-[#E6F5EE]/70 px-2.5 py-0.5 text-[10px] font-semibold text-[#109A58] hover:bg-[#109A58] hover:text-white"
+                                      >
+                                        Diskon {pct}%
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </section>
@@ -413,8 +707,9 @@ export function MenuFormModal({
                 </div>
 
                 <p className="text-[11px] text-[#6B7280]">
-                  Masukkan bahan baku dan kemasan per 1 porsi. Harga satuan otomatis mengambil harga
-                  beli terakhir dari Inventori.
+                  {isBundle
+                    ? 'Resep bahan baku di bawah otomatis digabungkan dari seluruh menu dalam paket bundling. Anda tetap dapat menambah kemasan tambahan (misal paper bag) jika diperlukan.'
+                    : 'Masukkan bahan baku dan kemasan per 1 porsi. Harga satuan otomatis mengambil harga beli terakhir dari Inventori.'}
                 </p>
 
                 {/* Add Ingredient Controls */}

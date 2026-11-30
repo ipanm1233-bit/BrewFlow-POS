@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Ban, CheckCircle2, Printer, ReceiptText, X } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { ExcelImportModal } from '../components/common/ExcelImportModal';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { PrintableReceipt } from '../components/common/PrintableReceipt';
 import { useAuth } from '../context/AuthContext';
@@ -103,6 +104,15 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
               </button>
             ))}
           </div>
+
+          <ExcelImportModal
+            mode="orders"
+            testId="import-orders-excel"
+            onImported={(msg) => {
+              setFeedbackMsg(msg);
+              window.setTimeout(() => setFeedbackMsg(null), 6000);
+            }}
+          />
 
           <PeriodicExcelExport
             moduleTitle="Pesanan"

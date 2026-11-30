@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Calendar, CheckCircle2, Download, FileSpreadsheet, X } from 'lucide-react';
+import { Calendar, CheckCircle2, Download, FileSpreadsheet, FileText, X } from 'lucide-react';
 import {
+  downloadCsvFile,
   downloadExcelWorkbook,
   EXPORT_PERIOD_OPTIONS,
   formatPeriodLabel,
+  getCsvFileName,
   resolvePeriodDateRange,
   type ExcelExportPayload,
   type ExportPeriodPreset,
@@ -21,7 +23,7 @@ interface PeriodicExcelExportProps {
 export function PeriodicExcelExport({
   moduleTitle,
   description,
-  buttonLabel = 'Export Excel',
+  buttonLabel = 'Export Excel / CSV',
   defaultPreset = 'this_month',
   buildExport,
   testId = 'open-excel-export',
@@ -57,11 +59,18 @@ export function PeriodicExcelExport({
     return buildExport({ startDate, endDate });
   }, [open, isInvalidRange, buildExport, startDate, endDate]);
 
-  const handleDownload = () => {
+  const handleDownloadExcel = () => {
     if (isInvalidRange) return;
     const payload = buildExport({ startDate, endDate });
     downloadExcelWorkbook(payload);
     setDownloadedFile(payload.fileName);
+  };
+
+  const handleDownloadCsv = () => {
+    if (isInvalidRange) return;
+    const payload = buildExport({ startDate, endDate });
+    downloadCsvFile(payload);
+    setDownloadedFile(getCsvFileName(payload.fileName));
   };
 
   return (
@@ -81,7 +90,7 @@ export function PeriodicExcelExport({
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
           role="dialog"
           aria-modal="true"
-          aria-label={`Export Excel ${moduleTitle}`}
+          aria-label={`Export Data ${moduleTitle}`}
         >
           <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
             {/* Header */}
@@ -92,7 +101,7 @@ export function PeriodicExcelExport({
                 </div>
                 <div>
                   <h2 className="text-base font-semibold text-[#1A2E26]">
-                    Export Excel — {moduleTitle}
+                    Export Excel / CSV — {moduleTitle}
                   </h2>
                   <p className="mt-0.5 text-xs text-[#6B7280]">{description}</p>
                 </div>
@@ -100,7 +109,7 @@ export function PeriodicExcelExport({
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                aria-label="Tutup dialog export Excel"
+                aria-label="Tutup dialog export data"
                 className="rounded-lg p-1.5 text-[#6B7280] transition-colors hover:bg-[#F4F6F5] hover:text-[#1A2E26]"
               >
                 <X className="h-5 w-5" />
@@ -203,15 +212,15 @@ export function PeriodicExcelExport({
                     </span>
                   </div>
                   <div className="mt-2 flex items-start justify-between gap-2 border-t border-[#E5E7EB] pt-2">
-                    <span className="shrink-0 text-[#6B7280]">Sheet Excel</span>
+                    <span className="shrink-0 text-[#6B7280]">Sheet / Tabel</span>
                     <span className="text-right font-medium text-[#1A2E26]">
                       {previewPayload.sheets.map((s) => s.name).join(' · ')}
                     </span>
                   </div>
                   <div className="mt-2 flex items-start justify-between gap-2">
-                    <span className="shrink-0 text-[#6B7280]">Nama File</span>
-                    <span className="truncate font-mono text-[11px] text-[#6B7280]">
-                      {previewPayload.fileName}
+                    <span className="shrink-0 text-[#6B7280]">Format Tersedia</span>
+                    <span className="font-mono text-[11px] text-[#6B7280]">
+                      .xlsx (Excel) &amp; .csv (UTF-8)
                     </span>
                   </div>
                 </div>
@@ -231,7 +240,7 @@ export function PeriodicExcelExport({
             </div>
 
             {/* Footer */}
-            <div className="flex items-center justify-end gap-2.5 border-t border-[#E5E7EB] bg-[#F9FAFB] px-6 py-3.5">
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E5E7EB] bg-[#F9FAFB] px-6 py-3.5">
               <button
                 type="button"
                 onClick={() => setOpen(false)}
@@ -242,7 +251,17 @@ export function PeriodicExcelExport({
               <button
                 type="button"
                 disabled={isInvalidRange}
-                onClick={handleDownload}
+                onClick={handleDownloadCsv}
+                data-testid="confirm-csv-download"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#109A58] bg-[#FFFFFF] px-4 text-xs font-semibold text-[#109A58] transition-colors hover:bg-[#E6F5EE] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <FileText className="h-4 w-4" />
+                <span>Unduh CSV (.csv)</span>
+              </button>
+              <button
+                type="button"
+                disabled={isInvalidRange}
+                onClick={handleDownloadExcel}
                 data-testid="confirm-excel-download"
                 className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#109A58] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:cursor-not-allowed disabled:opacity-50"
               >

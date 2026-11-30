@@ -6,7 +6,10 @@ const DEFAULT_OWNER_EMAIL = 'parisramaproject@gmail.com';
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BODY_BYTES = 4096;
 
+export type LoginAlertMethod = 'username' | 'email' | 'google';
+
 export interface LoginAlertPayload {
+  loginMethod?: LoginAlertMethod;
   username?: string;
   employeeName?: string;
   employeeEmail?: string;
@@ -30,16 +33,54 @@ export function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;');
 }
 
-export function resolveTargetOwnerEmail(env: Record<string, string | undefined>): string {
-  const configured = (env.OWNER_ALERT_EMAIL ?? '').trim().toLowerCase();
-  if (configured && EMAIL_PATTERN.test(configured)) {
-    return configured;
+export function parseValidEmailList(raw: string | string[] | null | undefined): string[] {
+  const parts = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[,;\s]+/)
+      : [];
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const part of parts) {
+    const cleaned = String(part ?? '').trim().toLowerCase();
+    if (cleaned && EMAIL_PATTERN.test(cleaned) && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      valid.push(cleaned);
+    }
   }
-  const gmailUser = (env.GMAIL_USER ?? '').trim().toLowerCase();
-  if (gmailUser && EMAIL_PATTERN.test(gmailUser)) {
-    return gmailUser;
+  return valid;
+}
+
+export function resolveTargetOwnerEmail(
+  env: Record<string, string | undefined>,
+  registeredOwnerEmails?: string[]
+): string {
+  const fromEmployees = parseValidEmailList(registeredOwnerEmails);
+  if (fromEmployees.length > 0) {
+    return fromEmployees[0];
+  }
+  const configured = parseValidEmailList(env.OWNER_ALERT_EMAIL);
+  if (configured.length > 0) {
+    return configured[0];
+  }
+  const gmailUser = parseValidEmailList(env.GMAIL_USER);
+  if (gmailUser.length > 0) {
+    return gmailUser[0];
   }
   return DEFAULT_OWNER_EMAIL;
+}
+
+export function resolveTargetOwnerEmails(
+  env: Record<string, string | undefined>,
+  registeredOwnerEmails?: string[]
+): string[] {
+  const fromEmployees = parseValidEmailList(registeredOwnerEmails);
+  if (fromEmployees.length > 0) return fromEmployees;
+  const fromEnv = parseValidEmailList(env.OWNER_ALERT_EMAIL);
+  if (fromEnv.length > 0) return fromEnv;
+  const fromGmail = parseValidEmailList(env.GMAIL_USER);
+  if (fromGmail.length > 0) return fromGmail;
+  return [DEFAULT_OWNER_EMAIL];
 }
 
 function formatRoleLabel(role: string): string {
@@ -47,6 +88,13 @@ function formatRoleLabel(role: string): string {
   if (normalized === 'owner') return 'Owner';
   if (normalized === 'manager') return 'Manager';
   return 'Kasir';
+}
+
+function formatLoginMethodLabel(method: string | undefined): string {
+  const normalized = (method ?? 'username').trim().toLowerCase();
+  if (normalized === 'google') return 'Google OAuth';
+  if (normalized === 'email') return 'Email & Kata Sandi';
+  return 'Username & Kata Sandi';
 }
 
 function formatWibDateTime(iso: string): string {
@@ -64,6 +112,8 @@ export function buildLoginAlertEmailContent(payload: LoginAlertPayload): {
   text: string;
   html: string;
 } {
+  const loginMethod = payload.loginMethod ?? 'username';
+  const methodLabel = formatLoginMethodLabel(loginMethod);
   const username = String(payload.username ?? '').trim().slice(0, 64);
   const employeeName = String(payload.employeeName ?? 'Karyawan').trim().slice(0, 120);
   const employeeEmail = String(payload.employeeEmail ?? '-').trim().slice(0, 160);
@@ -71,17 +121,22 @@ export function buildLoginAlertEmailContent(payload: LoginAlertPayload): {
   const shopName = String(payload.shopName ?? 'BrewFlow POS').trim().slice(0, 100);
   const deviceInfo = String(payload.deviceInfo ?? 'Web Browser').trim().slice(0, 140);
   const loggedInAt = formatWibDateTime(String(payload.loggedInAt ?? new Date().toISOString()));
+  const accountIdentifier = username ? `@${username}` : employeeEmail;
 
-  const subject = `[${shopName}] Konfirmasi Login Username: @${username} (${roleLabel})`;
+  const subject =
+    loginMethod === 'username'
+      ? `[${shopName}] Konfirmasi Login Username: ${accountIdentifier} (${roleLabel})`
+      : `[${shopName}] Notifikasi Login (${methodLabel}): ${employeeName} (${roleLabel})`;
 
   const text = [
     `Halo Owner ${shopName},`,
     '',
-    'Terdeteksi login ke sistem menggunakan Username & Password (tanpa Google OAuth):',
-    `- Username: @${username}`,
+    `Terdeteksi aktivitas login ke sistem menggunakan ${methodLabel}:`,
+    ...(username ? [`- Username: @${username}`] : []),
     `- Nama Karyawan: ${employeeName}`,
     `- Role Akses: ${roleLabel}`,
     `- Email Karyawan: ${employeeEmail}`,
+    `- Metode Login: ${methodLabel}`,
     `- Waktu Login: ${loggedInAt} WIB`,
     `- Perangkat: ${deviceInfo}`,
     '',
@@ -95,15 +150,16 @@ export function buildLoginAlertEmailContent(payload: LoginAlertPayload): {
           <span style="display:inline-block; background:#109A58; color:#FFFFFF; font-weight:700; font-size:13px; padding:6px 12px; border-radius:8px;">${escapeHtml(shopName)}</span>
           <span style="font-size:12px; color:#6B7280;">Notifikasi Keamanan Login</span>
         </div>
-        <h2 style="margin:0 0 8px; font-size:18px; color:#1A2E26;">Konfirmasi Login Menggunakan Username</h2>
+        <h2 style="margin:0 0 8px; font-size:18px; color:#1A2E26;">Konfirmasi Login Sistem</h2>
         <p style="margin:0 0 18px; font-size:14px; color:#4B5563; line-height:1.5;">
-          Seseorang baru saja masuk ke sistem <strong>${escapeHtml(shopName)}</strong> menggunakan <strong>Username &amp; Kata Sandi</strong> (tanpa Google OAuth).
+          Seseorang baru saja masuk ke sistem <strong>${escapeHtml(shopName)}</strong> menggunakan <strong>${escapeHtml(methodLabel)}</strong>.
         </p>
         <table style="width:100%; border-collapse:collapse; font-size:13px; background:#F9FAFB; border-radius:12px; overflow:hidden;">
-          <tr><td style="padding:10px 14px; color:#6B7280; border-bottom:1px solid #E5E7EB;">Username</td><td style="padding:10px 14px; font-weight:700; color:#1A2E26; border-bottom:1px solid #E5E7EB;">@${escapeHtml(username)}</td></tr>
+          ${username ? `<tr><td style="padding:10px 14px; color:#6B7280; border-bottom:1px solid #E5E7EB;">Username</td><td style="padding:10px 14px; font-weight:700; color:#1A2E26; border-bottom:1px solid #E5E7EB;">@${escapeHtml(username)}</td></tr>` : ''}
           <tr><td style="padding:10px 14px; color:#6B7280; border-bottom:1px solid #E5E7EB;">Nama Karyawan</td><td style="padding:10px 14px; font-weight:600; color:#1A2E26; border-bottom:1px solid #E5E7EB;">${escapeHtml(employeeName)}</td></tr>
           <tr><td style="padding:10px 14px; color:#6B7280; border-bottom:1px solid #E5E7EB;">Role Akses</td><td style="padding:10px 14px; font-weight:600; color:#109A58; border-bottom:1px solid #E5E7EB;">${escapeHtml(roleLabel)}</td></tr>
           <tr><td style="padding:10px 14px; color:#6B7280; border-bottom:1px solid #E5E7EB;">Email Terdaftar</td><td style="padding:10px 14px; color:#1A2E26; border-bottom:1px solid #E5E7EB;">${escapeHtml(employeeEmail)}</td></tr>
+          <tr><td style="padding:10px 14px; color:#6B7280; border-bottom:1px solid #E5E7EB;">Metode Login</td><td style="padding:10px 14px; color:#1A2E26; border-bottom:1px solid #E5E7EB;">${escapeHtml(methodLabel)}</td></tr>
           <tr><td style="padding:10px 14px; color:#6B7280; border-bottom:1px solid #E5E7EB;">Waktu Login</td><td style="padding:10px 14px; color:#1A2E26; border-bottom:1px solid #E5E7EB;">${escapeHtml(loggedInAt)} WIB</td></tr>
           <tr><td style="padding:10px 14px; color:#6B7280;">Perangkat</td><td style="padding:10px 14px; color:#1A2E26;">${escapeHtml(deviceInfo)}</td></tr>
         </table>
@@ -269,6 +325,114 @@ async function verifyCallerSessionWithSupabase(params: {
   return Boolean(candidateAppToken);
 }
 
+/**
+ * Authoritatively resolves active Owner email(s) directly from Supabase on the server
+ * (never trusting an arbitrary client-supplied recipient address as an open relay).
+ * Lookup order:
+ * 1. `rpc/get_owner_alert_emails` (SECURITY DEFINER RPC if deployed)
+ * 2. `employees?role=eq.owner&is_active=eq.true&select=email` (using service role key or verified session)
+ * 3. `store_settings?id=eq.default&select=owner_login_alert_email` (auto-synced from Data Karyawan)
+ */
+async function fetchRegisteredOwnerEmailsFromSupabase(params: {
+  sessionToken?: string | null;
+  bearerToken?: string | null;
+  env: Record<string, string | undefined>;
+}): Promise<string[]> {
+  const sbConfig = resolveServerSupabaseConfig(params.env);
+  if (!sbConfig) return [];
+
+  const serviceRoleKey = (params.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
+  const candidateAppToken =
+    params.sessionToken && APP_SESSION_TOKEN_REGEX.test(params.sessionToken)
+      ? params.sessionToken
+      : params.bearerToken && APP_SESSION_TOKEN_REGEX.test(params.bearerToken)
+        ? params.bearerToken
+        : null;
+
+  const baseHeaders: Record<string, string> = {
+    apikey: serviceRoleKey || sbConfig.anonKey,
+    Authorization: `Bearer ${
+      serviceRoleKey ||
+      (params.bearerToken && !APP_SESSION_TOKEN_REGEX.test(params.bearerToken)
+        ? params.bearerToken
+        : sbConfig.anonKey)
+    }`,
+    'Content-Type': 'application/json',
+  };
+  if (candidateAppToken && !serviceRoleKey) {
+    baseHeaders['x-client-info'] = `brewflow-server bf-sess=${candidateAppToken.toLowerCase()}`;
+  }
+
+  // 1. Try SECURITY DEFINER RPC `get_owner_alert_emails` if installed
+  try {
+    const rpcRes = await fetch(`${sbConfig.url}/rest/v1/rpc/get_owner_alert_emails`, {
+      method: 'POST',
+      headers: baseHeaders,
+      body: '{}',
+    });
+    if (rpcRes.ok) {
+      const rpcData = (await rpcRes.json().catch(() => null)) as unknown;
+      if (Array.isArray(rpcData)) {
+        const extracted = rpcData.map((row) =>
+          typeof row === 'string'
+            ? row
+            : row && typeof row === 'object' && 'email' in row
+              ? String((row as { email?: unknown }).email ?? '')
+              : ''
+        );
+        const valid = parseValidEmailList(extracted);
+        if (valid.length > 0) return valid;
+      }
+    }
+  } catch {
+    // Fall through to direct table lookup
+  }
+
+  // 2. Query active Owner rows directly from `employees` table
+  try {
+    const empRes = await fetch(
+      `${sbConfig.url}/rest/v1/employees?role=eq.owner&is_active=eq.true&select=email`,
+      {
+        method: 'GET',
+        headers: baseHeaders,
+      }
+    );
+    if (empRes.ok) {
+      const rows = (await empRes.json().catch(() => null)) as Array<{ email?: string }> | null;
+      if (Array.isArray(rows)) {
+        const valid = parseValidEmailList(rows.map((r) => String(r.email ?? '')));
+        if (valid.length > 0) return valid;
+      }
+    }
+  } catch {
+    // Fall through to store_settings lookup
+  }
+
+  // 3. Fallback to `store_settings.owner_login_alert_email` (kept synced with Data Karyawan)
+  try {
+    const settingsRes = await fetch(
+      `${sbConfig.url}/rest/v1/store_settings?id=eq.default&select=owner_login_alert_email`,
+      {
+        method: 'GET',
+        headers: baseHeaders,
+      }
+    );
+    if (settingsRes.ok) {
+      const rows = (await settingsRes.json().catch(() => null)) as
+        | Array<{ owner_login_alert_email?: string }>
+        | null;
+      if (Array.isArray(rows) && rows[0]?.owner_login_alert_email) {
+        const valid = parseValidEmailList(rows[0].owner_login_alert_email);
+        if (valid.length > 0) return valid;
+      }
+    }
+  } catch {
+    // Fall through to env default
+  }
+
+  return [];
+}
+
 export default async function handleSendLoginAlertRequest(
   req: IncomingMessage,
   res: ServerResponse
@@ -311,12 +475,21 @@ export default async function handleSendLoginAlertRequest(
   }
 
   const body = await readJsonBody(req);
-  if (!body || !String(body.username ?? '').trim()) {
-    sendJson(res, 400, { sent: false, error: 'Username wajib disertakan.' });
+  const hasIdentifier = Boolean(
+    body && (String(body.username ?? '').trim() || String(body.employeeEmail ?? '').trim())
+  );
+  if (!body || !hasIdentifier) {
+    sendJson(res, 400, { sent: false, error: 'Identitas login (username atau email) wajib disertakan.' });
     return;
   }
 
-  const targetOwnerEmail = resolveTargetOwnerEmail(process.env);
+  const registeredOwnerEmails = await fetchRegisteredOwnerEmailsFromSupabase({
+    sessionToken: sessionCookie?.token ?? null,
+    bearerToken,
+    env: process.env,
+  });
+  const targetOwnerEmails = resolveTargetOwnerEmails(process.env, registeredOwnerEmails);
+  const targetOwnerEmailLabel = targetOwnerEmails.join(', ');
   const { subject, text, html } = buildLoginAlertEmailContent(body);
   const shopName = String(body.shopName ?? 'BrewFlow POS').trim().slice(0, 100);
 
@@ -348,7 +521,7 @@ export default async function handleSendLoginAlertRequest(
 
       const info = await transporter.sendMail({
         from: `"${shopName.replaceAll('"', '')}" <${gmailUser}>`,
-        to: targetOwnerEmail,
+        to: targetOwnerEmails.join(', '),
         subject,
         text,
         html,
@@ -358,7 +531,7 @@ export default async function handleSendLoginAlertRequest(
         sent: true,
         configured: true,
         provider: 'gmail_smtp',
-        to: targetOwnerEmail,
+        to: targetOwnerEmailLabel,
         id: info.messageId ?? null,
       });
       return;
@@ -368,7 +541,7 @@ export default async function handleSendLoginAlertRequest(
         sent: false,
         configured: true,
         provider: 'gmail_smtp',
-        to: targetOwnerEmail,
+        to: targetOwnerEmailLabel,
         error: `Gmail SMTP gagal: ${msg}. Pastikan Verifikasi 2 Langkah aktif dan GMAIL_APP_PASSWORD adalah Sandi Aplikasi 16 karakter.`,
       });
       return;
@@ -389,7 +562,7 @@ export default async function handleSendLoginAlertRequest(
         },
         body: JSON.stringify({
           from: fromEmail,
-          to: [targetOwnerEmail],
+          to: targetOwnerEmails,
           subject,
           text,
           html,
@@ -404,7 +577,7 @@ export default async function handleSendLoginAlertRequest(
           sent: false,
           configured: true,
           provider: 'resend',
-          to: targetOwnerEmail,
+          to: targetOwnerEmailLabel,
           error: resendBody.message || `Resend API HTTP ${resendRes.status}`,
         });
         return;
@@ -413,7 +586,7 @@ export default async function handleSendLoginAlertRequest(
         sent: true,
         configured: true,
         provider: 'resend',
-        to: targetOwnerEmail,
+        to: targetOwnerEmailLabel,
         id: resendBody.id ?? null,
       });
       return;
@@ -431,7 +604,7 @@ export default async function handleSendLoginAlertRequest(
   sendJson(res, 200, {
     sent: false,
     configured: false,
-    to: targetOwnerEmail,
+    to: targetOwnerEmailLabel,
     error:
       'GMAIL_USER & GMAIL_APP_PASSWORD belum dipasang di Vercel Environment Variables. Tambahkan keduanya untuk mengirim email langsung via Sandi Aplikasi Google.',
   });

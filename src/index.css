@@ -17,6 +17,13 @@
 }
 
 @layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    touch-action: manipulation;
+    overscroll-behavior-y: contain;
+  }
+
   html,
   body,
   #root {
@@ -26,10 +33,27 @@
     color: #1A2E26;
   }
 
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    touch-action: manipulation;
+  }
+
   button:not(:disabled),
   a[href],
   select:not(:disabled) {
     cursor: pointer;
+  }
+}
+
+/* Prevent iOS Safari & Android Chrome auto-zoom on focused form inputs on mobile */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px !important;
   }
 }
 
@@ -39,7 +63,16 @@
 
 @media print {
   @page {
-    margin: 4mm;
+    margin: 3mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   body * {
@@ -49,17 +82,35 @@
   #brewflow-print-area,
   #brewflow-print-area * {
     visibility: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   #brewflow-print-area {
     position: fixed !important;
-    inset: 0 auto auto 0 !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: auto !important;
+    bottom: auto !important;
+    width: auto !important;
+    height: auto !important;
+    clip: auto !important;
+    clip-path: none !important;
+    overflow: visible !important;
     margin: 0 auto !important;
     background: #ffffff !important;
     color: #000000 !important;
     box-shadow: none !important;
     border: none !important;
     z-index: 99999 !important;
+  }
+
+  #brewflow-print-area img,
+  #brewflow-print-area svg {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    max-width: 100% !important;
   }
 }
 

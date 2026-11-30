@@ -1,7 +1,9 @@
-import { buildXlsxBytes } from './ooxmlWriter';
+import { buildXlsxBytes, sanitizeSpreadsheetText } from './ooxmlWriter';
 import type {
   Category,
+  EmployeeAllowanceLog,
   ExpenseCategoryId,
+  FinanceIncomeRecord,
   InventoryItem,
   MenuItem,
   OrderRecord,
@@ -14,6 +16,11 @@ import {
   getExpenseCategoryLabel,
   isInventoryLinkedExpenseCategory,
 } from './expenseCategories';
+import { summarizeMonthlyEmployeeAllowances } from './employeeAllowance';
+import {
+  calculateFinanceDashboardMetrics,
+  getFinanceIncomeCategoryLabel,
+} from './financeAnalytics';
 import { calculateMenuHpp } from './posCalculations';
 
 export type ExportPeriodPreset =
@@ -579,10 +586,18 @@ export function buildPurchasingExcelData(params: {
   let totalAll = 0;
   let totalStockAsset = 0;
   let totalOperational = 0;
+  let totalItemDiscount = 0;
+  let totalMarketplaceVoucher = 0;
+  let totalShipping = 0;
+  let totalServiceFee = 0;
   const byCategory = new Map<ExpenseCategoryId, { count: number; total: number }>();
 
   for (const po of filtered) {
     totalAll += po.total_cost;
+    totalItemDiscount += po.total_item_discount ?? 0;
+    totalMarketplaceVoucher += po.marketplace_voucher_discount ?? 0;
+    totalShipping += po.shipping_cost ?? 0;
+    totalServiceFee += po.service_fee ?? 0;
     if (isInventoryLinkedExpenseCategory(po.expense_category)) {
       totalStockAsset += po.total_cost;
     } else {
@@ -603,9 +618,13 @@ export function buildPurchasingExcelData(params: {
       Nilai: categoryFilter === 'all' ? 'Semua Kategori' : getExpenseCategoryLabel(categoryFilter),
     },
     { Keterangan: 'Total Bukti Transaksi', Nilai: filtered.length },
-    { Keterangan: 'Total Pengeluaran (Rp)', Nilai: totalAll },
+    { Keterangan: 'Total Pengeluaran Netto (Rp)', Nilai: totalAll },
     { Keterangan: 'Pembelian Stok, Kemasan & Aset (Rp)', Nilai: totalStockAsset },
     { Keterangan: 'Biaya Operasional & Lainnya (Rp)', Nilai: totalOperational },
+    { Keterangan: 'Total Diskon Produk (Rp)', Nilai: totalItemDiscount },
+    { Keterangan: 'Total Voucher Marketplace (Rp)', Nilai: totalMarketplaceVoucher },
+    { Keterangan: 'Total Ongkos Kirim (Rp)', Nilai: totalShipping },
+    { Keterangan: 'Total Biaya Layanan Platform (Rp)', Nilai: totalServiceFee },
   ];
 
   for (const [catId, stat] of byCategory.entries()) {
@@ -615,32 +634,56 @@ export function buildPurchasingExcelData(params: {
     });
   }
 
-  const purchaseRows: Array<Record<string, string | number>> = filtered.map((po) => ({
-    'Tanggal & Jam': formatDateTimeId(po.purchase_date),
-    'No. Invoice': po.invoice_number,
-    'Kategori Pengeluaran': getExpenseCategoryLabel(po.expense_category),
-    'Supplier / Penerima': po.supplier_name,
-    'Metode Bayar': formatPaymentMethodLabel(po.payment_method),
-    'Dicatat Oleh': po.purchased_by_name,
-    'Jumlah Baris Item': po.items.length,
-    'Total Biaya (Rp)': po.total_cost,
-    Catatan: po.notes || '-',
-  }));
+  const purchaseRows: Array<Record<string, string | number>> = filtered.map((po) => {
+    const channelLabel =
+      po.purchase_channel === 'marketplace'
+        ? `Marketplace (${po.marketplace_name || 'Online'})`
+        : 'Offline / Langsung';
+    const subtotalBruto = po.subtotal_before_discount ?? po.total_cost;
+    return {
+      'Tanggal & Jam': formatDateTimeId(po.purchase_date),
+      'No. Invoice': po.invoice_number,
+      'Channel Pembelian': channelLabel,
+      'Kategori Pengeluaran': getExpenseCategoryLabel(po.expense_category),
+      'Supplier / Toko': po.supplier_name,
+      'Metode Bayar': formatPaymentMethodLabel(po.payment_method),
+      'Subtotal Bruto (Rp)': subtotalBruto,
+      'Diskon Produk (Rp)': po.total_item_discount ?? 0,
+      'Voucher Marketplace (Rp)': po.marketplace_voucher_discount ?? 0,
+      'Ongkos Kirim (Rp)': po.shipping_cost ?? 0,
+      'Biaya Layanan (Rp)': po.service_fee ?? 0,
+      'Total Netto Dibayar (Rp)': po.total_cost,
+      'Dicatat Oleh': po.purchased_by_name,
+      Catatan: po.notes || '-',
+    };
+  });
 
   const detailRows: Array<Record<string, string | number>> = [];
   for (const po of filtered) {
     for (const item of po.items) {
+      const kemasanDesc =
+        item.package_count && item.package_size
+          ? `${item.package_count} x ${item.package_size} ${item.unit}`
+          : `${item.quantity} ${item.unit}`;
       detailRows.push({
         'Tanggal & Jam': formatDateTimeId(po.purchase_date),
         'No. Invoice': po.invoice_number,
+        Channel:
+          po.purchase_channel === 'marketplace'
+            ? po.marketplace_name || 'Marketplace'
+            : 'Offline',
         Kategori: getExpenseCategoryLabel(po.expense_category),
         Supplier: po.supplier_name,
         'Nama Item / Deskripsi': item.item_name,
         Tipe: item.inventory_item_id ? 'Inventori' : 'Biaya Non-Stok',
-        Qty: item.quantity,
+        'Kemasan Invoice': kemasanDesc,
+        'Total Masuk Stok': item.quantity,
         Satuan: item.unit,
-        'Harga Satuan (Rp)': item.unit_price,
-        'Subtotal (Rp)': Math.round(item.quantity * item.unit_price),
+        'Harga Invoice Bruto (Rp)':
+          item.invoice_line_price ?? Math.round(item.quantity * item.unit_price),
+        'Diskon Produk (Rp)': item.item_discount ?? 0,
+        'HPP Efektif / Satuan (Rp)': item.unit_price,
+        'Subtotal Netto (Rp)': item.net_line_total ?? Math.round(item.quantity * item.unit_price),
       });
     }
   }
@@ -654,6 +697,132 @@ export function buildPurchasingExcelData(params: {
     ],
     recordCount: filtered.length,
     summaryText: `${filtered.length} transaksi pembelian/pengeluaran (${detailRows.length} rincian item)`,
+  };
+}
+
+// ============================================================================
+// 4B. KEUANGAN TERPADU (Laba Rugi, Pemasukan Otomatis & Non-Penjualan, Pembelian, Aset)
+// ============================================================================
+export function buildFinanceExcelData(params: {
+  orders: OrderRecord[];
+  purchases: PurchaseRecord[];
+  financeIncomes: FinanceIncomeRecord[];
+  inventory: InventoryItem[];
+  menus: MenuItem[];
+  employeeAllowances?: EmployeeAllowanceLog[];
+  startDate: string;
+  endDate: string;
+  categoryFilter?: ExpenseCategoryId | 'all';
+  shopName?: string;
+}): ExcelExportPayload {
+  const {
+    orders,
+    purchases,
+    financeIncomes,
+    inventory,
+    menus,
+    employeeAllowances = [],
+    startDate,
+    endDate,
+    categoryFilter = 'all',
+    shopName,
+  } = params;
+
+  const filteredOrders = orders.filter(
+    (o) => o.status === 'completed' && isIsoDateInRange(o.created_at, startDate, endDate)
+  );
+  const filteredIncomes = financeIncomes.filter((inc) =>
+    isIsoDateInRange(inc.income_date, startDate, endDate)
+  );
+  const filteredPurchases = purchases.filter((p) => {
+    if (!isIsoDateInRange(p.purchase_date, startDate, endDate)) return false;
+    if (categoryFilter !== 'all' && p.expense_category !== categoryFilter) return false;
+    return true;
+  });
+  const filteredAllowances = employeeAllowances.filter((a) =>
+    isIsoDateInRange(a.consumed_at, startDate, endDate)
+  );
+
+  const metrics = calculateFinanceDashboardMetrics({
+    orders: filteredOrders,
+    purchases: filteredPurchases,
+    financeIncomes: filteredIncomes,
+    inventory,
+    menus,
+    employeeAllowances: filteredAllowances,
+    periodFilter: { preset: 'all' },
+  });
+
+  const purchasingExport = buildPurchasingExcelData({
+    purchases: filteredPurchases,
+    startDate,
+    endDate,
+    categoryFilter,
+    shopName,
+  });
+
+  const summaryRows: Array<Record<string, string | number>> = [
+    { Bagian: 'PERIODE', Keterangan: 'Rentang Tanggal', Nilai: formatPeriodLabel(startDate, endDate) },
+    { Bagian: 'PEMASUKAN', Keterangan: 'Penjualan Kasir Selesai (Otomatis POS) (Rp)', Nilai: metrics.posSalesNetIncome },
+    { Bagian: 'PEMASUKAN', Keterangan: 'Jumlah Transaksi Penjualan Kasir', Nilai: metrics.posSalesCount },
+    { Bagian: 'PEMASUKAN', Keterangan: 'Pemasukan Non-Penjualan Operasional (Rp)', Nilai: metrics.manualOperatingIncome },
+    { Bagian: 'PEMASUKAN', Keterangan: 'Dana Investor & Tambahan Modal (Rp)', Nilai: metrics.manualCapitalIncome },
+    { Bagian: 'PEMASUKAN', Keterangan: 'TOTAL KAS MASUK (Rp)', Nilai: metrics.totalCashInflow },
+    { Bagian: 'PENGELUARAN', Keterangan: 'Pembelian Bahan Baku (Rp)', Nilai: metrics.rawMaterialPurchases },
+    { Bagian: 'PENGELUARAN', Keterangan: 'Pembelian Kemasan & Perlengkapan (Rp)', Nilai: metrics.packagingPurchases },
+    { Bagian: 'PENGELUARAN', Keterangan: 'Pembelian Asset (Rp)', Nilai: metrics.assetPurchases },
+    { Bagian: 'PENGELUARAN', Keterangan: 'Biaya Operasional (Gaji, Sewa, Utilitas, dll.) (Rp)', Nilai: metrics.operatingExpenses },
+    { Bagian: 'PENGELUARAN', Keterangan: 'Penghematan Diskon & Voucher Pembelian (Rp)', Nilai: metrics.totalPurchaseDiscountSaved },
+    { Bagian: 'PENGELUARAN', Keterangan: 'TOTAL KAS KELUAR (Rp)', Nilai: metrics.totalCashOutflow },
+    { Bagian: 'LABA RUGI', Keterangan: 'HPP Penjualan Terjual (Rp)', Nilai: metrics.salesHppCost },
+    { Bagian: 'LABA RUGI', Keterangan: 'Laba Kotor Penjualan (Rp)', Nilai: metrics.grossSalesProfit },
+    { Bagian: 'LABA RUGI', Keterangan: 'Beban HPP Jatah Makan/Minum Karyawan (Rp)', Nilai: metrics.employeeAllowanceHpp },
+    { Bagian: 'LABA RUGI', Keterangan: 'LABA / RUGI OPERASIONAL BERSIH (Rp)', Nilai: metrics.operatingNetProfit },
+    { Bagian: 'ARUS KAS', Keterangan: 'ARUS KAS BERSIH (KAS MASUK - KAS KELUAR) (Rp)', Nilai: metrics.netCashFlow },
+    { Bagian: 'ASET & STOK', Keterangan: 'Total Nilai Asset & Peralatan (Rp)', Nilai: metrics.totalAssetValue },
+    { Bagian: 'ASET & STOK', Keterangan: 'Total Nilai Stok Bahan Baku (Rp)', Nilai: metrics.totalRawMaterialValue },
+    { Bagian: 'ASET & STOK', Keterangan: 'Total Nilai Kemasan & Perlengkapan (Rp)', Nilai: metrics.totalPackagingValue },
+    { Bagian: 'ASET & STOK', Keterangan: 'Total Valuasi Keseluruhan Aset & Stok (Rp)', Nilai: metrics.totalInventoryValuation },
+  ];
+
+  const posIncomeRows: Array<Record<string, string | number>> = filteredOrders.map((o) => ({
+    'Tanggal & Jam': formatDateTimeId(o.created_at),
+    'No. Order': o.order_number,
+    Sumber: 'Otomatis Penjualan Kasir',
+    Kasir: o.cashier_name,
+    Pelanggan: o.customer_name || o.table_number || o.order_type,
+    'Metode Bayar': formatPaymentMethodLabel(o.payment_method),
+    'Subtotal (Rp)': o.subtotal,
+    'Diskon (Rp)': o.discount_amount,
+    'Pajak (Rp)': o.tax_amount,
+    'Nominal Masuk (Rp)': o.total_amount,
+  }));
+
+  const manualIncomeRows: Array<Record<string, string | number>> = filteredIncomes.map((inc) => ({
+    'Tanggal & Jam': formatDateTimeId(inc.income_date),
+    'No. Referensi': inc.reference_number,
+    Kategori: getFinanceIncomeCategoryLabel(inc.category),
+    'Sumber / Pemberi Dana': inc.source_name,
+    'Metode Terima': formatPaymentMethodLabel(inc.payment_method),
+    'Nominal Masuk (Rp)': inc.amount,
+    'Dicatat Oleh': inc.recorded_by_name,
+    Catatan: inc.notes || '',
+  }));
+
+  const purchaseSheet = purchasingExport.sheets.find((s) => s.name === 'Daftar Pembelian');
+  const detailSheet = purchasingExport.sheets.find((s) => s.name === 'Detail Item Pembelian');
+
+  return {
+    fileName: `${sanitizeFilePrefix(shopName)}_Keuangan_${formatPeriodFileSlug(startDate, endDate)}.xlsx`,
+    sheets: [
+      { name: 'Ringkasan Keuangan', rows: summaryRows },
+      { name: 'Pemasukan Penjualan', rows: posIncomeRows },
+      { name: 'Pemasukan Non-Penjualan', rows: manualIncomeRows },
+      { name: 'Pembelian & Pengeluaran', rows: purchaseSheet?.rows ?? [] },
+      { name: 'Detail Item Pembelian', rows: detailSheet?.rows ?? [] },
+    ],
+    recordCount: filteredOrders.length + filteredIncomes.length + filteredPurchases.length,
+    summaryText: `${filteredOrders.length} penjualan kasir, ${filteredIncomes.length} pemasukan non-penjualan, dan ${filteredPurchases.length} transaksi pembelian/pengeluaran`,
   };
 }
 
@@ -740,7 +909,365 @@ export function buildStockOpnameExcelData(params: {
 }
 
 // ============================================================================
-// WORKBOOK GENERATOR & BROWSER DOWNLOAD
+// 6. OWNER COMPREHENSIVE MONTHLY REPORT (KEUANGAN PENJUALAN + STOK COFFEE SHOP)
+// ============================================================================
+export interface MonthlyOwnerReportMetrics {
+  yearMonth: string;
+  monthLabel: string;
+  completedOrderCount: number;
+  cancelledOrderCount: number;
+  grossSales: number;
+  memberDiscounts: number;
+  voucherDiscounts: number;
+  taxCollected: number;
+  netSalesRevenue: number;
+  soldHppCost: number;
+  grossProfit: number;
+  grossMarginPercent: number;
+  cashRevenue: number;
+  qrisRevenue: number;
+  debitRevenue: number;
+  purchaseCount: number;
+  totalPurchaseNet: number;
+  stockPurchaseNet: number;
+  operationalExpenseNet: number;
+  totalMarketplaceDiscounts: number;
+  totalShippingAndFees: number;
+  employeeAllowanceCount: number;
+  employeeAllowanceHppCost: number;
+  estimatedNetCashFlow: number;
+  totalInventoryItems: number;
+  lowStockCount: number;
+  totalStockValuation: number;
+  opnameSessionCount: number;
+  opnameDiscrepancyCount: number;
+  opnameVarianceValue: number;
+}
+
+export interface MonthlyOwnerReportBundle {
+  metrics: MonthlyOwnerReportMetrics;
+  payload: ExcelExportPayload;
+}
+
+export function getMonthDateBounds(yearMonth: string): {
+  startDate: string;
+  endDate: string;
+  monthLabel: string;
+} {
+  const match = /^(\d{4})-(\d{2})$/.exec(yearMonth.trim());
+  const now = new Date();
+  const year = match ? Number(match[1]) : now.getFullYear();
+  const monthIdx = match ? Math.max(0, Math.min(11, Number(match[2]) - 1)) : now.getMonth();
+  const start = new Date(year, monthIdx, 1);
+  const end = new Date(year, monthIdx + 1, 0);
+  const monthLabel = new Intl.DateTimeFormat('id-ID', {
+    month: 'long',
+    year: 'numeric',
+  }).format(start);
+  return {
+    startDate: formatLocalYmd(start),
+    endDate: formatLocalYmd(end),
+    monthLabel,
+  };
+}
+
+export function buildMonthlyOwnerReportData(params: {
+  yearMonth: string;
+  orders: OrderRecord[];
+  menus: MenuItem[];
+  inventory: InventoryItem[];
+  purchases: PurchaseRecord[];
+  opnameLogs: StockOpnameLog[];
+  employeeAllowances: EmployeeAllowanceLog[];
+  shopName?: string;
+}): MonthlyOwnerReportBundle {
+  const {
+    yearMonth,
+    orders,
+    menus,
+    inventory,
+    purchases,
+    opnameLogs,
+    employeeAllowances,
+    shopName,
+  } = params;
+  const { startDate, endDate, monthLabel } = getMonthDateBounds(yearMonth);
+
+  const monthOrders = orders.filter((o) => isIsoDateInRange(o.created_at, startDate, endDate));
+  const completedOrders = monthOrders.filter((o) => o.status === 'completed');
+  const cancelledOrders = monthOrders.filter((o) => o.status === 'cancelled');
+
+  const menuById = new Map(menus.map((m) => [m.id, m]));
+  let grossSales = 0;
+  let memberDiscounts = 0;
+  let voucherDiscounts = 0;
+  let taxCollected = 0;
+  let netSalesRevenue = 0;
+  let soldHppCost = 0;
+  let cashRevenue = 0;
+  let qrisRevenue = 0;
+  let debitRevenue = 0;
+
+  const salesRows: Array<Record<string, string | number>> = [];
+
+  for (const order of completedOrders) {
+    grossSales += order.subtotal;
+    const vDisc = order.voucher_discount_amount ?? 0;
+    const mDisc = Math.max(0, order.discount_amount - vDisc);
+    memberDiscounts += mDisc;
+    voucherDiscounts += vDisc;
+    taxCollected += order.tax_amount;
+    netSalesRevenue += order.total_amount;
+
+    if (order.payment_method === 'cash') cashRevenue += order.total_amount;
+    else if (order.payment_method === 'qris') qrisRevenue += order.total_amount;
+    else debitRevenue += order.total_amount;
+
+    let orderHpp = 0;
+    for (const item of order.items) {
+      if (typeof item.unit_hpp === 'number' && Number.isFinite(item.unit_hpp) && item.unit_hpp > 0) {
+        orderHpp += item.unit_hpp * item.quantity;
+      } else {
+        const foundMenu = menuById.get(item.menu_id);
+        if (foundMenu) {
+          orderHpp += calculateMenuHpp(foundMenu.selling_price, foundMenu.recipes, inventory).totalHpp * item.quantity;
+        }
+      }
+    }
+    orderHpp = Math.round(orderHpp);
+    soldHppCost += orderHpp;
+
+    salesRows.push({
+      'Tanggal & Jam': formatDateTimeId(order.created_at),
+      'No. Order': order.order_number,
+      Pelanggan: order.customer_name || 'Walk-in Guest',
+      Kasir: order.cashier_name,
+      Pembayaran: formatPaymentMethodLabel(order.payment_method),
+      'Subtotal (Rp)': order.subtotal,
+      'Total Diskon (Rp)': order.discount_amount,
+      'Pajak (Rp)': order.tax_amount,
+      'Total Netto (Rp)': order.total_amount,
+      'Estimasi HPP (Rp)': orderHpp,
+      'Laba Kotor (Rp)': order.total_amount - orderHpp,
+    });
+  }
+
+  const grossProfit = netSalesRevenue - soldHppCost;
+  const grossMarginPercent = netSalesRevenue > 0 ? (grossProfit / netSalesRevenue) * 100 : 0;
+
+  // Purchases in month
+  const monthPurchases = purchases.filter((p) =>
+    isIsoDateInRange(p.purchase_date, startDate, endDate)
+  );
+  let totalPurchaseNet = 0;
+  let stockPurchaseNet = 0;
+  let operationalExpenseNet = 0;
+  let totalMarketplaceDiscounts = 0;
+  let totalShippingAndFees = 0;
+  const inboundByItem = new Map<string, number>();
+
+  const purchaseRows: Array<Record<string, string | number>> = monthPurchases.map((po) => {
+    totalPurchaseNet += po.total_cost;
+    if (isInventoryLinkedExpenseCategory(po.expense_category)) {
+      stockPurchaseNet += po.total_cost;
+    } else {
+      operationalExpenseNet += po.total_cost;
+    }
+    const itemDisc = po.total_item_discount ?? 0;
+    const mktVoucher = po.marketplace_voucher_discount ?? 0;
+    const ship = po.shipping_cost ?? 0;
+    const fee = po.service_fee ?? 0;
+    totalMarketplaceDiscounts += itemDisc + mktVoucher;
+    totalShippingAndFees += ship + fee;
+
+    for (const item of po.items) {
+      if (item.inventory_item_id) {
+        inboundByItem.set(
+          item.inventory_item_id,
+          (inboundByItem.get(item.inventory_item_id) ?? 0) + item.quantity
+        );
+      }
+    }
+
+    return {
+      'Tanggal & Jam': formatDateTimeId(po.purchase_date),
+      'No. Invoice': po.invoice_number,
+      Channel:
+        po.purchase_channel === 'marketplace'
+          ? `Marketplace (${po.marketplace_name || 'Online'})`
+          : 'Offline',
+      Kategori: getExpenseCategoryLabel(po.expense_category),
+      'Supplier / Toko': po.supplier_name,
+      'Subtotal Bruto (Rp)': po.subtotal_before_discount ?? po.total_cost,
+      'Diskon Produk (Rp)': itemDisc,
+      'Voucher Marketplace (Rp)': mktVoucher,
+      'Ongkir + Biaya Layanan (Rp)': ship + fee,
+      'Total Netto (Rp)': po.total_cost,
+    };
+  });
+
+  // Employee Meal & Drink Allowances in month
+  const allowanceSummary = summarizeMonthlyEmployeeAllowances(employeeAllowances, yearMonth);
+  const allowanceRows: Array<Record<string, string | number>> = allowanceSummary.filteredLogs.map(
+    (log) => ({
+      'Tanggal & Jam': formatDateTimeId(log.consumed_at),
+      'Nama Karyawan': log.employee_name,
+      Jenis: log.category_kind === 'food' ? 'Makanan' : 'Minuman',
+      Menu: log.menu_name,
+      Qty: log.quantity,
+      'HPP / Porsi (Rp)': log.unit_hpp,
+      'Total Biaya HPP (Rp)': log.total_hpp,
+      'Nilai Harga Jual (Rp)': log.selling_price_value,
+      'Dicatat Oleh': log.recorded_by_name,
+      Catatan: log.notes || '-',
+    })
+  );
+
+  // Stock & Opname in month
+  const monthOpname = opnameLogs.filter((log) =>
+    isIsoDateInRange(log.completed_at, startDate, endDate)
+  );
+  const opnameVarByItem = new Map<string, number>();
+  let opnameDiscrepancyCount = 0;
+  let opnameVarianceValue = 0;
+
+  for (const log of monthOpname) {
+    opnameDiscrepancyCount += log.discrepancy_count;
+    for (const detail of log.details ?? []) {
+      opnameVarByItem.set(
+        detail.inventory_item_id,
+        (opnameVarByItem.get(detail.inventory_item_id) ?? 0) + detail.variance
+      );
+      opnameVarianceValue += Math.round(detail.variance * detail.unit_price);
+    }
+  }
+
+  let lowStockCount = 0;
+  let totalStockValuation = 0;
+  const stockRows: Array<Record<string, string | number>> = inventory.map((inv) => {
+    const isLow = inv.category_type !== 'asset' && inv.current_stock <= inv.min_stock_threshold;
+    if (isLow) lowStockCount += 1;
+    const val = Math.round(inv.current_stock * inv.last_purchase_price);
+    totalStockValuation += val;
+    return {
+      SKU: inv.sku,
+      'Nama Item': inv.name,
+      Kategori: formatInventoryCategoryLabel(inv.category_type),
+      Satuan: inv.unit,
+      'Stok Akhir Saat Ini': inv.current_stock,
+      'Batas Min': inv.min_stock_threshold,
+      Status:
+        inv.category_type === 'asset'
+          ? inv.asset_condition || 'Baik'
+          : inv.current_stock <= 0
+            ? 'HABIS'
+            : isLow
+              ? 'Menipis'
+              : 'Aman',
+      'Harga Beli / Satuan (Rp)': inv.last_purchase_price,
+      'Valuasi Stok (Rp)': val,
+      'Restock Bulan Ini': inboundByItem.get(inv.id) ?? 0,
+      'Selisih Opname Bulan Ini': opnameVarByItem.get(inv.id) ?? 0,
+    };
+  });
+
+  const estimatedNetCashFlow = netSalesRevenue - totalPurchaseNet;
+
+  const metrics: MonthlyOwnerReportMetrics = {
+    yearMonth,
+    monthLabel,
+    completedOrderCount: completedOrders.length,
+    cancelledOrderCount: cancelledOrders.length,
+    grossSales,
+    memberDiscounts,
+    voucherDiscounts,
+    taxCollected,
+    netSalesRevenue,
+    soldHppCost,
+    grossProfit,
+    grossMarginPercent: Number(grossMarginPercent.toFixed(1)),
+    cashRevenue,
+    qrisRevenue,
+    debitRevenue,
+    purchaseCount: monthPurchases.length,
+    totalPurchaseNet,
+    stockPurchaseNet,
+    operationalExpenseNet,
+    totalMarketplaceDiscounts,
+    totalShippingAndFees,
+    employeeAllowanceCount: allowanceSummary.totalClaims,
+    employeeAllowanceHppCost: allowanceSummary.totalHppCost,
+    estimatedNetCashFlow,
+    totalInventoryItems: inventory.length,
+    lowStockCount,
+    totalStockValuation,
+    opnameSessionCount: monthOpname.length,
+    opnameDiscrepancyCount,
+    opnameVarianceValue,
+  };
+
+  const summaryRows: Array<Record<string, string | number>> = [
+    { Bagian: 'IDENTITAS', Keterangan: 'Nama Coffee Shop', Nilai: shopName || 'BrewFlow Coffee' },
+    { Bagian: 'IDENTITAS', Keterangan: 'Periode Laporan Bulanan', Nilai: monthLabel },
+    { Bagian: 'PENJUALAN', Keterangan: 'Transaksi Selesai', Nilai: completedOrders.length },
+    { Bagian: 'PENJUALAN', Keterangan: 'Transaksi Dibatalkan', Nilai: cancelledOrders.length },
+    { Bagian: 'PENJUALAN', Keterangan: 'Penjualan Kotor / Subtotal (Rp)', Nilai: grossSales },
+    { Bagian: 'PENJUALAN', Keterangan: 'Diskon Member (Rp)', Nilai: memberDiscounts },
+    { Bagian: 'PENJUALAN', Keterangan: 'Diskon Voucher Promo (Rp)', Nilai: voucherDiscounts },
+    { Bagian: 'PENJUALAN', Keterangan: 'Pajak Terkumpul (Rp)', Nilai: taxCollected },
+    { Bagian: 'PENJUALAN', Keterangan: 'Total Omzet Netto (Rp)', Nilai: netSalesRevenue },
+    { Bagian: 'PENJUALAN', Keterangan: 'Omzet Tunai (Rp)', Nilai: cashRevenue },
+    { Bagian: 'PENJUALAN', Keterangan: 'Omzet QRIS (Rp)', Nilai: qrisRevenue },
+    { Bagian: 'PENJUALAN', Keterangan: 'Omzet Kartu Debit (Rp)', Nilai: debitRevenue },
+    { Bagian: 'PROFITABILITAS', Keterangan: 'Total HPP Penjualan (Rp)', Nilai: soldHppCost },
+    { Bagian: 'PROFITABILITAS', Keterangan: 'Laba Kotor Penjualan (Rp)', Nilai: grossProfit },
+    {
+      Bagian: 'PROFITABILITAS',
+      Keterangan: 'Margin Kotor (%)',
+      Nilai: `${metrics.grossMarginPercent}%`,
+    },
+    {
+      Bagian: 'JATAH KARYAWAN',
+      Keterangan: 'Jumlah Klaim Jatah Makan & Minum',
+      Nilai: allowanceSummary.totalClaims,
+    },
+    {
+      Bagian: 'JATAH KARYAWAN',
+      Keterangan: 'Total Biaya HPP Jatah Karyawan (Rp)',
+      Nilai: allowanceSummary.totalHppCost,
+    },
+    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Jumlah Transaksi Pembelian', Nilai: monthPurchases.length },
+    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Belanja Bahan Baku, Kemasan & Aset (Rp)', Nilai: stockPurchaseNet },
+    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Pengeluaran Operasional Lainnya (Rp)', Nilai: operationalExpenseNet },
+    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Total Penghematan Diskon & Voucher Marketplace (Rp)', Nilai: totalMarketplaceDiscounts },
+    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Total Ongkir & Biaya Layanan Marketplace (Rp)', Nilai: totalShippingAndFees },
+    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Total Pengeluaran Netto (Rp)', Nilai: totalPurchaseNet },
+    { Bagian: 'ARUS KAS', Keterangan: 'Estimasi Arus Kas Bersih Bulanan (Omzet - Pengeluaran) (Rp)', Nilai: estimatedNetCashFlow },
+    { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Total SKU / Item Inventori', Nilai: inventory.length },
+    { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Item Stok Menipis / Habis', Nilai: lowStockCount },
+    { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Total Valuasi Stok Saat Ini (Rp)', Nilai: totalStockValuation },
+    { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Sesi Stock Opname Bulan Ini', Nilai: monthOpname.length },
+    { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Nilai Selisih Stock Opname (Rp)', Nilai: opnameVarianceValue },
+  ];
+
+  const payload: ExcelExportPayload = {
+    fileName: `${sanitizeFilePrefix(shopName)}_Laporan_Bulanan_${yearMonth}.xlsx`,
+    sheets: [
+      { name: 'Ringkasan Bulanan', rows: summaryRows },
+      { name: 'Rincian Penjualan', rows: salesRows },
+      { name: 'Rincian Pembelian', rows: purchaseRows },
+      { name: 'Laporan Stok & Opname', rows: stockRows },
+      { name: 'Jatah Karyawan', rows: allowanceRows },
+    ],
+    recordCount: completedOrders.length + monthPurchases.length + inventory.length,
+    summaryText: `${completedOrders.length} penjualan · ${monthPurchases.length} pembelian · ${inventory.length} item stok · ${allowanceSummary.totalClaims} jatah karyawan`,
+  };
+
+  return { metrics, payload };
+}
+
+// ============================================================================
+// WORKBOOK (.xlsx) & CSV (.csv) GENERATORS + BROWSER DOWNLOADS
 // ============================================================================
 export function createExcelWorkbook(payload: ExcelExportPayload): Uint8Array {
   return buildXlsxBytes(
@@ -752,6 +1279,51 @@ export function createExcelWorkbook(payload: ExcelExportPayload): Uint8Array {
           : [{ Info: 'Tidak ada data pada periode yang dipilih.' }],
     }))
   );
+}
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return '';
+  const str = typeof value === 'number' ? String(value) : sanitizeSpreadsheetText(String(value));
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replaceAll('"', '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Serializes an ExcelExportPayload into an RFC-4180 UTF-8 CSV string (with BOM)
+ * with built-in spreadsheet formula-injection neutralization.
+ * When `sheetIndex` is provided, exports only that single sheet; otherwise exports
+ * all sheets separated by clear section headers so no data is lost.
+ */
+export function createCsvContent(payload: ExcelExportPayload, sheetIndex?: number): string {
+  const targetSheets =
+    typeof sheetIndex === 'number' && payload.sheets[sheetIndex]
+      ? [payload.sheets[sheetIndex]]
+      : payload.sheets;
+
+  const sections: string[] = [];
+
+  for (const sheet of targetSheets) {
+    const lines: string[] = [];
+    if (targetSheets.length > 1) {
+      lines.push(escapeCsvCell(`=== ${sheet.name.toUpperCase()} ===`));
+    }
+    const rows =
+      sheet.rows.length > 0 ? sheet.rows : [{ Info: 'Tidak ada data pada periode yang dipilih.' }];
+    const headers = Object.keys(rows[0]);
+    lines.push(headers.map((h) => escapeCsvCell(h)).join(','));
+    for (const row of rows) {
+      lines.push(headers.map((h) => escapeCsvCell(row[h])).join(','));
+    }
+    sections.push(lines.join('\r\n'));
+  }
+
+  return `\uFEFF${sections.join('\r\n\r\n')}\r\n`;
+}
+
+export function getCsvFileName(xlsxFileName: string): string {
+  return xlsxFileName.replace(/\.xlsx$/i, '.csv');
 }
 
 export function downloadExcelWorkbook(payload: ExcelExportPayload): void {
@@ -767,4 +1339,19 @@ export function downloadExcelWorkbook(payload: ExcelExportPayload): void {
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function downloadCsvFile(payload: ExcelExportPayload, sheetIndex?: number): string {
+  const csvContent = createCsvContent(payload, sheetIndex);
+  const fileName = getCsvFileName(payload.fileName);
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return fileName;
 }
