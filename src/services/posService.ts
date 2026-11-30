@@ -85,18 +85,120 @@ export function computeUpdatedMember(
   };
 }
 
+export interface InsufficientStockItem {
+  inventoryItemId: string;
+  itemName: string;
+  unit: string;
+  availableStock: number;
+  requiredQuantity: number;
+}
+
+/**
+ * Pure function: detects ingredients whose available stock is strictly lower than
+ * the total recipe requirement of the cart (prevents overselling).
+ */
+export function findInsufficientStockItems(
+  cartItems: CartItem[],
+  inventory: InventoryItem[]
+): InsufficientStockItem[] {
+  const requiredMap = new Map<string, number>();
+  for (const cartItem of cartItems) {
+    for (const recipe of cartItem.menu.recipes) {
+      const prev = requiredMap.get(recipe.inventory_item_id) ?? 0;
+      requiredMap.set(
+        recipe.inventory_item_id,
+        Number((prev + recipe.quantity_needed * cartItem.quantity).toFixed(2))
+      );
+    }
+  }
+
+  const shortages: InsufficientStockItem[] = [];
+  for (const inv of inventory) {
+    const required = requiredMap.get(inv.id);
+    if (!required || required <= 0) continue;
+    if (inv.current_stock + 1e-9 < required) {
+      shortages.push({
+        inventoryItemId: inv.id,
+        itemName: inv.name,
+        unit: inv.unit,
+        availableStock: inv.current_stock,
+        requiredQuantity: required,
+      });
+    }
+  }
+  return shortages;
+}
+
 export interface SupabaseSyncStatus {
   mode: 'supabase' | 'local';
   synced: boolean;
+  idempotent?: boolean;
   queuedOffline?: boolean;
   error?: string;
   id?: string;
   orderNumber?: string;
+  serverTotals?: {
+    subtotal: number;
+    discount_amount: number;
+    tax_amount: number;
+    total_amount: number;
+    points_earned: number;
+  };
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function isUuid(value: string | null | undefined): boolean {
+export function isUuid(value: string | null | undefined): boolean {
   return typeof value === 'string' && UUID_REGEX.test(value.trim());
+}
+
+/**
+ * Generates a stable RFC 4122 UUID v4 for idempotent POS checkout & offline queue retries.
+ */
+export function generateClientOrderId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * Pure function (P1 #3): computes `fallback_deductions` STRICTLY for non-UUID cart items
+ * (such as dynamic bundles or custom local items whose recipes are not in DB `menu_recipes`).
+ * Items with a valid UUID `menu.id` are excluded so `checkout_order_atomic` never deducts them twice.
+ */
+export function computeFallbackStockDeductions(
+  cartItems: CartItem[]
+): Array<{ inventory_item_id: string; quantity_deducted: number }> {
+  const map = new Map<string, number>();
+
+  for (const cartItem of cartItems) {
+    if (isUuid(cartItem.menu.id)) {
+      continue;
+    }
+    for (const recipe of cartItem.menu.recipes) {
+      if (!isUuid(recipe.inventory_item_id)) continue;
+      const needed = Number((recipe.quantity_needed * cartItem.quantity).toFixed(2));
+      if (needed <= 0) continue;
+      const prev = map.get(recipe.inventory_item_id) ?? 0;
+      map.set(recipe.inventory_item_id, Number((prev + needed).toFixed(2)));
+    }
+  }
+
+  return Array.from(map.entries()).map(([inventory_item_id, quantity_deducted]) => ({
+    inventory_item_id,
+    quantity_deducted,
+  }));
 }
 
 function isRpcMissingError(error: { code?: string; message?: string } | null | undefined): boolean {
@@ -132,18 +234,12 @@ export async function persistOrderToSupabase(params: {
   const { order, updatedCustomer, deductions } = params;
 
   try {
-    // Primary path: atomic Postgres checkout RPC
-    const nonUuidMenuDeductions =
-      order.items.some((item) => !isUuid(item.menu_id))
-        ? deductions
-            .filter((d) => isUuid(d.inventoryItemId))
-            .map((d) => ({
-              inventory_item_id: d.inventoryItemId,
-              quantity_deducted: d.quantityDeducted,
-            }))
-        : [];
+    // Primary path: atomic & idempotent Postgres checkout RPC
+    // P1 #3: Only include non-UUID/bundle items in `fallback_deductions` to prevent double deduction on mixed carts
+    const fallbackDeductions = computeFallbackStockDeductions(params.cartItems);
 
     const atomicPayload = {
+      client_order_id: isUuid(order.id) ? order.id : null,
       order_number: order.order_number,
       cashier_name: order.cashier_name,
       customer_id: isUuid(order.customer_id) ? order.customer_id : null,
@@ -157,6 +253,7 @@ export async function persistOrderToSupabase(params: {
       tax_amount: order.tax_amount,
       total_amount: order.total_amount,
       points_earned: order.points_earned ?? 0,
+      is_employee_allowance: (order.notes || '').toUpperCase().includes('[JATAH KARYAWAN'),
       payment_method: order.payment_method,
       status: order.status,
       notes: order.notes,
@@ -170,7 +267,7 @@ export async function persistOrderToSupabase(params: {
         subtotal: item.subtotal,
         notes: item.notes ?? null,
       })),
-      fallback_deductions: nonUuidMenuDeductions,
+      fallback_deductions: fallbackDeductions,
     };
 
     const { data: rpcData, error: rpcError } = await supabase.rpc('checkout_order_atomic', {
@@ -178,13 +275,37 @@ export async function persistOrderToSupabase(params: {
     });
 
     if (!rpcError && rpcData && typeof rpcData === 'object') {
-      const record = rpcData as { ok?: boolean; id?: string; order_number?: string; error?: string };
-      if (record.ok === true && record.id) {
+      const record = rpcData as {
+        ok?: boolean;
+        idempotent?: boolean;
+        id?: string;
+        order_id?: string;
+        order_number?: string;
+        subtotal?: number;
+        discount_amount?: number;
+        tax_amount?: number;
+        total_amount?: number;
+        points_earned?: number;
+        error?: string;
+      };
+      const resolvedId = record.order_id || record.id;
+      if (record.ok === true && resolvedId) {
         return {
           mode: 'supabase',
           synced: true,
-          id: String(record.id),
+          idempotent: Boolean(record.idempotent),
+          id: String(resolvedId),
           orderNumber: record.order_number ? String(record.order_number) : order.order_number,
+          serverTotals:
+            typeof record.total_amount === 'number'
+              ? {
+                  subtotal: Number(record.subtotal ?? order.subtotal),
+                  discount_amount: Number(record.discount_amount ?? order.discount_amount),
+                  tax_amount: Number(record.tax_amount ?? order.tax_amount),
+                  total_amount: Number(record.total_amount),
+                  points_earned: Number(record.points_earned ?? order.points_earned ?? 0),
+                }
+              : undefined,
         };
       }
       if (record.ok === false) {

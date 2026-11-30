@@ -23,7 +23,7 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
 
 ## 3. Deploy & Environment Variables di Vercel
 
-1. Import repository GitHub ke [vercel.com/new](https://vercel.com/new). Konfigurasi build otomatis terbaca dari `vercel.json` (`Framework: Vite`, `Build: npm run build`, `Output: dist`).
+1. Import repository GitHub ke [vercel.com/new](https://vercel.com/new). Konfigurasi build otomatis terbaca dari `vercel.json` (`Framework: Vite`, `Install: bun install --frozen-lockfile`, `Build: bun run build`, `Output: dist`) yang selaras dengan `bun.lock`.
 2. Di **Vercel Project Settings → Environment Variables**, atur variabel berikut:
    - `VITE_SUPABASE_URL` — URL project Supabase (`https://<PROJECT-REF>.supabase.co`)
    - `VITE_SUPABASE_ANON_KEY` — Anon/Publishable Key dari **Supabase → Project Settings → API**
@@ -34,17 +34,28 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
    - Isi **Site URL** dengan domain produksi Vercel Anda (misal `https://brewflow-pos.vercel.app`).
    - Tambahkan domain produksi pada **Redirect URLs** lalu simpan.
 
-## 4. Deploy Edge Function WhatsApp (Opsional)
+## 4. Deploy Edge Function WhatsApp & Cron Pengingat Opname (Opsional)
 
-Jika menggunakan notifikasi WhatsApp otomatis:
+Jika menggunakan notifikasi WhatsApp otomatis (Fonnte / Wablas):
 
 ```bash
 supabase secrets set ALLOWED_ORIGINS="https://brewflow-pos.vercel.app"
-supabase secrets set WA_GATEWAY_TOKEN="TOKEN_FONNTE_ANDA"
+supabase secrets set WHATSAPP_GATEWAY_PROVIDER="fonnte"
+supabase secrets set WHATSAPP_GATEWAY_URL="https://api.fonnte.com/send"
+supabase secrets set WHATSAPP_API_TOKEN="TOKEN_GATEWAY_ANDA"
 supabase functions deploy send-whatsapp
 ```
 
-Edge Function `send-whatsapp` memverifikasi token sesi karyawan aktif serta membatasi pengiriman pesan tes dan laporan opname hanya untuk peran **Owner / Manager**.
+Edge Function `send-whatsapp` memverifikasi token sesi karyawan aktif, memeriksa status aktual respons gateway (termasuk HTTP 200 dengan `status: false`), serta membatasi pengiriman pesan tes dan laporan opname hanya untuk peran **Owner / Manager**.
+
+### Pengingat Opname Otomatis 24/7 (Walau Browser Ditutup)
+
+Secara bawaan, aplikasi memicu pengingat opname otomatis saat Owner/Manager sedang membuka BrewFlow POS. Untuk pengiriman terjadwal 24/7 walau seluruh tab browser ditutup, deploy fungsi `send-opname-reminder` dan jadwalkan panggilan HTTP POST tiap 15 menit (via Supabase `pg_cron` + `pg_net` atau cron eksternal) dengan header `Authorization: Bearer <CRON_SECRET>`:
+
+```bash
+supabase secrets set CRON_SECRET="SECRET_ACAK_PANJANG_ANDA"
+supabase functions deploy send-opname-reminder --no-verify-jwt
+```
 
 ## 5. Fitur Bawaan di Domain Produksi HTTPS
 

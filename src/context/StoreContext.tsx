@@ -103,8 +103,20 @@ import { calculateCartSummary, calculateOpnameVariance } from '../utils/posCalcu
 import { isOpnameScheduleDue } from '../utils/opnameScheduler';
 import { INITIAL_STORE_VIDEOS } from '../utils/tvDisplay';
 import {
+  stripLegacyDummyEmployees,
+  stripLegacyDummyMembership,
+  stripLegacyDummyNotifications,
+  stripLegacyDummyRestockRequests,
+  stripLegacyDummySettings,
+  stripLegacyDummyVendors,
+  stripLegacyDummyVideos,
+  stripLegacyDummyVouchers,
+} from '../utils/dummyDataCleanup';
+import {
   computeRecipeStockDeductions,
   computeUpdatedMember,
+  findInsufficientStockItems,
+  generateClientOrderId,
   persistCustomerToSupabase,
   persistImportedOrderToSupabase,
   persistOrderToSupabase,
@@ -137,7 +149,8 @@ import {
   broadcastOperationalEvent,
   subscribeOperationalBroadcast,
 } from '../services/pwaNotificationService';
-import { getAppSessionToken, supabase } from '../lib/supabase';
+import { EMPLOYEE_SAFE_COLUMNS, getAppSessionToken, supabase } from '../lib/supabase';
+import { canCancelOrders } from '../utils/rbac';
 import {
   cancelOrderInSupabase,
   deleteOrderFromSupabase,
@@ -502,21 +515,21 @@ interface StoreContextValue {
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export const INITIAL_SETTINGS: StoreSettings = {
-  shopName: 'BrewFlow Coffee & Roastery',
-  address: 'Jl. Kemang Raya No. 42, Jakarta Selatan',
-  phone: '021-7192-4410',
-  customerServiceContact: 'WA 0812-8800-1101 · @brewflow.coffee',
+  shopName: 'BrewFlow Coffee',
+  address: '',
+  phone: '',
+  customerServiceContact: '',
   shopLogoUrl: null,
   taxEnabled: true,
   taxPercent: 10,
   taxLabel: 'PB1 / Pajak Restoran',
   receiptPaperWidth: '58mm',
-  receiptHeaderText: 'Freshly Roasted Specialty Coffee',
-  receiptFooterText: 'Terima kasih telah berkunjung! Simpan struk ini untuk klaim poin member.',
+  receiptHeaderText: '',
+  receiptFooterText: 'Terima kasih atas kunjungan Anda!',
   receiptShowLogo: true,
   receiptShowCashierAndTable: true,
   receiptShowMemberInfo: true,
-  receiptShowCustomerService: true,
+  receiptShowCustomerService: false,
   // Thermal Printer Defaults
   printerConnectionType: 'browser',
   printerDeviceName: '',
@@ -531,11 +544,11 @@ export const INITIAL_SETTINGS: StoreSettings = {
   // WhatsApp Gateway Defaults
   whatsappGatewayProvider: 'fonnte',
   whatsappGatewayUrl: 'https://api.fonnte.com/send',
-  whatsappOwnerPhone: '0812-8800-1101',
-  whatsappManagerPhone: '0813-7721-4402',
-  whatsappAutoReceipt: true,
-  whatsappAutoOpnameReminder: true,
-  whatsappAutoLowStock: true,
+  whatsappOwnerPhone: '',
+  whatsappManagerPhone: '',
+  whatsappAutoReceipt: false,
+  whatsappAutoOpnameReminder: false,
+  whatsappAutoLowStock: false,
   // Owner Login Confirmation Email Alert
   ownerLoginAlertEmail: DEFAULT_OWNER_ALERT_EMAIL,
 };
@@ -545,7 +558,7 @@ function loadInitialSettings(): StoreSettings {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return INITIAL_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<StoreSettings>;
-    return { ...INITIAL_SETTINGS, ...parsed };
+    return stripLegacyDummySettings({ ...INITIAL_SETTINGS, ...parsed });
   } catch {
     return INITIAL_SETTINGS;
   }
@@ -556,15 +569,15 @@ function loadInitialMembershipProgram(): MembershipProgramConfig {
     const raw = window.localStorage.getItem(MEMBERSHIP_PROGRAM_STORAGE_KEY);
     if (!raw) return DEFAULT_MEMBERSHIP_PROGRAM;
     const parsed = JSON.parse(raw) as Partial<MembershipProgramConfig>;
-    return {
+    return stripLegacyDummyMembership({
       limits: { ...DEFAULT_MEMBERSHIP_PROGRAM.limits, ...(parsed.limits ?? {}) },
       tiers:
         Array.isArray(parsed.tiers) && parsed.tiers.length > 0
           ? parsed.tiers
           : DEFAULT_MEMBERSHIP_PROGRAM.tiers,
-      rewards: Array.isArray(parsed.rewards) ? parsed.rewards : DEFAULT_MEMBERSHIP_PROGRAM.rewards,
-      promos: Array.isArray(parsed.promos) ? parsed.promos : DEFAULT_MEMBERSHIP_PROGRAM.promos,
-    };
+      rewards: Array.isArray(parsed.rewards) ? parsed.rewards : [],
+      promos: Array.isArray(parsed.promos) ? parsed.promos : [],
+    });
   } catch {
     return DEFAULT_MEMBERSHIP_PROGRAM;
   }
@@ -576,9 +589,8 @@ function loadInitialStoreVideos(): StoreVideoItem[] {
     if (!raw) return INITIAL_STORE_VIDEOS;
     const parsed = JSON.parse(raw) as StoreVideoItem[];
     if (!Array.isArray(parsed)) return INITIAL_STORE_VIDEOS;
-    // Strip stale blob: URLs from previous browser sessions
-    const valid = parsed.filter((v) => v && v.url && !v.url.startsWith('blob:'));
-    return valid.length > 0 ? valid : INITIAL_STORE_VIDEOS;
+    // Strip stale blob: URLs and legacy dummy videos
+    return stripLegacyDummyVideos(parsed.filter((v) => v && v.url && !v.url.startsWith('blob:')));
   } catch {
     return INITIAL_STORE_VIDEOS;
   }
@@ -590,7 +602,8 @@ function loadInitialEmployees(): UserProfile[] {
     if (!raw) return INITIAL_EMPLOYEES;
     const parsed = JSON.parse(raw) as UserProfile[];
     if (!Array.isArray(parsed) || parsed.length === 0) return INITIAL_EMPLOYEES;
-    return parsed;
+    const cleaned = stripLegacyDummyEmployees(parsed);
+    return cleaned.length > 0 ? cleaned : INITIAL_EMPLOYEES;
   } catch {
     return INITIAL_EMPLOYEES;
   }
@@ -612,7 +625,7 @@ function loadInitialVouchers(): VoucherRecord[] {
     const raw = window.localStorage.getItem(VOUCHERS_STORAGE_KEY);
     if (!raw) return INITIAL_VOUCHERS;
     const parsed = JSON.parse(raw) as VoucherRecord[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : INITIAL_VOUCHERS;
+    return Array.isArray(parsed) ? stripLegacyDummyVouchers(parsed) : INITIAL_VOUCHERS;
   } catch {
     return INITIAL_VOUCHERS;
   }
@@ -772,7 +785,7 @@ function loadInitialVendors(): VendorRecord[] {
     const raw = window.localStorage.getItem(VENDORS_STORAGE_KEY);
     if (!raw) return INITIAL_VENDORS;
     const parsed = JSON.parse(raw) as VendorRecord[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : INITIAL_VENDORS;
+    return Array.isArray(parsed) ? stripLegacyDummyVendors(parsed) : INITIAL_VENDORS;
   } catch {
     return INITIAL_VENDORS;
   }
@@ -783,7 +796,9 @@ function loadInitialRestockRequests(): RestockRequestRecord[] {
     const raw = window.localStorage.getItem(RESTOCK_REQUESTS_STORAGE_KEY);
     if (!raw) return INITIAL_RESTOCK_REQUESTS;
     const parsed = JSON.parse(raw) as RestockRequestRecord[];
-    return Array.isArray(parsed) ? parsed : INITIAL_RESTOCK_REQUESTS;
+    return Array.isArray(parsed)
+      ? stripLegacyDummyRestockRequests(parsed)
+      : INITIAL_RESTOCK_REQUESTS;
   } catch {
     return INITIAL_RESTOCK_REQUESTS;
   }
@@ -792,27 +807,9 @@ function loadInitialRestockRequests(): RestockRequestRecord[] {
 function loadInitialOpsNotifications(): AppNotification[] {
   try {
     const raw = window.localStorage.getItem(OPS_NOTIFICATIONS_STORAGE_KEY);
-    if (!raw) {
-      return [
-        {
-          id: 'notif-seed-restock-matcha',
-          type: 'restock_request',
-          title: 'Permintaan Restock dari Kasir',
-          message:
-            'Dimas Pratama mengajukan restock Bubuk Uji Matcha Ceremonial (500 gr · Mendesak). Sisa stok 180 gr.',
-          targetPage: 'purchasing',
-          targetRoles: ['owner', 'manager'],
-          senderName: 'Dimas Pratama',
-          senderRole: 'cashier',
-          restockRequestId: 'req-init-matcha',
-          timestamp: 'Hari ini, 09:15',
-          createdAt: '2026-11-26T09:15:00Z',
-          unread: true,
-        },
-      ];
-    }
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as AppNotification[];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? stripLegacyDummyNotifications(parsed) : [];
   } catch {
     return [];
   }
@@ -1433,8 +1430,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const combinedNotes = [input.notes.trim(), voucherNoteSuffix].filter(Boolean).join(' · ');
 
       const invPriceMap = new Map(inventory.map((inv) => [inv.id, inv.last_purchase_price]));
+      const stableOrderId = generateClientOrderId();
       const newOrder: OrderRecord = {
-        id: `ord-${Date.now()}`,
+        id: stableOrderId,
         order_number: orderNumber,
         cashier_id: input.cashier.id,
         cashier_name: input.cashier.full_name,
@@ -1479,6 +1477,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }),
         created_at: now.toISOString(),
       };
+
+      // P0 #2: Reject oversell before committing or syncing completed orders
+      if (input.status === 'completed') {
+        const shortages = findInsufficientStockItems(input.items, inventory);
+        if (shortages.length > 0) {
+          const detail = shortages
+            .map(
+              (s) =>
+                `${s.itemName} (tersedia ${s.availableStock} ${s.unit}, butuh ${s.requiredQuantity} ${s.unit})`
+            )
+            .join(', ');
+          return {
+            order: newOrder,
+            pointsEarned: 0,
+            deductions: [],
+            syncStatus: {
+              mode: input.enableSupabaseSync ? 'supabase' : 'local',
+              synced: false,
+              error: `INSUFFICIENT_STOCK: Stok bahan baku tidak mencukupi — ${detail}.`,
+            },
+            whatsappReceiptLog: null,
+          };
+        }
+      }
 
       // Pre-compute stock & member deltas before committing state so failed online syncs don't corrupt local state
       const stockCalc =
@@ -1586,6 +1608,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           syncStatus.synced && syncStatus.orderNumber
             ? syncStatus.orderNumber
             : newOrder.order_number,
+        subtotal: syncStatus.serverTotals?.subtotal ?? newOrder.subtotal,
+        discount_amount: syncStatus.serverTotals?.discount_amount ?? newOrder.discount_amount,
+        tax_amount: syncStatus.serverTotals?.tax_amount ?? newOrder.tax_amount,
+        total_amount: syncStatus.serverTotals?.total_amount ?? newOrder.total_amount,
+        points_earned: syncStatus.serverTotals?.points_earned ?? newOrder.points_earned,
         sync_status: !enableSync
           ? 'local'
           : syncStatus.synced
@@ -1738,6 +1765,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       cancelledByName: string;
       cancelledByRole: UserRole;
     }): Promise<{ ok: boolean; error?: string }> => {
+      if (!canCancelOrders(input.cancelledByRole)) {
+        return {
+          ok: false,
+          error: 'Akses ditolak: hanya Manager atau Owner yang dapat membatalkan pesanan.',
+        };
+      }
       const target = orders.find((o) => o.id === input.orderId);
       if (!target) {
         return { ok: false, error: 'Data pesanan tidak ditemukan.' };
@@ -1751,10 +1784,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         : `[DIBATALKAN oleh ${input.cancelledByName}]`;
       const nextNotes = target.notes ? `${target.notes} · ${cancelTag}` : cancelTag;
 
-      // P0-5: Atomic reversal in Supabase (`cancel_order_atomic`) + mirrored local state reversal
-      const syncRes = await cancelOrderInSupabase(target.id, target.order_number, nextNotes);
-      if (syncRes.mode === 'supabase' && !syncRes.synced && syncRes.error) {
-        return { ok: false, error: syncRes.error };
+      // P1 #4: Offline/pending or non-UUID local orders are cancelled locally and purged from IndexedDB queue
+      const isLocalOrPendingOffline =
+        target.sync_status === 'pending_sync' || target.sync_status === 'local' || !isUuid(target.id);
+
+      if (isLocalOrPendingOffline) {
+        await removePendingOrder(target.id);
+        const remainingPending = await getPendingOrders();
+        setPendingOfflineOrdersCount(remainingPending.length);
+      } else {
+        // Atomic reversal in Supabase (`cancel_order_atomic`) strictly via RPC (no direct UPDATE fallback)
+        const syncRes = await cancelOrderInSupabase(target.id, target.order_number, nextNotes);
+        if (syncRes.mode === 'supabase' && !syncRes.synced && syncRes.error) {
+          return { ok: false, error: syncRes.error };
+        }
       }
 
       const reversal = computeOrderReversal({
@@ -3294,7 +3337,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           (res) => res,
           () => ({ data: null, error: { message: 'RPC unavailable' } })
         ),
-        supabase.from('employees').select('*').order('created_at', { ascending: true }),
+        supabase
+          .from('employees')
+          .select(EMPLOYEE_SAFE_COLUMNS)
+          .order('created_at', { ascending: true }),
       ]);
 
       if (hydrated) {

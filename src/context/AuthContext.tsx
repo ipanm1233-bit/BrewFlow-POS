@@ -8,7 +8,12 @@ import React, {
   useState,
 } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
-import { isSupabaseConfigured, setAppSessionToken, supabase } from '../lib/supabase';
+import {
+  EMPLOYEE_SAFE_COLUMNS,
+  isSupabaseConfigured,
+  setAppSessionToken,
+  supabase,
+} from '../lib/supabase';
 import type { PageId, UserProfile, UserRole } from '../types';
 import {
   extractSupabaseUserIdentity,
@@ -233,11 +238,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             if (err instanceof Error) accessError = err.message;
           }
 
-          // 2. Query `employees` with select('*') so optional/missing columns never cause a query error
+          // 2. Query `employees` with explicit safe columns (excluding password_hash to avoid 42501)
           if (!matchedRow && normalizedEmail) {
             const { data: empExactRows, error: empExactErr } = await client
               .from('employees')
-              .select('*')
+              .select(EMPLOYEE_SAFE_COLUMNS)
               .ilike('email', normalizedEmail)
               .limit(5);
 
@@ -260,7 +265,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (!matchedRow) {
             const { data: empListRows, error: empListErr } = await client
               .from('employees')
-              .select('*')
+              .select(EMPLOYEE_SAFE_COLUMNS)
               .limit(200);
 
             if (!empListErr && empListRows && empListRows.length > 0) {
@@ -551,7 +556,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (activeEmpRes.data === true && activeOwnerRes.data === true) {
           const { data: empRows } = await supabase
             .from('employees')
-            .select('*')
+            .select(EMPLOYEE_SAFE_COLUMNS)
             .eq('is_active', true)
             .limit(200);
 

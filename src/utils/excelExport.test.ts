@@ -15,13 +15,13 @@ import {
   resolvePeriodDateRange,
 } from './excelExport';
 import {
-  INITIAL_CATEGORIES,
-  INITIAL_INVENTORY,
-  INITIAL_MENUS,
-  INITIAL_OPNAME_LOGS,
-  INITIAL_ORDERS,
-  INITIAL_PURCHASES,
-} from '../data/seedData';
+  TEST_CATEGORIES as INITIAL_CATEGORIES,
+  TEST_INVENTORY as INITIAL_INVENTORY,
+  TEST_MENUS as INITIAL_MENUS,
+  TEST_OPNAME_LOGS as INITIAL_OPNAME_LOGS,
+  TEST_ORDERS as INITIAL_ORDERS,
+  TEST_PURCHASES as INITIAL_PURCHASES,
+} from '../testFixtures/sampleData';
 
 test('resolvePeriodDateRange computes accurate today, 7-day, month, and last-month bounds', () => {
   const ref = new Date(2026, 10, 26, 15, 30, 0); // 2026-11-26 local

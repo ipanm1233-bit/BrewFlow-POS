@@ -91,27 +91,4 @@ export function parseStoreVideoUrl(rawUrl: string): ParsedVideoSource | ParsedVi
   };
 }
 
-export const INITIAL_STORE_VIDEOS: StoreVideoItem[] = [
-  {
-    id: 'vid-coffee-espresso',
-    title: 'Signature Espresso & Pour Over Showcase',
-    subtitle: 'Promo Kopi Susu Gula Aren · Freshly Roasted Every Morning',
-    source_type: 'mp4',
-    url: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
-    is_active: true,
-    show_promo_ticker: true,
-    created_by_name: 'Budi Santoso',
-    created_at: '2026-11-20T08:00:00.000Z',
-  },
-  {
-    id: 'vid-artisan-ambience',
-    title: 'BrewFlow Store Ambience & Seasonal Menu',
-    subtitle: 'Daftar Member Baru — Dapatkan Bonus Poin & Promo Eksklusif',
-    source_type: 'mp4',
-    url: 'https://www.w3schools.com/html/mov_bbb.mp4',
-    is_active: true,
-    show_promo_ticker: true,
-    created_by_name: 'Rina Wijaya',
-    created_at: '2026-11-22T09:30:00.000Z',
-  },
-];
+export const INITIAL_STORE_VIDEOS: StoreVideoItem[] = [];

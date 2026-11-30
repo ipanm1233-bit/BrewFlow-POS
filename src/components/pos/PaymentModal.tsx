@@ -552,46 +552,56 @@ export function PaymentModal({
                 </div>
               )}
 
-              {syncFailureResult && (
-                <div
-                  role="alert"
-                  data-testid="payment-sync-error"
-                  className="mt-4 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] p-3.5 text-xs text-[#991B1B]"
-                >
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" />
-                    <div className="min-w-0 flex-1">
-                      <p className="font-semibold">
-                        Transaksi belum tersimpan ke server Supabase
-                      </p>
-                      <p className="mt-1 leading-relaxed text-[#7F1D1D]">
-                        {syncFailureResult.syncStatus.error ||
-                          'Terjadi kendala saat menyimpan pesanan. Keranjang dan stok Anda tetap aman.'}
-                      </p>
-                      <div className="mt-2.5 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={processing}
-                          onClick={() => void handleConfirm()}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#DC2626] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                          <span>Coba Kirim Ulang</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={processing}
-                          onClick={() => void handleConfirm({ forceOfflineQueue: true })}
-                          className="inline-flex items-center gap-1 rounded-full border border-[#D97706]/50 bg-[#FFFBEB] px-3 py-1.5 text-[11px] font-semibold text-[#92400E] hover:bg-[#FEF3C7] disabled:opacity-50"
-                        >
-                          <CloudOff className="h-3 w-3" />
-                          <span>Simpan ke Antrean Offline</span>
-                        </button>
+              {syncFailureResult && (() => {
+                const errText = syncFailureResult.syncStatus.error || '';
+                const isStockShortage =
+                  errText.includes('INSUFFICIENT_STOCK') ||
+                  errText.toLowerCase().includes('stok bahan');
+                return (
+                  <div
+                    role="alert"
+                    data-testid="payment-sync-error"
+                    className="mt-4 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] p-3.5 text-xs text-[#991B1B]"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" />
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold">
+                          {isStockShortage
+                            ? 'Stok bahan baku tidak mencukupi'
+                            : 'Transaksi belum tersimpan ke server Supabase'}
+                        </p>
+                        <p className="mt-1 leading-relaxed text-[#7F1D1D]">
+                          {errText ||
+                            'Terjadi kendala saat menyimpan pesanan. Keranjang dan stok Anda tetap aman.'}
+                        </p>
+                        {!isStockShortage && (
+                          <div className="mt-2.5 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={processing}
+                              onClick={() => void handleConfirm()}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#DC2626] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Coba Kirim Ulang</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={processing}
+                              onClick={() => void handleConfirm({ forceOfflineQueue: true })}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#D97706]/50 bg-[#FFFBEB] px-3 py-1.5 text-[11px] font-semibold text-[#92400E] hover:bg-[#FEF3C7] disabled:opacity-50"
+                            >
+                              <CloudOff className="h-3 w-3" />
+                              <span>Simpan ke Antrean Offline</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Always-Pinned Footer Action Buttons */}

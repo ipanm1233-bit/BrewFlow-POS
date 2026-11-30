@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { INITIAL_INVENTORY, INITIAL_MENUS } from '../data/seedData';
+import { TEST_INVENTORY, TEST_MENUS } from '../testFixtures/sampleData';
 import {
   aggregateBundleRecipes,
   calculateBundleEconomics,
@@ -9,8 +9,8 @@ import {
 
 describe('bundleMenu pure helpers', () => {
   it('aggregates and merges overlapping BOM ingredients across bundle constituent menus', () => {
-    const coffee = INITIAL_MENUS[0]; // Es Kopi Susu Gula Aren
-    const pastry = INITIAL_MENUS[5] ?? INITIAL_MENUS[1];
+    const coffee = TEST_MENUS[0]; // Es Kopi Susu Gula Aren
+    const pastry = TEST_MENUS[2] ?? TEST_MENUS[1];
     assert.ok(coffee && pastry);
 
     const recipes = aggregateBundleRecipes(
@@ -18,7 +18,7 @@ describe('bundleMenu pure helpers', () => {
         { menu_id: coffee.id, menu_name: coffee.name, quantity: 2 },
         { menu_id: pastry.id, menu_name: pastry.name, quantity: 1 },
       ],
-      INITIAL_MENUS,
+      TEST_MENUS,
       'bundle-1'
     );
 
@@ -35,8 +35,8 @@ describe('bundleMenu pure helpers', () => {
   });
 
   it('calculates bundle normal price, customer savings, and HPP profitability', () => {
-    const m1 = INITIAL_MENUS[0];
-    const m2 = INITIAL_MENUS[1];
+    const m1 = TEST_MENUS[0];
+    const m2 = TEST_MENUS[1];
     const normalSum = m1.selling_price + m2.selling_price;
     const specialPrice = normalSum - 10000;
 
@@ -46,8 +46,8 @@ describe('bundleMenu pure helpers', () => {
         { menu_id: m2.id, menu_name: m2.name, quantity: 1 },
       ],
       specialPrice,
-      INITIAL_MENUS,
-      INITIAL_INVENTORY
+      TEST_MENUS,
+      TEST_INVENTORY
     );
 
     assert.equal(econ.normalPrice, normalSum);

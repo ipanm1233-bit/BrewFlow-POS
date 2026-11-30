@@ -256,13 +256,57 @@ function buildMessage(payload: WhatsAppRequestPayload): string {
   }
 }
 
+function evaluateGatewayBody(
+  httpOk: boolean,
+  body: unknown
+): { ok: boolean; reason?: string } {
+  if (!httpOk) {
+    const obj = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
+    const reason =
+      (typeof obj?.reason === 'string' && obj.reason) ||
+      (typeof obj?.message === 'string' && obj.message) ||
+      (typeof obj?.error === 'string' && obj.error) ||
+      'HTTP error dari WhatsApp Gateway.';
+    return { ok: false, reason };
+  }
+
+  if (body && typeof body === 'object') {
+    const obj = body as Record<string, unknown>;
+    const statusVal = obj.status;
+    const successVal = obj.success;
+
+    // Fonnte & Wablas return HTTP 200 with { status: false, reason: "..." } or { status: "false" } on invalid token/device
+    if (
+      statusVal === false ||
+      statusVal === 'false' ||
+      statusVal === 0 ||
+      statusVal === 'error' ||
+      successVal === false
+    ) {
+      const reason =
+        (typeof obj.reason === 'string' && obj.reason) ||
+        (typeof obj.message === 'string' && obj.message) ||
+        (typeof obj.detail === 'string' && obj.detail) ||
+        (typeof obj.error === 'string' && obj.error) ||
+        'Gateway menolak pengiriman pesan (status=false).';
+      return { ok: false, reason };
+    }
+
+    if (typeof obj.error === 'string' && obj.error.trim().length > 0) {
+      return { ok: false, reason: obj.error.trim() };
+    }
+  }
+
+  return { ok: true };
+}
+
 async function dispatchToGateway(params: {
   provider: string;
   gatewayUrl: string;
   apiToken: string;
   targetPhone: string;
   message: string;
-}): Promise<{ ok: boolean; status: number; body: unknown }> {
+}): Promise<{ ok: boolean; status: number; reason?: string; body: unknown }> {
   const { provider, gatewayUrl, apiToken, targetPhone, message } = params;
 
   if (provider === 'wablas') {
@@ -278,10 +322,11 @@ async function dispatchToGateway(params: {
       }),
     });
     const body = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, body };
+    const evalResult = evaluateGatewayBody(response.ok, body);
+    return { ok: evalResult.ok, status: response.status, reason: evalResult.reason, body };
   }
 
-  // Default: Fonnte REST API standard (multipart/form-data or URL-encoded form)
+  // Default: Fonnte REST API standard (URL-encoded form)
   const form = new URLSearchParams();
   form.append('target', targetPhone);
   form.append('message', message);
@@ -296,7 +341,8 @@ async function dispatchToGateway(params: {
     body: form.toString(),
   });
   const body = await response.json().catch(() => ({}));
-  return { ok: response.ok, status: response.status, body };
+  const evalResult = evaluateGatewayBody(response.ok, body);
+  return { ok: evalResult.ok, status: response.status, reason: evalResult.reason, body };
 }
 
 serve(async (req: Request) => {
@@ -363,6 +409,7 @@ serve(async (req: Request) => {
     if (!apiToken) {
       return new Response(
         JSON.stringify({
+          success: false,
           error:
             'Secret WHATSAPP_API_TOKEN belum dikonfigurasi di Supabase Edge Function Secrets.',
         }),
@@ -379,10 +426,13 @@ serve(async (req: Request) => {
       .filter((num) => num.length >= 10);
 
     if (normalizedTargets.length === 0) {
-      return new Response(JSON.stringify({ error: 'Tidak ada nomor WhatsApp tujuan yang valid.' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return new Response(
+        JSON.stringify({ success: false, error: 'Tidak ada nomor WhatsApp tujuan yang valid.' }),
+        {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        }
+      );
     }
 
     const results = await Promise.all(
@@ -399,9 +449,13 @@ serve(async (req: Request) => {
     );
 
     const allSucceeded = results.every((r) => r.ok);
+    const firstFailure = results.find((r) => !r.ok);
     return new Response(
       JSON.stringify({
         success: allSucceeded,
+        error: allSucceeded
+          ? undefined
+          : firstFailure?.reason || 'Pengiriman pesan ditolak oleh WhatsApp Gateway.',
         eventType: payload.eventType,
         provider,
         sentCount: results.filter((r) => r.ok).length,

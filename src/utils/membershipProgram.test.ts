@@ -8,7 +8,12 @@ import {
   validatePromoClaim,
   validateRewardRedemption,
 } from './membershipProgram';
-import type { Customer, MemberRedemptionLog } from '../types';
+import type {
+  Customer,
+  MemberRedemptionLog,
+  MembershipPromoProgram,
+  RedeemableRewardItem,
+} from '../types';
 
 const sampleGoldCustomer: Customer = {
   id: 'cust-gold',
@@ -21,9 +26,36 @@ const sampleGoldCustomer: Customer = {
   created_at: '2026-06-01T00:00:00.000Z',
 };
 
+const sampleReward: RedeemableRewardItem = {
+  id: 'rew-test-americano',
+  menu_id: 'menu-americano',
+  menu_name: 'Iced Americano',
+  points_required: 50,
+  max_redemptions_per_member: 3,
+  total_quota: 60,
+  redeemed_count: 9,
+  is_active: true,
+};
+
+const sampleVipPromo: MembershipPromoProgram = {
+  id: 'promo-test-vip',
+  title: 'Promo VIP Uji',
+  description: 'Promo uji untuk Gold & Platinum',
+  promo_type: 'free_product',
+  start_date: '2026-11-15',
+  end_date: '2026-12-20',
+  max_redemptions_per_member: 2,
+  max_customer_quota: 50,
+  claimed_count: 12,
+  reward_menu_id: 'menu-croissant',
+  reward_menu_name: 'Butter Croissant',
+  eligible_tiers: ['Gold', 'Platinum'],
+  is_active: true,
+};
+
 describe('membershipProgram pure validation rules', () => {
   it('enforces minimum points, daily free-product limit, per-member limit, and total quota', () => {
-    const reward = DEFAULT_MEMBERSHIP_PROGRAM.rewards[0]; // 50 pts, max 3/member, quota 60
+    const reward = sampleReward;
     const limits = {
       ...DEFAULT_MEMBERSHIP_PROGRAM.limits,
       min_points_to_redeem: 50,
@@ -84,7 +116,7 @@ describe('membershipProgram pure validation rules', () => {
   });
 
   it('enforces promo period, eligible tier, customer quota, and per-member claim limit', () => {
-    const vipPromo = DEFAULT_MEMBERSHIP_PROGRAM.promos[1]; // Gold & Platinum, 2026-11-15..2026-12-20, max 2/member, quota 50
+    const vipPromo = sampleVipPromo;
     const activeDate = new Date('2026-11-25T12:00:00.000Z');
     const expiredDate = new Date('2027-01-05T12:00:00.000Z');
 
@@ -126,15 +158,24 @@ describe('membershipProgram pure validation rules', () => {
     assert.equal(computeTierBySpend(2100000, customTiers), 'Gold');
     assert.equal(computeTierBySpend(8500000, customTiers), 'Platinum');
 
+    const activeLimits = {
+      ...DEFAULT_MEMBERSHIP_PROGRAM.limits,
+      new_member_promo_enabled: true,
+      new_member_promo_start_date: '2026-11-01',
+      new_member_promo_end_date: '2026-12-31',
+      new_member_max_quota: 100,
+      new_member_claimed_count: 14,
+    };
+
     assert.equal(
-      isNewMemberPromoEligible(DEFAULT_MEMBERSHIP_PROGRAM.limits, new Date('2026-11-25T10:00:00.000Z')),
+      isNewMemberPromoEligible(activeLimits, new Date('2026-11-25T10:00:00.000Z')),
       true
     );
     assert.equal(
       isNewMemberPromoEligible(
         {
-          ...DEFAULT_MEMBERSHIP_PROGRAM.limits,
-          new_member_claimed_count: DEFAULT_MEMBERSHIP_PROGRAM.limits.new_member_max_quota,
+          ...activeLimits,
+          new_member_claimed_count: activeLimits.new_member_max_quota,
         },
         new Date('2026-11-25T10:00:00.000Z')
       ),

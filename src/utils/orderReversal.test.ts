@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeOrderReversal } from './orderReversal';
-import { INITIAL_CUSTOMERS, INITIAL_INVENTORY, INITIAL_MENUS } from '../data/seedData';
+import {
+  TEST_CUSTOMERS as INITIAL_CUSTOMERS,
+  TEST_INVENTORY as INITIAL_INVENTORY,
+  TEST_MENUS as INITIAL_MENUS,
+} from '../testFixtures/sampleData';
 import type { OrderRecord } from '../types';
 
 test('computeOrderReversal restores recipe stock, member points, and voucher quota on completed order', () => {

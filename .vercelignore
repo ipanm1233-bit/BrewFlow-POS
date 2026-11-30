@@ -1,5 +1,7 @@
 .aistudio
 .playwright-cli
+dev-dist
+public/assets/aistudio
 .env
 .env.local
 .env.*.local

@@ -1037,20 +1037,30 @@ export function SettingsPage() {
             </div>
 
             <div className="space-y-2.5 border-t border-[#E5E7EB] pt-4 text-xs text-[#1A2E26]">
-              <label className="flex items-center gap-2.5">
-                <input
-                  type="checkbox"
-                  checked={settings.whatsappAutoOpnameReminder}
-                  onChange={(e) =>
-                    void updateSettings(
-                      { whatsappAutoOpnameReminder: e.target.checked },
-                      liveSupabaseEnabled
-                    )
-                  }
-                  className="h-4 w-4 accent-[#109A58]"
-                />
-                <span>Kirim pengingat jadwal Stock Opname otomatis ke Manager &amp; Owner</span>
-              </label>
+              <div className="space-y-1">
+                <label className="flex items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={settings.whatsappAutoOpnameReminder}
+                    onChange={(e) =>
+                      void updateSettings(
+                        { whatsappAutoOpnameReminder: e.target.checked },
+                        liveSupabaseEnabled
+                      )
+                    }
+                    className="h-4 w-4 accent-[#109A58]"
+                  />
+                  <span>Kirim pengingat jadwal Stock Opname otomatis ke Manager &amp; Owner</span>
+                </label>
+                <p
+                  data-testid="wa-opname-cron-note"
+                  className="pl-6 text-[11px] leading-relaxed text-[#6B7280]"
+                >
+                  Aktif otomatis saat aplikasi terbuka di perangkat Owner/Manager. Untuk pengiriman
+                  24/7 walau browser ditutup, aktifkan jadwal Cron ke Edge Function{' '}
+                  <code className="font-mono text-[#1A2E26]">send-opname-reminder</code>.
+                </p>
+              </div>
               <label className="flex items-center gap-2.5">
                 <input
                   type="checkbox"
@@ -1137,6 +1147,9 @@ export function SettingsPage() {
                         </span>
                       </div>
                       <p className="text-[11px] text-[#4B5563]">{log.preview}</p>
+                      {log.error && (
+                        <p className="text-[11px] font-medium text-[#DC2626]">{log.error}</p>
+                      )}
                       <div className="flex items-center justify-between text-[10px] text-[#6B7280] tabular-nums">
                         <span>Tujuan: {log.targets.join(', ') || '-'}</span>
                         <span>{formatDateTime(log.sent_at)}</span>
@@ -1150,21 +1163,28 @@ export function SettingsPage() {
             <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#1A2E26]">
                 <Terminal className="h-4 w-4 text-[#109A58]" />
-                <span>Deploy Edge Function (send-whatsapp)</span>
+                <span>Deploy Edge Function (WhatsApp &amp; Cron Opname)</span>
               </div>
               <p className="text-[11px] text-[#6B7280]">
-                File fungsi sudah siap di{' '}
+                Fungsi siap di{' '}
                 <code className="font-mono text-[#1A2E26]">
-                  supabase/functions/send-whatsapp/index.ts
+                  supabase/functions/send-whatsapp
+                </code>{' '}
+                &amp;{' '}
+                <code className="font-mono text-[#1A2E26]">
+                  send-opname-reminder
                 </code>
-                . Jalankan perintah berikut via Supabase CLI:
+                . Jalankan via Supabase CLI:
               </p>
-              <pre className="overflow-x-auto rounded-xl bg-[#1A2E26] p-3 font-mono text-[11px] leading-relaxed text-[#E6F5EE]">
+              <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-xl bg-[#1A2E26] p-3 font-mono text-[11px] leading-relaxed text-[#E6F5EE]">
 {`supabase secrets set WHATSAPP_GATEWAY_PROVIDER=${waProvider} \\
   WHATSAPP_GATEWAY_URL=${waUrl || 'https://api.fonnte.com/send'} \\
-  WHATSAPP_API_TOKEN=TOKEN_GATEWAY_ANDA
+  WHATSAPP_API_TOKEN=TOKEN_GATEWAY_ANDA \\
+  CRON_SECRET=SECRET_CRON_ANDA
 
-supabase functions deploy send-whatsapp`}
+supabase functions deploy send-whatsapp
+supabase functions deploy send-opname-reminder \\
+  --no-verify-jwt`}
               </pre>
             </div>
           </div>

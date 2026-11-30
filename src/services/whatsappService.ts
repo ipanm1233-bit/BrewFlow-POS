@@ -47,6 +47,74 @@ function summarizePreview(params: SendWhatsAppParams): string {
   }
 }
 
+export function evaluateWhatsAppGatewayResponse(
+  httpOk: boolean,
+  body: unknown
+): { ok: boolean; reason?: string } {
+  if (!httpOk) {
+    const obj = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
+    const reason =
+      (typeof obj?.error === 'string' && obj.error) ||
+      (typeof obj?.reason === 'string' && obj.reason) ||
+      (typeof obj?.message === 'string' && obj.message) ||
+      'Gagal menghubungi WhatsApp Gateway.';
+    return { ok: false, reason };
+  }
+
+  if (!body || typeof body !== 'object') {
+    return { ok: false, reason: 'Respons WhatsApp Gateway tidak valid atau kosong.' };
+  }
+
+  const obj = body as Record<string, unknown>;
+
+  if (
+    obj.status === false ||
+    obj.status === 'false' ||
+    obj.status === 0 ||
+    obj.status === 'error'
+  ) {
+    const reason =
+      (typeof obj.reason === 'string' && obj.reason) ||
+      (typeof obj.message === 'string' && obj.message) ||
+      (typeof obj.error === 'string' && obj.error) ||
+      'Gateway menolak pengiriman pesan (status=false).';
+    return { ok: false, reason };
+  }
+
+  if (obj.success === false) {
+    const results = Array.isArray(obj.results)
+      ? (obj.results as Array<Record<string, unknown>>)
+      : [];
+    const failedTarget = results.find((r) => r && r.ok === false);
+    const failedBody =
+      failedTarget?.body && typeof failedTarget.body === 'object'
+        ? (failedTarget.body as Record<string, unknown>)
+        : null;
+    const reason =
+      (typeof obj.error === 'string' && obj.error) ||
+      (typeof failedTarget?.reason === 'string' && failedTarget.reason) ||
+      (typeof failedBody?.reason === 'string' && failedBody.reason) ||
+      (typeof failedBody?.message === 'string' && failedBody.message) ||
+      'Sebagian atau seluruh pesan gagal terkirim oleh WhatsApp Gateway.';
+    return { ok: false, reason };
+  }
+
+  if (typeof obj.error === 'string' && obj.error.trim().length > 0) {
+    return { ok: false, reason: obj.error.trim() };
+  }
+
+  // Fail-closed: require explicit success === true or status === true/'true'
+  const explicitOk = obj.success === true || obj.status === true || obj.status === 'true';
+  if (!explicitOk) {
+    return {
+      ok: false,
+      reason: 'Respons WhatsApp Gateway tidak mengonfirmasi keberhasilan pengiriman.',
+    };
+  }
+
+  return { ok: true };
+}
+
 /**
  * Triggers the Supabase Edge Function `send-whatsapp` when connected to live Supabase.
  * Falls back cleanly to a local log entry when Edge Function sync is not active.
@@ -110,15 +178,15 @@ export async function dispatchWhatsAppNotification(
       };
     }
 
-    const ok = Boolean((data as { success?: boolean } | null)?.success ?? true);
+    const evalResult = evaluateWhatsAppGatewayResponse(true, data);
     return {
       id: `wa-${Date.now()}`,
       event_type: params.eventType,
       targets: normalizedTargets,
       preview,
       mode: 'edge_function',
-      status: ok ? 'sent' : 'failed',
-      error: ok ? undefined : 'Sebagian pesan gagal terkirim oleh gateway.',
+      status: evalResult.ok ? 'sent' : 'failed',
+      error: evalResult.ok ? undefined : evalResult.reason,
       sent_at: nowIso,
     };
   } catch (err) {

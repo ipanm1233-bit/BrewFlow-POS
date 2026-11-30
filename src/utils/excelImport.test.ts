@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { INITIAL_INVENTORY, INITIAL_MENUS } from '../data/seedData';
+import {
+  TEST_INVENTORY as INITIAL_INVENTORY,
+  TEST_MENUS as INITIAL_MENUS,
+} from '../testFixtures/sampleData';
 import { buildXlsxBytes } from './ooxmlWriter';
 import { parseXlsxBytes } from './ooxmlReader';
 import {

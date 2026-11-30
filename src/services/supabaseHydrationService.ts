@@ -917,58 +917,46 @@ export async function incrementVoucherUsageInSupabase(
 }
 
 /**
- * Cancels an order atomically in Supabase via `cancel_order_atomic` RPC
- * (restoring recipe stock, reversing member points/spent, and restoring voucher quota),
- * falling back to direct `orders` status update if RPC is not installed yet.
+ * Cancels an order atomically in Supabase strictly via `cancel_order_atomic` RPC
+ * (enforcing Manager/Owner RBAC and restoring full stock snapshot, member points/spent, and voucher quota).
+ * Direct `orders` table UPDATE fallback is intentionally removed to honor RLS policies.
+ * Non-UUID / offline-only orders are handled locally without calling the server RPC.
  */
 export async function cancelOrderInSupabase(
   orderId: string,
-  orderNumber: string,
+  _orderNumber: string,
   notes?: string
 ): Promise<SupabaseSyncStatus> {
-  if (!isSupabaseConfigured || !supabase) {
+  if (!isSupabaseConfigured || !supabase || !isUuid(orderId)) {
     return { mode: 'local', synced: true };
   }
   try {
-    if (isUuid(orderId)) {
-      const { data: rpcData, error: rpcError } = await supabase.rpc('cancel_order_atomic', {
-        p_order_id: orderId,
-        p_reason: notes ?? null,
-      });
+    const { data: rpcData, error: rpcError } = await supabase.rpc('cancel_order_atomic', {
+      p_order_id: orderId,
+      p_reason: notes ?? null,
+    });
 
-      if (!rpcError && rpcData && typeof rpcData === 'object') {
-        const record = rpcData as { ok?: boolean; error?: string };
-        if (record.ok === true) {
-          return { mode: 'supabase', synced: true, id: orderId };
-        }
-        if (record.ok === false) {
-          return {
-            mode: 'supabase',
-            synced: false,
-            error: record.error || 'Pembatalan atomik ditolak oleh Supabase.',
-          };
-        }
+    if (!rpcError && rpcData && typeof rpcData === 'object') {
+      const record = rpcData as { ok?: boolean; error?: string };
+      if (record.ok === true) {
+        return { mode: 'supabase', synced: true, id: orderId };
       }
-
-      const rpcMissing =
-        rpcError &&
-        (rpcError.code === 'PGRST202' ||
-          rpcError.code === '42883' ||
-          rpcError.message.toLowerCase().includes('could not find the function'));
-
-      if (rpcError && !rpcMissing) {
-        return { mode: 'supabase', synced: false, error: rpcError.message };
+      if (record.ok === false) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error: record.error || 'Pembatalan pesanan ditolak oleh server Supabase.',
+        };
       }
     }
 
-    const patch: Record<string, unknown> = { status: 'cancelled' };
-    if (notes !== undefined) patch.notes = notes;
-    const query = isUuid(orderId)
-      ? supabase.from('orders').update(patch).eq('id', orderId)
-      : supabase.from('orders').update(patch).eq('order_number', orderNumber);
-    const { error } = await query;
-    if (error) return { mode: 'supabase', synced: false, error: error.message };
-    return { mode: 'supabase', synced: true };
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        rpcError?.message ||
+        'Gagal menjalankan fungsi pembatalan atomik (cancel_order_atomic). Pastikan skema SQL terbaru telah dijalankan.',
+    };
   } catch (err) {
     return {
       mode: 'supabase',

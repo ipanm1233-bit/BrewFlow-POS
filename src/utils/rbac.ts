@@ -129,6 +129,10 @@ export function canManageVendors(role: UserRole): boolean {
   return role === 'owner' || role === 'manager';
 }
 
+export function canCancelOrders(role: UserRole): boolean {
+  return role === 'owner' || role === 'manager';
+}
+
 export function getRoleDisplayLabel(role: UserRole): string {
   switch (role) {
     case 'owner':

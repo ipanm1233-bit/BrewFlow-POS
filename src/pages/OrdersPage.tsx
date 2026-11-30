@@ -10,6 +10,7 @@ import { printOrderReceipt } from '../services/thermalPrinterService';
 import type { OrderRecord, OrderStatus } from '../types';
 import { buildOrdersExcelData } from '../utils/excelExport';
 import { formatDateTime, formatRupiah } from '../utils/format';
+import { canCancelOrders } from '../utils/rbac';
 
 interface OrdersPageProps {
   searchQuery: string;
@@ -48,8 +49,10 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
   const typeLabel = (type: OrderRecord['order_type']) =>
     type === 'dine_in' ? 'Dine-in' : type === 'takeaway' ? 'Takeaway' : 'Delivery';
 
+  const userCanCancelOrders = user ? canCancelOrders(user.role) : false;
+
   const handleConfirmCancelOrder = async () => {
-    if (!cancellingOrder || !user) return;
+    if (!cancellingOrder || !user || !userCanCancelOrders) return;
     setCancelBusy(true);
     const orderNumber = cancellingOrder.order_number;
     const res = await cancelOrder({
@@ -61,13 +64,16 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
     setCancelBusy(false);
     setCancellingOrder(null);
     setCancelReason('');
+    if (!res.ok) {
+      setFeedbackMsg(res.error || `Gagal membatalkan pesanan ${orderNumber}.`);
+      window.setTimeout(() => setFeedbackMsg(null), 6000);
+      return;
+    }
     if (selectedOrder?.id === cancellingOrder.id) {
       setSelectedOrder((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
     }
     setFeedbackMsg(
-      res.error
-        ? `Pesanan ${orderNumber} dibatalkan lokal (${res.error}).`
-        : `Pesanan ${orderNumber} berhasil dibatalkan dan notifikasi dikirim ke Owner/Manager.`
+      `Pesanan ${orderNumber} berhasil dibatalkan dan stok/poin/voucher terkait telah dipulihkan.`
     );
     window.setTimeout(() => setFeedbackMsg(null), 5000);
   };
@@ -230,7 +236,7 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
                         >
                           Lihat Struk
                         </button>
-                        {order.status !== 'cancelled' && (
+                        {userCanCancelOrders && order.status !== 'cancelled' && (
                           <button
                             type="button"
                             data-testid={`cancel-order-btn-${order.id}`}
@@ -309,9 +315,14 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
             )}
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-              {selectedOrder.status !== 'cancelled' ? (
+              {selectedOrder.status === 'cancelled' ? (
+                <span className="rounded-full bg-[#FEF2F2] px-3 py-1 text-xs font-semibold text-[#DC2626]">
+                  Status: Dibatalkan
+                </span>
+              ) : userCanCancelOrders ? (
                 <button
                   type="button"
+                  data-testid="modal-cancel-order-btn"
                   onClick={() => {
                     setCancellingOrder(selectedOrder);
                     setCancelReason('');
@@ -322,8 +333,11 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
                   <span>Batalkan Pesanan</span>
                 </button>
               ) : (
-                <span className="rounded-full bg-[#FEF2F2] px-3 py-1 text-xs font-semibold text-[#DC2626]">
-                  Status: Dibatalkan
+                <span
+                  data-testid="cashier-cancel-restricted-note"
+                  className="text-[11px] font-medium text-[#6B7280]"
+                >
+                  Pembatalan transaksi hanya dapat dilakukan oleh Manager/Owner.
                 </span>
               )}
 

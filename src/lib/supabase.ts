@@ -54,6 +54,13 @@ const sessionAwareFetch: typeof fetch = (input, init) => {
   return fetch(input, { ...init, headers });
 };
 
+/**
+ * Explicit safe column projection for `public.employees`.
+ * Never includes `password_hash` (restricted by PostgreSQL column-level GRANTs to prevent 42501 errors).
+ */
+export const EMPLOYEE_SAFE_COLUMNS =
+  'id, auth_user_id, full_name, email, username, role, phone_number, is_active, shift, position, employment_status, monthly_salary, join_date, emergency_contact, notes, created_at';
+
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {

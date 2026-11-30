@@ -708,7 +708,7 @@ CREATE POLICY "Owner can delete employees"
 -- Seed akun Owner default (hanya jika belum ada)
 INSERT INTO public.employees (full_name, email, role, phone_number, is_active, shift, position, employment_status)
 VALUES
-  ('Owner BrewFlow', 'parisramaproject@gmail.com', 'owner', '0812-8800-1101', true, 'Full Access', 'Owner & Founder', 'Tetap')
+  ('Owner BrewFlow', 'parisramaproject@gmail.com', 'owner', '', true, 'Full Access', 'Owner & Founder', 'Tetap')
 ON CONFLICT (email) DO NOTHING;
 
 -- -----------------------------------------------------------------------------
@@ -816,6 +816,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
   payment_method text NOT NULL DEFAULT 'cash',
   status text NOT NULL DEFAULT 'completed',
   notes text DEFAULT '',
+  stock_deductions_snapshot jsonb NOT NULL DEFAULT '[]'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS cashier_name text DEFAULT '';
@@ -824,6 +825,7 @@ ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS notes text DEFAULT '';
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS voucher_code text;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS voucher_discount_amount numeric(14,2) NOT NULL DEFAULT 0;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS points_earned integer NOT NULL DEFAULT 0;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS stock_deductions_snapshot jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS public.order_items (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1248,7 +1250,7 @@ BEGIN
 END;
 $$;
 
--- 10d. Checkout Atomik: 1 transaksi penuh untuk orders + order_items (unit_hpp historis) + potong stok relatif + poin member + kuota voucher
+-- 10d. Checkout Atomik (Idempoten + Anti-Oversell + Validasi Harga/Pajak/Poin Server-Side + Snapshot Potongan Stok)
 CREATE OR REPLACE FUNCTION public.checkout_order_atomic(
   p_payload jsonb
 )
@@ -1259,25 +1261,85 @@ SET search_path = public
 AS $$
 DECLARE
   v_emp_id uuid;
+  v_client_order_id uuid;
+  v_existing_order public.orders%ROWTYPE;
+  v_requested_order_number text;
   v_order_number text;
   v_order_id uuid;
   v_status text;
   v_customer_id uuid;
+  v_customer_tier text;
+  v_customer_total_spent numeric(14,2) := 0;
   v_voucher_code text;
-  v_points_earned integer;
-  v_total_amount numeric(14,2);
-  v_next_tier text;
+  v_voucher public.vouchers%ROWTYPE;
+  v_voucher_found boolean := false;
+  v_voucher_updated integer := 0;
+  v_is_employee_allowance boolean := false;
+
+  -- Server-side pricing, tax, and loyalty calculation
   v_item jsonb;
   v_menu_uuid uuid;
+  v_menu_price numeric(14,2);
   v_qty integer;
+  v_unit_price numeric(14,2);
   v_unit_hpp numeric(14,2);
-  v_deduction jsonb;
-  v_inv_uuid uuid;
-  v_used_qty numeric(14,2);
-  v_voucher_updated integer := 0;
+  v_line_subtotal numeric(14,2);
+  v_validated_items jsonb := '[]'::jsonb;
+  v_server_subtotal numeric(14,2) := 0;
+  v_client_discount numeric(14,2) := 0;
+  v_client_voucher_discount numeric(14,2) := 0;
+  v_server_voucher_discount numeric(14,2) := 0;
+  v_member_discount_pct numeric(6,2) := 0;
+  v_server_member_discount numeric(14,2) := 0;
+  v_server_discount numeric(14,2) := 0;
+  v_tax_enabled boolean := true;
+  v_tax_percent numeric(6,2) := 10;
+  v_taxable numeric(14,2) := 0;
+  v_server_tax numeric(14,2) := 0;
+  v_server_total numeric(14,2) := 0;
+  v_point_step numeric(14,2) := 10000;
+  v_membership_cfg jsonb;
+  v_server_points_earned integer := 0;
+  v_next_tier text;
+  v_new_total_spent numeric(14,2) := 0;
+
+  -- Aggregated stock deductions & snapshot
+  v_deduction_rec record;
+  v_stock_snapshot jsonb := '[]'::jsonb;
+  v_inv_name text;
+  v_inv_avail numeric(14,2);
+  v_inv_unit text;
 BEGIN
   IF NOT public.is_active_employee() THEN
     RETURN jsonb_build_object('ok', false, 'error', 'Sesi tidak valid atau karyawan tidak aktif.');
+  END IF;
+
+  -- 1. Idempotency check using stable client UUID (`client_order_id` or `id`)
+  BEGIN
+    v_client_order_id := nullif(trim(coalesce(p_payload->>'client_order_id', p_payload->>'id', '')), '')::uuid;
+  EXCEPTION WHEN invalid_text_representation THEN
+    v_client_order_id := NULL;
+  END;
+
+  IF v_client_order_id IS NOT NULL THEN
+    SELECT * INTO v_existing_order
+    FROM public.orders
+    WHERE id = v_client_order_id;
+
+    IF FOUND THEN
+      RETURN jsonb_build_object(
+        'ok', true,
+        'idempotent', true,
+        'id', v_existing_order.id,
+        'order_id', v_existing_order.id,
+        'order_number', v_existing_order.order_number,
+        'subtotal', v_existing_order.subtotal,
+        'discount_amount', v_existing_order.discount_amount,
+        'tax_amount', v_existing_order.tax_amount,
+        'total_amount', v_existing_order.total_amount,
+        'points_earned', v_existing_order.points_earned
+      );
+    END IF;
   END IF;
 
   v_emp_id := public.get_current_employee_id();
@@ -1286,11 +1348,11 @@ BEGIN
     v_status := 'completed';
   END IF;
 
-  v_order_number := public.next_order_number();
-  v_total_amount := coalesce((p_payload->>'total_amount')::numeric, 0);
-  v_points_earned := GREATEST(0, coalesce((p_payload->>'points_earned')::integer, 0));
+  v_is_employee_allowance :=
+    coalesce((p_payload->>'is_employee_allowance')::boolean, false)
+    OR position('[JATAH KARYAWAN' IN upper(coalesce(p_payload->>'notes', ''))) > 0;
+
   v_voucher_code := nullif(upper(trim(coalesce(p_payload->>'voucher_code', ''))), '');
-  v_next_tier := nullif(trim(coalesce(p_payload->>'next_tier', '')), '');
 
   BEGIN
     v_customer_id := nullif(trim(coalesce(p_payload->>'customer_id', '')), '')::uuid;
@@ -1298,21 +1360,245 @@ BEGIN
     v_customer_id := NULL;
   END;
 
-  -- Jika ada voucher pada transaksi completed, validasi & naikkan kuota atomik sebelum insert order
-  IF v_status = 'completed' AND v_voucher_code IS NOT NULL THEN
-    UPDATE public.vouchers
-    SET used_count = used_count + 1
-    WHERE upper(trim(code)) = v_voucher_code
-      AND is_active = true
-      AND (max_usage_quota = 0 OR used_count < max_usage_quota);
-    GET DIAGNOSTICS v_voucher_updated = ROW_COUNT;
+  -- 2. Validate & recompute item prices, line subtotals, and historical unit_hpp from DB
+  FOR v_item IN SELECT * FROM jsonb_array_elements(coalesce(p_payload->'items', '[]'::jsonb))
+  LOOP
+    v_qty := GREATEST(1, coalesce((v_item->>'quantity')::integer, 1));
+    v_menu_uuid := NULL;
+    BEGIN
+      v_menu_uuid := nullif(trim(coalesce(v_item->>'menu_id', '')), '')::uuid;
+    EXCEPTION WHEN invalid_text_representation THEN
+      v_menu_uuid := NULL;
+    END;
 
-    IF v_voucher_updated = 0 AND EXISTS (SELECT 1 FROM public.vouchers WHERE upper(trim(code)) = v_voucher_code) THEN
-      RETURN jsonb_build_object('ok', false, 'error', format('Kuota voucher %s sudah habis atau tidak aktif.', v_voucher_code));
+    v_unit_price := GREATEST(0, coalesce((v_item->>'unit_price')::numeric, 0));
+    v_unit_hpp := GREATEST(0, coalesce((v_item->>'unit_hpp')::numeric, 0));
+
+    IF v_menu_uuid IS NOT NULL THEN
+      SELECT m.selling_price INTO v_menu_price
+      FROM public.menus m
+      WHERE m.id = v_menu_uuid;
+
+      IF FOUND AND v_menu_price IS NOT NULL THEN
+        v_unit_price := GREATEST(0, v_menu_price);
+      END IF;
+
+      SELECT coalesce(round(sum(mr.quantity_needed * coalesce(ii.last_purchase_price, 0))::numeric, 2), v_unit_hpp)
+      INTO v_unit_hpp
+      FROM public.menu_recipes mr
+      JOIN public.inventory_items ii ON ii.id = mr.inventory_item_id
+      WHERE mr.menu_id = v_menu_uuid;
+    END IF;
+
+    v_line_subtotal := round((v_unit_price * v_qty)::numeric, 2);
+    v_server_subtotal := v_server_subtotal + v_line_subtotal;
+
+    v_validated_items := v_validated_items || jsonb_build_array(
+      jsonb_build_object(
+        'menu_id', v_menu_uuid,
+        'menu_name', coalesce(v_item->>'menu_name', 'Menu'),
+        'quantity', v_qty,
+        'unit_price', v_unit_price,
+        'unit_hpp', coalesce(v_unit_hpp, 0),
+        'subtotal', v_line_subtotal,
+        'notes', nullif(v_item->>'notes', '')
+      )
+    );
+  END LOOP;
+
+  -- 3. Load tax config from store_settings & loyalty config from membership_program_settings
+  SELECT
+    coalesce(tax_enabled, true),
+    GREATEST(0, coalesce(tax_percent, 10))
+  INTO v_tax_enabled, v_tax_percent
+  FROM public.store_settings
+  WHERE id = 'default'
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    v_tax_enabled := true;
+    v_tax_percent := 10;
+  END IF;
+
+  SELECT config INTO v_membership_cfg
+  FROM public.membership_program_settings
+  WHERE id = 'default'
+  LIMIT 1;
+
+  IF v_membership_cfg IS NOT NULL THEN
+    v_point_step := GREATEST(1, coalesce((v_membership_cfg->'limits'->>'point_earning_step_rupiah')::numeric, 10000));
+  END IF;
+
+  -- 4. Validate voucher & atomically increment quota for completed orders
+  v_client_voucher_discount := GREATEST(0, coalesce((p_payload->>'voucher_discount_amount')::numeric, 0));
+  IF v_voucher_code IS NOT NULL THEN
+    SELECT * INTO v_voucher
+    FROM public.vouchers
+    WHERE upper(trim(code)) = v_voucher_code
+    FOR UPDATE;
+
+    IF FOUND THEN
+      v_voucher_found := true;
+      IF v_status = 'completed' THEN
+        IF NOT v_voucher.is_active OR (v_voucher.max_usage_quota > 0 AND v_voucher.used_count >= v_voucher.max_usage_quota) THEN
+          RETURN jsonb_build_object('ok', false, 'error', format('Kuota voucher %s sudah habis atau tidak aktif.', v_voucher_code));
+        END IF;
+
+        UPDATE public.vouchers
+        SET used_count = used_count + 1
+        WHERE id = v_voucher.id;
+        GET DIAGNOSTICS v_voucher_updated = ROW_COUNT;
+      END IF;
+
+      IF v_server_subtotal >= coalesce(v_voucher.min_purchase_amount, 0) THEN
+        IF v_voucher.scheme_type = 'percentage_discount' THEN
+          v_server_voucher_discount := round((v_server_subtotal * GREATEST(0, coalesce(v_voucher.discount_percent, 0)) / 100.0)::numeric, 2);
+          IF coalesce(v_voucher.max_discount_amount, 0) > 0 THEN
+            v_server_voucher_discount := LEAST(v_server_voucher_discount, v_voucher.max_discount_amount);
+          END IF;
+        ELSIF v_voucher.scheme_type = 'fixed_discount' THEN
+          v_server_voucher_discount := LEAST(v_server_subtotal, GREATEST(0, coalesce(v_voucher.discount_amount, 0)));
+        ELSE
+          v_server_voucher_discount := LEAST(v_server_subtotal, v_client_voucher_discount);
+        END IF;
+      END IF;
+    ELSE
+      v_server_voucher_discount := 0;
     END IF;
   END IF;
 
+  -- 5. Compute server-side member tier discount, total discount, tax, total, and points
+  IF v_customer_id IS NOT NULL THEN
+    SELECT tier, coalesce(total_spent, 0)
+    INTO v_customer_tier, v_customer_total_spent
+    FROM public.customers
+    WHERE id = v_customer_id
+    FOR UPDATE;
+
+    IF FOUND THEN
+      IF v_membership_cfg IS NOT NULL AND jsonb_typeof(v_membership_cfg->'tiers') = 'array' THEN
+        SELECT GREATEST(0, coalesce((t->>'discount_percent')::numeric, 0))
+        INTO v_member_discount_pct
+        FROM jsonb_array_elements(v_membership_cfg->'tiers') t
+        WHERE lower(trim(coalesce(t->>'tier', ''))) = lower(trim(coalesce(v_customer_tier, '')))
+        LIMIT 1;
+      ELSE
+        v_member_discount_pct := CASE lower(trim(coalesce(v_customer_tier, '')))
+          WHEN 'platinum' THEN 15
+          WHEN 'gold' THEN 10
+          ELSE 0
+        END;
+      END IF;
+      v_server_member_discount := round((v_server_subtotal * coalesce(v_member_discount_pct, 0) / 100.0)::numeric, 2);
+    END IF;
+  END IF;
+
+  v_client_discount := GREATEST(0, coalesce((p_payload->>'discount_amount')::numeric, 0));
+
+  IF v_is_employee_allowance THEN
+    v_server_discount := LEAST(v_server_subtotal, v_client_discount);
+  ELSIF v_voucher_found AND v_server_voucher_discount > 0 THEN
+    IF coalesce(v_voucher.stackable_with_member_discount, false) THEN
+      v_server_discount := LEAST(v_server_subtotal, v_server_member_discount + v_server_voucher_discount);
+    ELSE
+      v_server_discount := LEAST(v_server_subtotal, GREATEST(v_server_member_discount, v_server_voucher_discount));
+    END IF;
+  ELSE
+    v_server_discount := LEAST(v_server_subtotal, v_server_member_discount);
+  END IF;
+
+  v_taxable := GREATEST(0, v_server_subtotal - v_server_discount);
+  v_server_tax := CASE
+    WHEN v_tax_enabled AND v_taxable > 0
+      THEN round((v_taxable * v_tax_percent / 100.0)::numeric, 0)
+    ELSE 0
+  END;
+  v_server_total := GREATEST(0, round((v_taxable + v_server_tax)::numeric, 0));
+
+  IF v_status = 'completed' AND v_customer_id IS NOT NULL AND NOT v_is_employee_allowance THEN
+    v_server_points_earned := GREATEST(0, floor(v_server_total / GREATEST(1, v_point_step))::integer);
+  ELSE
+    v_server_points_earned := 0;
+  END IF;
+
+  -- 6. Honor unused client order_number if valid, otherwise generate atomically via internal next_order_number()
+  v_requested_order_number := nullif(trim(coalesce(p_payload->>'order_number', '')), '');
+  IF v_requested_order_number IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM public.orders WHERE order_number = v_requested_order_number) THEN
+    v_order_number := v_requested_order_number;
+  ELSE
+    v_order_number := public.next_order_number();
+  END IF;
+
+  -- 7. Deduct inventory atomically with strict oversell rejection (NO GREATEST(0, ...))
+  --    Combines DB menu_recipes (for UUID menus) + fallback_deductions (for non-UUID/bundle items only)
+  IF v_status = 'completed' THEN
+    FOR v_deduction_rec IN
+      WITH recipe_needs AS (
+        SELECT
+          mr.inventory_item_id AS inv_id,
+          round(sum(mr.quantity_needed * ((it->>'quantity')::integer))::numeric, 2) AS qty_needed
+        FROM jsonb_array_elements(v_validated_items) it
+        JOIN public.menu_recipes mr
+          ON mr.menu_id = (it->>'menu_id')::uuid
+        WHERE nullif(trim(coalesce(it->>'menu_id', '')), '') IS NOT NULL
+        GROUP BY mr.inventory_item_id
+      ),
+      fallback_needs AS (
+        SELECT
+          (fd->>'inventory_item_id')::uuid AS inv_id,
+          round(sum(GREATEST(0, coalesce((fd->>'quantity_deducted')::numeric, 0)))::numeric, 2) AS qty_needed
+        FROM jsonb_array_elements(coalesce(p_payload->'fallback_deductions', '[]'::jsonb)) fd
+        WHERE (fd->>'inventory_item_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          AND coalesce((fd->>'quantity_deducted')::numeric, 0) > 0
+        GROUP BY (fd->>'inventory_item_id')::uuid
+      ),
+      combined_needs AS (
+        SELECT inv_id, round(sum(qty_needed)::numeric, 2) AS total_needed
+        FROM (
+          SELECT inv_id, qty_needed FROM recipe_needs
+          UNION ALL
+          SELECT inv_id, qty_needed FROM fallback_needs
+        ) all_needs
+        WHERE qty_needed > 0
+        GROUP BY inv_id
+        ORDER BY inv_id ASC
+      )
+      SELECT inv_id, total_needed FROM combined_needs
+    LOOP
+      UPDATE public.inventory_items
+      SET
+        current_stock = round((current_stock - v_deduction_rec.total_needed)::numeric, 2),
+        updated_at = now()
+      WHERE id = v_deduction_rec.inv_id
+        AND current_stock >= v_deduction_rec.total_needed;
+
+      IF NOT FOUND THEN
+        SELECT name, current_stock, unit
+        INTO v_inv_name, v_inv_avail, v_inv_unit
+        FROM public.inventory_items
+        WHERE id = v_deduction_rec.inv_id;
+
+        RAISE EXCEPTION 'INSUFFICIENT_STOCK: Stok bahan baku "%" tidak mencukupi (tersedia: % %, dibutuhkan: % %)',
+          coalesce(v_inv_name, v_deduction_rec.inv_id::text),
+          coalesce(v_inv_avail, 0),
+          coalesce(v_inv_unit, ''),
+          v_deduction_rec.total_needed,
+          coalesce(v_inv_unit, '');
+      END IF;
+
+      v_stock_snapshot := v_stock_snapshot || jsonb_build_array(
+        jsonb_build_object(
+          'inventory_item_id', v_deduction_rec.inv_id,
+          'quantity_deducted', v_deduction_rec.total_needed
+        )
+      );
+    END LOOP;
+  END IF;
+
+  -- 8. Insert order header with stable UUID and stock_deductions_snapshot
   INSERT INTO public.orders (
+    id,
     order_number,
     cashier_id,
     cashier_name,
@@ -1329,9 +1615,11 @@ BEGIN
     points_earned,
     payment_method,
     status,
-    notes
+    notes,
+    stock_deductions_snapshot
   )
   VALUES (
+    coalesce(v_client_order_id, gen_random_uuid()),
     v_order_number,
     v_emp_id,
     coalesce(p_payload->>'cashier_name', 'Kasir'),
@@ -1339,99 +1627,75 @@ BEGIN
     nullif(p_payload->>'customer_name', ''),
     coalesce(nullif(p_payload->>'order_type', ''), 'dine_in'),
     coalesce(p_payload->>'table_number', ''),
-    coalesce((p_payload->>'subtotal')::numeric, 0),
-    coalesce((p_payload->>'discount_amount')::numeric, 0),
+    v_server_subtotal,
+    v_server_discount,
     v_voucher_code,
-    coalesce((p_payload->>'voucher_discount_amount')::numeric, 0),
-    coalesce((p_payload->>'tax_amount')::numeric, 0),
-    v_total_amount,
-    v_points_earned,
+    v_server_voucher_discount,
+    v_server_tax,
+    v_server_total,
+    v_server_points_earned,
     coalesce(nullif(p_payload->>'payment_method', ''), 'cash'),
     v_status,
-    coalesce(p_payload->>'notes', '')
+    coalesce(p_payload->>'notes', ''),
+    v_stock_snapshot
   )
   RETURNING id INTO v_order_id;
 
-  -- Insert order_items + hitung unit_hpp historis langsung dari resep di server (aman untuk role Kasir)
-  FOR v_item IN SELECT * FROM jsonb_array_elements(coalesce(p_payload->'items', '[]'::jsonb))
+  -- 9. Insert validated order_items
+  FOR v_item IN SELECT * FROM jsonb_array_elements(v_validated_items)
   LOOP
-    v_qty := GREATEST(1, coalesce((v_item->>'quantity')::integer, 1));
-    v_menu_uuid := NULL;
-    BEGIN
-      v_menu_uuid := nullif(trim(coalesce(v_item->>'menu_id', '')), '')::uuid;
-    EXCEPTION WHEN invalid_text_representation THEN
-      v_menu_uuid := NULL;
-    END;
-
-    v_unit_hpp := coalesce((v_item->>'unit_hpp')::numeric, 0);
-    IF v_menu_uuid IS NOT NULL THEN
-      SELECT coalesce(round(sum(mr.quantity_needed * coalesce(ii.last_purchase_price, 0))::numeric, 2), v_unit_hpp)
-      INTO v_unit_hpp
-      FROM public.menu_recipes mr
-      JOIN public.inventory_items ii ON ii.id = mr.inventory_item_id
-      WHERE mr.menu_id = v_menu_uuid;
-    END IF;
-
     INSERT INTO public.order_items (
       order_id, menu_id, menu_name, quantity, unit_price, unit_hpp, subtotal, notes
     )
     VALUES (
       v_order_id,
-      v_menu_uuid,
+      nullif(trim(coalesce(v_item->>'menu_id', '')), '')::uuid,
       coalesce(v_item->>'menu_name', 'Menu'),
-      v_qty,
+      GREATEST(1, coalesce((v_item->>'quantity')::integer, 1)),
       coalesce((v_item->>'unit_price')::numeric, 0),
-      coalesce(v_unit_hpp, 0),
+      coalesce((v_item->>'unit_hpp')::numeric, 0),
       coalesce((v_item->>'subtotal')::numeric, 0),
       nullif(v_item->>'notes', '')
     );
-
-    -- Potong stok bahan baku secara relatif (anti lost-update) jika pesanan completed
-    IF v_status = 'completed' AND v_menu_uuid IS NOT NULL THEN
-      UPDATE public.inventory_items ii
-      SET
-        current_stock = GREATEST(0, round((ii.current_stock - (mr.quantity_needed * v_qty))::numeric, 2)),
-        updated_at = now()
-      FROM public.menu_recipes mr
-      WHERE mr.menu_id = v_menu_uuid
-        AND ii.id = mr.inventory_item_id;
-    END IF;
   END LOOP;
 
-  -- Fallback potongan stok eksplisit jika item tidak punya menu_id UUID di DB
-  IF v_status = 'completed' AND jsonb_array_length(coalesce(p_payload->'fallback_deductions', '[]'::jsonb)) > 0 THEN
-    FOR v_deduction IN SELECT * FROM jsonb_array_elements(p_payload->'fallback_deductions')
-    LOOP
-      BEGIN
-        v_inv_uuid := (v_deduction->>'inventory_item_id')::uuid;
-        v_used_qty := GREATEST(0, coalesce((v_deduction->>'quantity_deducted')::numeric, 0));
-        IF v_used_qty > 0 THEN
-          UPDATE public.inventory_items
-          SET
-            current_stock = GREATEST(0, round((current_stock - v_used_qty)::numeric, 2)),
-            updated_at = now()
-          WHERE id = v_inv_uuid;
-        END IF;
-      EXCEPTION WHEN invalid_text_representation THEN
-        NULL;
-      END;
-    END LOOP;
-  END IF;
-
-  -- Perbarui poin & total belanja member secara relatif
+  -- 10. Update member points, total_spent, and tier server-side
   IF v_status = 'completed' AND v_customer_id IS NOT NULL THEN
+    v_new_total_spent := GREATEST(0, v_customer_total_spent + v_server_total);
+    IF v_membership_cfg IS NOT NULL AND jsonb_typeof(v_membership_cfg->'tiers') = 'array' THEN
+      SELECT t->>'tier'
+      INTO v_next_tier
+      FROM jsonb_array_elements(v_membership_cfg->'tiers') t
+      WHERE v_new_total_spent >= coalesce((t->>'min_spent')::numeric, 0)
+      ORDER BY coalesce((t->>'min_spent')::numeric, 0) DESC
+      LIMIT 1;
+    ELSE
+      v_next_tier := CASE
+        WHEN v_new_total_spent >= 5000000 THEN 'Platinum'
+        WHEN v_new_total_spent >= 3000000 THEN 'Gold'
+        ELSE 'Silver'
+      END;
+    END IF;
+
     UPDATE public.customers
     SET
-      points = GREATEST(0, points + v_points_earned),
-      total_spent = GREATEST(0, total_spent + v_total_amount),
+      points = GREATEST(0, points + v_server_points_earned),
+      total_spent = v_new_total_spent,
       tier = coalesce(v_next_tier, tier)
     WHERE id = v_customer_id;
   END IF;
 
   RETURN jsonb_build_object(
     'ok', true,
+    'idempotent', false,
     'id', v_order_id,
-    'order_number', v_order_number
+    'order_id', v_order_id,
+    'order_number', v_order_number,
+    'subtotal', v_server_subtotal,
+    'discount_amount', v_server_discount,
+    'tax_amount', v_server_tax,
+    'total_amount', v_server_total,
+    'points_earned', v_server_points_earned
   );
 EXCEPTION
   WHEN OTHERS THEN
@@ -1439,7 +1703,7 @@ EXCEPTION
 END;
 $$;
 
--- 10e. Pembatalan Pesanan Atomik: ubah status -> pulihkan stok resep -> balikkan poin/belanja member -> pulihkan kuota voucher
+-- 10e. Pembatalan Pesanan Atomik: Khusus Manager/Owner -> ubah status -> pulihkan seluruh stok (termasuk bundle/fallback) -> balikkan poin/belanja -> pulihkan kuota voucher
 CREATE OR REPLACE FUNCTION public.cancel_order_atomic(
   p_order_id uuid,
   p_reason text DEFAULT NULL
@@ -1453,9 +1717,15 @@ DECLARE
   v_order public.orders%ROWTYPE;
   v_next_notes text;
   v_item record;
+  v_snap jsonb;
+  v_inv_uuid uuid;
+  v_restore_qty numeric(14,2);
 BEGIN
-  IF NOT public.is_active_employee() THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Sesi tidak valid atau karyawan tidak aktif.');
+  IF NOT public.is_active_manager_or_owner() THEN
+    RETURN jsonb_build_object(
+      'ok', false,
+      'error', 'Akses ditolak: hanya Manager atau Owner yang berwenang membatalkan pesanan.'
+    );
   END IF;
 
   SELECT * INTO v_order
@@ -1483,21 +1753,41 @@ BEGIN
   WHERE id = p_order_id;
 
   IF v_order.status = 'completed' THEN
-    -- 1. Pulihkan stok bahan baku sesuai resep setiap item pesanan
-    FOR v_item IN
-      SELECT oi.menu_id, oi.quantity
-      FROM public.order_items oi
-      WHERE oi.order_id = p_order_id
-        AND oi.menu_id IS NOT NULL
-    LOOP
-      UPDATE public.inventory_items ii
-      SET
-        current_stock = round((ii.current_stock + (mr.quantity_needed * v_item.quantity))::numeric, 2),
-        updated_at = now()
-      FROM public.menu_recipes mr
-      WHERE mr.menu_id = v_item.menu_id
-        AND ii.id = mr.inventory_item_id;
-    END LOOP;
+    -- 1. Pulihkan stok: utamakan stock_deductions_snapshot (mencakup resep DB + bundle/fallback_deductions)
+    IF jsonb_array_length(coalesce(v_order.stock_deductions_snapshot, '[]'::jsonb)) > 0 THEN
+      FOR v_snap IN SELECT * FROM jsonb_array_elements(v_order.stock_deductions_snapshot)
+      LOOP
+        BEGIN
+          v_inv_uuid := (v_snap->>'inventory_item_id')::uuid;
+          v_restore_qty := GREATEST(0, coalesce((v_snap->>'quantity_deducted')::numeric, 0));
+          IF v_restore_qty > 0 THEN
+            UPDATE public.inventory_items
+            SET
+              current_stock = round((current_stock + v_restore_qty)::numeric, 2),
+              updated_at = now()
+            WHERE id = v_inv_uuid;
+          END IF;
+        EXCEPTION WHEN invalid_text_representation THEN
+          NULL;
+        END;
+      END LOOP;
+    ELSE
+      -- Fallback untuk order lama yang dibuat sebelum kolom stock_deductions_snapshot tersedia
+      FOR v_item IN
+        SELECT oi.menu_id, oi.quantity
+        FROM public.order_items oi
+        WHERE oi.order_id = p_order_id
+          AND oi.menu_id IS NOT NULL
+      LOOP
+        UPDATE public.inventory_items ii
+        SET
+          current_stock = round((ii.current_stock + (mr.quantity_needed * v_item.quantity))::numeric, 2),
+          updated_at = now()
+        FROM public.menu_recipes mr
+        WHERE mr.menu_id = v_item.menu_id
+          AND ii.id = mr.inventory_item_id;
+      END LOOP;
+    END IF;
 
     -- 2. Balikkan poin & total belanja member
     IF v_order.customer_id IS NOT NULL THEN
@@ -1564,7 +1854,8 @@ GRANT EXECUTE ON FUNCTION public.upsert_employee_by_owner(uuid, text, text, text
 GRANT EXECUTE ON FUNCTION public.delete_employee_by_owner(text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_pos_stock_levels() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_pos_store_settings() TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.next_order_number() TO anon, authenticated;
+-- next_order_number() hanya dipanggil secara internal oleh checkout_order_atomic (SECURITY DEFINER)
+REVOKE EXECUTE ON FUNCTION public.next_order_number() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.checkout_order_atomic(jsonb) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cancel_order_atomic(uuid, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_owner_alert_emails() TO anon, authenticated;
@@ -1806,7 +2097,9 @@ BEGIN
 END $$;
 
 -- -----------------------------------------------------------------------------
--- 12. DATA AWAL OTOMATIS (HANYA DIISI JIKA TABEL MASIH KOSONG)
+-- 12. KATEGORI DASAR AWAL (HANYA DIISI JIKA TABEL KATEGORI MASIH KOSONG)
+-- Seluruh data inventori, menu, pesanan, keuangan, vendor, dan jadwal opname
+-- dibiarkan bersih (kosong) siap untuk input / import data nyata client.
 -- -----------------------------------------------------------------------------
 DO $$
 BEGIN
@@ -1816,28 +2109,5 @@ BEGIN
       ('Non-Kopi & Teh', 'cup-soda', 2),
       ('Makanan Berat', 'utensils', 3),
       ('Pastry & Snack', 'cookie', 4);
-  END IF;
-
-  IF NOT EXISTS (SELECT 1 FROM public.inventory_items) THEN
-    INSERT INTO public.inventory_items (
-      name, sku, category_type, expense_category, unit, current_stock, min_stock_threshold, last_purchase_price, asset_condition
-    ) VALUES
-      ('Biji Kopi Arabika Gayo', 'RAW-ESP-01', 'raw_material', 'pembelian_bahan_baku', 'gram', 1800, 1000, 260, NULL),
-      ('Susu UHT Full Cream', 'RAW-MLK-01', 'raw_material', 'pembelian_bahan_baku', 'ml', 3200, 4000, 22, NULL),
-      ('Sirup Gula Aren Organik', 'RAW-SYR-01', 'raw_material', 'pembelian_bahan_baku', 'ml', 1450, 800, 48, NULL),
-      ('Bubuk Uji Matcha Premium', 'RAW-MTC-01', 'raw_material', 'pembelian_bahan_baku', 'gram', 240, 300, 520, NULL),
-      ('Cup Plastik Iced 16oz + Lid', 'PKG-CUP-16', 'packaging', 'kemasan_perlengkapan', 'pcs', 210, 150, 950, NULL),
-      ('Paper Cup Hot 8oz + Sleeve', 'PKG-CUP-08', 'packaging', 'kemasan_perlengkapan', 'pcs', 85, 100, 1150, NULL),
-      ('Mesin Espresso 2 Group La Marzocco', 'AST-ESP-01', 'asset', 'pembelian_asset', 'unit', 1, 1, 145000000, 'Baik'),
-      ('Grinder Kopi Mazzer Major', 'AST-GRD-02', 'asset', 'pembelian_asset', 'unit', 2, 1, 16500000, 'Baik');
-  END IF;
-
-  IF NOT EXISTS (SELECT 1 FROM public.stock_opname_schedules) THEN
-    INSERT INTO public.stock_opname_schedules (
-      title, frequency, execution_time, day_of_week, day_of_month, target_category, is_active, is_due_now
-    ) VALUES
-      ('Opname Harian Bahan Baku & Susu', 'daily', '21:00', NULL, NULL, 'raw_material', true, true),
-      ('Opname Mingguan Kemasan & Cup', 'weekly', '20:00', 0, NULL, 'packaging', true, false),
-      ('Audit Aset & Mesin Bulanan', 'monthly', '10:00', NULL, 1, 'asset', true, false);
   END IF;
 END $$;

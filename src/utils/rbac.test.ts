@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canAccessPage,
+  canCancelOrders,
   canManageEmployees,
   canManageMembershipProgram,
   canManageOpnameSchedules,
@@ -26,6 +27,7 @@ test('owner has full access to all 13 pages and sensitive features', () => {
   assert.equal(canManageMembershipProgram('owner'), true);
   assert.equal(canManageVouchers('owner'), true);
   assert.equal(canManageVendors('owner'), true);
+  assert.equal(canCancelOrders('owner'), true);
 });
 
 test('manager can access vendors, tv-display, and manage vouchers but cannot see employees, HPP, opname schedules, or membership promo settings', () => {
@@ -45,12 +47,13 @@ test('manager can access vendors, tv-display, and manage vouchers but cannot see
   assert.equal(canManageMembershipProgram('manager'), false);
   assert.equal(canManageVouchers('manager'), true);
   assert.equal(canManageVendors('manager'), true);
+  assert.equal(canCancelOrders('manager'), true);
 
   const menuNav = managerNav.find((item) => item.id === 'menu-hpp');
   assert.equal(menuNav?.displayLabel, 'Menu');
 });
 
-test('cashier sees operational front-of-house pages and cannot access vendors or back-office pages', () => {
+test('cashier sees operational front-of-house pages and cannot access vendors, back-office pages, or void orders', () => {
   const cashierNav = getVisibleNavItems('cashier');
   const ids = cashierNav.map((item) => item.id);
   assert.deepEqual(ids, ['dashboard', 'pos', 'orders', 'vouchers', 'membership', 'tv-display']);
@@ -58,6 +61,7 @@ test('cashier sees operational front-of-house pages and cannot access vendors or
   assert.equal(canAccessPage('cashier', 'vouchers'), true);
   assert.equal(canManageVouchers('cashier'), false);
   assert.equal(canManageVendors('cashier'), false);
+  assert.equal(canCancelOrders('cashier'), false);
   assert.equal(canAccessPage('cashier', 'vendors'), false);
   assert.equal(canAccessPage('cashier', 'menu-hpp'), false);
   assert.equal(canAccessPage('cashier', 'inventory'), false);
