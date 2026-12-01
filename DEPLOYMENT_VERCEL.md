@@ -23,7 +23,7 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
 
 ## 3. Deploy & Environment Variables di Vercel
 
-1. Import repository GitHub ke [vercel.com/new](https://vercel.com/new). Konfigurasi build otomatis terbaca dari `vercel.json` (`Framework: Vite`, `Install: bun install --frozen-lockfile`, `Build: bun run build`, `Output: dist`) yang selaras dengan `bun.lock`.
+1. Import repository GitHub ke [vercel.com/new](https://vercel.com/new). Konfigurasi build otomatis terbaca dari `vercel.json` (`Framework: Vite`, `Install: bun install --no-frozen-lockfile`, `Build: bun run build`, `Output: dist`).
 2. Di **Vercel Project Settings → Environment Variables**, atur variabel berikut:
    - `VITE_SUPABASE_URL` — URL project Supabase (`https://<PROJECT-REF>.supabase.co`)
    - `VITE_SUPABASE_ANON_KEY` — Anon/Publishable Key dari **Supabase → Project Settings → API**
