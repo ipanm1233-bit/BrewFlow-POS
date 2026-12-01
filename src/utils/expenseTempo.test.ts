@@ -4,10 +4,14 @@ import type { PurchaseRecord } from '../types';
 import {
   applyTempoStatusUpdate,
   buildDueDateOffset,
+  calculateFundingSourceSummary,
   calculateTempoPayablesSummary,
   evaluateTempoDueStatus,
+  getFundingSourceLabel,
   matchesExpenseStatusFilter,
+  parseExpenseFundingSource,
   resolvePurchasePayeeType,
+  resolvePurchasePaymentSource,
   resolvePurchasePaymentStatus,
   resolvePurchasePaymentTerm,
 } from './expenseTempo';
@@ -35,11 +39,13 @@ function makePurchase(overrides: Partial<PurchaseRecord> = {}): PurchaseRecord {
   };
 }
 
-test('legacy purchases without tempo fields default safely to supplier, cash_immediate, and paid', () => {
+test('legacy purchases without tempo or funding fields default safely', () => {
   const legacy = makePurchase();
   assert.equal(resolvePurchasePayeeType(legacy), 'supplier');
   assert.equal(resolvePurchasePaymentTerm(legacy), 'cash_immediate');
   assert.equal(resolvePurchasePaymentStatus(legacy), 'paid');
+  assert.equal(resolvePurchasePaymentSource(legacy), 'kas_cafe');
+  assert.equal(getFundingSourceLabel(legacy.payment_source), 'Kas Cafe');
   assert.equal(evaluateTempoDueStatus(legacy).state, 'paid');
 });
 
@@ -136,18 +142,21 @@ test('calculateTempoPayablesSummary separates supplier vs individual unpaid tota
   assert.equal(summary.paidTempoTotal, 800000);
 });
 
-test('applyTempoStatusUpdate transitions cleanly between unpaid and paid and preserves payee/term', () => {
+test('applyTempoStatusUpdate transitions cleanly between unpaid and paid with custom payer and funding source', () => {
   const unpaid = makePurchase({
     payee_type: 'individual',
     supplier_name: 'Ibu Sari',
     payment_term: 'tempo',
     payment_status: 'unpaid',
+    payment_source: 'dana_talang',
     due_date: '2026-12-10',
   });
 
   const settled = applyTempoStatusUpdate(unpaid, {
     nextStatus: 'paid',
     settlementPaymentMethod: 'qris',
+    paymentSource: 'owner_lain',
+    paidByName: 'Pak Budi (Owner)',
     settlementNotes: 'Lunas via QRIS BCA',
     paidAtIso: '2026-12-01T09:30:00.000Z',
     actorName: 'Owner Test',
@@ -156,23 +165,54 @@ test('applyTempoStatusUpdate transitions cleanly between unpaid and paid and pre
   assert.equal(settled.payment_term, 'tempo');
   assert.equal(settled.payment_status, 'paid');
   assert.equal(settled.payment_method, 'qris');
+  assert.equal(settled.payment_source, 'owner_lain');
   assert.equal(settled.settlement_payment_method, 'qris');
   assert.equal(settled.paid_at, '2026-12-01T09:30:00.000Z');
-  assert.equal(settled.paid_by_name, 'Owner Test');
+  assert.equal(settled.paid_by_name, 'Pak Budi (Owner)');
   assert.equal(settled.settlement_notes, 'Lunas via QRIS BCA');
   assert.equal(settled.payee_type, 'individual');
 
   const reverted = applyTempoStatusUpdate(settled, {
     nextStatus: 'unpaid',
+    paymentSource: 'dana_talang',
     actorName: 'Owner Test',
   });
 
   assert.equal(reverted.payment_term, 'tempo');
   assert.equal(reverted.payment_status, 'unpaid');
+  assert.equal(reverted.payment_source, 'dana_talang');
   assert.equal(reverted.paid_at, undefined);
   assert.equal(reverted.paid_by_name, undefined);
   assert.equal(reverted.settlement_payment_method, undefined);
   assert.equal(reverted.settlement_notes, undefined);
+});
+
+test('calculateFundingSourceSummary aggregates all 4 funding sources and paid/unpaid splits accurately', () => {
+  assert.equal(parseExpenseFundingSource('dana_talang'), 'dana_talang');
+  assert.equal(parseExpenseFundingSource('keuntungan_cafe'), 'keuntungan_cafe');
+  assert.equal(parseExpenseFundingSource('invalid_source'), undefined);
+
+  const list: PurchaseRecord[] = [
+    makePurchase({ id: '1', payment_source: 'dana_talang', payment_status: 'paid', total_cost: 250000 }),
+    makePurchase({ id: '2', payment_source: 'dana_talang', payment_status: 'unpaid', total_cost: 150000 }),
+    makePurchase({ id: '3', payment_source: 'kas_cafe', payment_status: 'paid', total_cost: 500000 }),
+    makePurchase({ id: '4', payment_source: 'owner_lain', payment_status: 'paid', total_cost: 750000 }),
+    makePurchase({ id: '5', payment_source: 'keuntungan_cafe', payment_status: 'paid', total_cost: 300000 }),
+    makePurchase({ id: '6', payment_source: undefined, total_cost: 100000 }), // legacy defaults to kas_cafe
+  ];
+
+  const summary = calculateFundingSourceSummary(list);
+  assert.equal(summary.bySource.dana_talang.total, 400000);
+  assert.equal(summary.bySource.dana_talang.count, 2);
+  assert.equal(summary.bySource.dana_talang.paidTotal, 250000);
+  assert.equal(summary.bySource.dana_talang.unpaidTotal, 150000);
+  assert.equal(summary.bySource.kas_cafe.total, 600000);
+  assert.equal(summary.bySource.kas_cafe.count, 2);
+  assert.equal(summary.bySource.owner_lain.total, 750000);
+  assert.equal(summary.bySource.keuntungan_cafe.total, 300000);
+  assert.equal(summary.totalPaidAmount, 1900000);
+  assert.equal(summary.totalUnpaidAmount, 150000);
+  assert.equal(summary.ordered.length, 4);
 });
 
 test('matchesExpenseStatusFilter and buildDueDateOffset work deterministically', () => {

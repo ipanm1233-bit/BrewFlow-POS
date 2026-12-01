@@ -24,6 +24,7 @@ import type {
   EmployeeAllowanceQuota,
   EmploymentStatus,
   ExpenseCategoryId,
+  ExpenseFundingSource,
   ExpensePayeeType,
   ExpensePaymentMethod,
   ExpensePaymentStatus,
@@ -101,9 +102,11 @@ import {
 import { getDefaultExpenseCategoryForInventory, getExpenseCategoryLabel } from '../utils/expenseCategories';
 import {
   applyTempoStatusUpdate,
+  getFundingSourceLabel,
   getPayeeTypeLabel,
   getPaymentStatusLabel,
   resolvePurchasePayeeType,
+  resolvePurchasePaymentSource,
   resolvePurchasePaymentStatus,
   resolvePurchasePaymentTerm,
 } from '../utils/expenseTempo';
@@ -489,6 +492,7 @@ interface StoreContextValue {
     service_fee?: number;
     net_total_cost?: number;
     payee_type?: ExpensePayeeType;
+    payment_source?: ExpenseFundingSource;
     payment_term?: ExpensePaymentTerm;
     payment_status?: ExpensePaymentStatus;
     due_date?: string;
@@ -526,6 +530,8 @@ interface StoreContextValue {
       invoice_number: string;
       purchase_date: string;
       payment_method: ExpensePaymentMethod;
+      payment_source?: ExpenseFundingSource;
+      paid_by_name?: string;
       purchase_channel?: PurchaseChannel;
       marketplace_name?: string;
       marketplace_voucher_discount?: number;
@@ -544,6 +550,8 @@ interface StoreContextValue {
   updatePurchasePaymentStatus: (input: {
     purchaseId: string;
     nextStatus: ExpensePaymentStatus;
+    paymentSource?: ExpenseFundingSource;
+    paidByName?: string;
     settlementMethod?: ExpensePaymentMethod;
     settlementDate?: string;
     settlementNotes?: string;
@@ -785,6 +793,7 @@ type StoredPurchaseMeta = Record<
     | 'total_cost'
     | 'items'
     | 'payee_type'
+    | 'payment_source'
     | 'payment_term'
     | 'payment_status'
     | 'due_date'
@@ -858,6 +867,7 @@ function savePurchaseMetaEntry(record: PurchaseRecord) {
       total_cost: record.total_cost,
       items: record.items,
       payee_type: record.payee_type,
+      payment_source: record.payment_source,
       payment_term: record.payment_term,
       payment_status: record.payment_status,
       due_date: record.due_date,
@@ -890,6 +900,7 @@ function applyPurchaseMeta(list: PurchaseRecord[]): PurchaseRecord[] {
       total_cost: entry.total_cost ?? p.total_cost,
       items: entry.items && entry.items.length > 0 ? entry.items : p.items,
       payee_type: p.payee_type ?? entry.payee_type,
+      payment_source: p.payment_source ?? entry.payment_source,
       payment_term: p.payment_term ?? entry.payment_term,
       payment_status: p.payment_status ?? entry.payment_status,
       due_date: p.due_date ?? entry.due_date,
@@ -2982,6 +2993,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       service_fee?: number;
       net_total_cost?: number;
       payee_type?: ExpensePayeeType;
+      payment_source?: ExpenseFundingSource;
       payment_term?: ExpensePaymentTerm;
       payment_status?: ExpensePaymentStatus;
       due_date?: string;
@@ -3002,9 +3014,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         input.net_total_cost !== undefined ? Math.max(0, Math.round(input.net_total_cost)) : computedItemsTotal;
       const paymentTerm: ExpensePaymentTerm = input.payment_term ?? 'cash_immediate';
       const paymentStatus: ExpensePaymentStatus =
-        paymentTerm === 'tempo' ? input.payment_status ?? 'unpaid' : 'paid';
+        input.payment_status ?? (paymentTerm === 'tempo' ? 'unpaid' : 'paid');
+      const paymentSource: ExpenseFundingSource = input.payment_source ?? 'kas_cafe';
       const resolvedPaidAt =
         paymentStatus === 'paid' ? input.paid_at ?? nowIso : undefined;
+      const explicitPaidBy = input.paid_by_name?.trim() || undefined;
       const record: PurchaseRecord = {
         id: `po-${Date.now()}`,
         expense_category: input.expense_category,
@@ -3022,12 +3036,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         shipping_cost: input.shipping_cost,
         service_fee: input.service_fee,
         payment_method: input.payment_method ?? 'transfer',
+        payment_source: paymentSource,
         payee_type: input.payee_type ?? 'supplier',
         payment_term: paymentTerm,
         payment_status: paymentStatus,
         due_date: paymentTerm === 'tempo' ? input.due_date || undefined : undefined,
         paid_at: resolvedPaidAt,
-        paid_by_name: paymentStatus === 'paid' ? input.paid_by_name ?? input.purchased_by_name : undefined,
+        paid_by_name:
+          explicitPaidBy ?? (paymentStatus === 'paid' ? input.purchased_by_name : undefined),
         settlement_payment_method:
           paymentStatus === 'paid'
             ? input.settlement_payment_method ?? input.payment_method ?? 'transfer'
@@ -3422,6 +3438,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         invoice_number: string;
         purchase_date: string;
         payment_method: ExpensePaymentMethod;
+        payment_source?: ExpenseFundingSource;
+        paid_by_name?: string;
         purchase_channel?: PurchaseChannel;
         marketplace_name?: string;
         marketplace_voucher_discount?: number;
@@ -3497,15 +3515,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const nextPayeeType = input.patch.payee_type ?? resolvePurchasePayeeType(existing);
       const nextPaymentTerm = input.patch.payment_term ?? resolvePurchasePaymentTerm(existing);
       const nextPaymentStatus: ExpensePaymentStatus =
-        nextPaymentTerm === 'tempo'
-          ? input.patch.payment_status ?? resolvePurchasePaymentStatus(existing)
-          : 'paid';
+        input.patch.payment_status ??
+        (nextPaymentTerm === 'tempo' ? resolvePurchasePaymentStatus(existing) : 'paid');
+      const nextPaymentSource: ExpenseFundingSource =
+        input.patch.payment_source ?? resolvePurchasePaymentSource(existing);
       const nextDueDate =
         nextPaymentTerm === 'tempo'
           ? input.patch.due_date !== undefined
             ? input.patch.due_date || undefined
             : existing.due_date
           : undefined;
+      const explicitPaidBy =
+        input.patch.paid_by_name !== undefined
+          ? input.patch.paid_by_name.trim() || undefined
+          : existing.paid_by_name;
       const nowIso = new Date().toISOString();
       const updatedPurchase: PurchaseRecord = {
         ...existing,
@@ -3516,6 +3539,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ? new Date(input.patch.purchase_date).toISOString()
           : existing.purchase_date,
         payment_method: input.patch.payment_method,
+        payment_source: nextPaymentSource,
         purchase_channel: channel,
         marketplace_name:
           channel === 'marketplace'
@@ -3537,8 +3561,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             : undefined,
         paid_by_name:
           nextPaymentStatus === 'paid'
-            ? existing.paid_by_name ?? input.actor.name
-            : undefined,
+            ? explicitPaidBy ?? input.actor.name
+            : explicitPaidBy,
         settlement_payment_method:
           nextPaymentStatus === 'paid'
             ? existing.settlement_payment_method ?? input.patch.payment_method
@@ -3613,6 +3637,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (input: {
       purchaseId: string;
       nextStatus: ExpensePaymentStatus;
+      paymentSource?: ExpenseFundingSource;
+      paidByName?: string;
       settlementMethod?: ExpensePaymentMethod;
       settlementDate?: string;
       settlementNotes?: string;
@@ -3622,7 +3648,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (input.actor.role !== 'owner' && input.actor.role !== 'manager') {
         return {
           ok: false,
-          error: 'Hanya Owner atau Manager yang dapat memperbarui status pembayaran tempo.',
+          error: 'Hanya Owner atau Manager yang dapat memperbarui status pembayaran pengeluaran.',
         };
       }
 
@@ -3645,6 +3671,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const updatedPurchase = applyTempoStatusUpdate(existing, {
         nextStatus: input.nextStatus,
+        paymentSource: input.paymentSource,
+        paidByName: input.paidByName,
         settlementPaymentMethod: input.settlementMethod,
         settlementNotes: input.settlementNotes,
         actorName: input.actor.name,
@@ -3661,13 +3689,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const prevStatusLabel = getPaymentStatusLabel(resolvePurchasePaymentStatus(existing));
       const nextStatusLabel = getPaymentStatusLabel(input.nextStatus);
       const payeeLabel = getPayeeTypeLabel(resolvePurchasePayeeType(updatedPurchase));
+      const sourceLabel = getFundingSourceLabel(resolvePurchasePaymentSource(updatedPurchase));
+      const payerDetail = updatedPurchase.paid_by_name
+        ? ` · Dibayarkan oleh: ${updatedPurchase.paid_by_name}`
+        : '';
       const detailNote =
         input.nextStatus === 'paid'
-          ? `Metode: ${(updatedPurchase.settlement_payment_method ?? updatedPurchase.payment_method ?? 'transfer').toUpperCase()}${
+          ? `Sumber dana: ${sourceLabel}${payerDetail} · Metode: ${(updatedPurchase.settlement_payment_method ?? updatedPurchase.payment_method ?? 'transfer').toUpperCase()}${
               updatedPurchase.settlement_notes ? ` · ${updatedPurchase.settlement_notes}` : ''
             }`
-          : 'Dikembalikan ke status tagihan belum lunas';
-      const summary = `Status pembayaran tempo (${payeeLabel}): ${prevStatusLabel} → ${nextStatusLabel}. ${detailNote}`;
+          : `Sumber dana: ${sourceLabel}${payerDetail} · Ditandai belum dibayar`;
+      const summary = `Status pembayaran (${payeeLabel}): ${prevStatusLabel} → ${nextStatusLabel}. ${detailNote}`;
 
       const logEntry = createFinanceActivityLogEntry({
         action: 'edit',
@@ -3687,9 +3719,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         type: 'purchase',
         title:
           input.nextStatus === 'paid'
-            ? `Tempo Lunas · ${updatedPurchase.supplier_name}`
-            : `Status Tempo Diubah · ${updatedPurchase.supplier_name}`,
-        message: `${input.actor.name} mengubah status tagihan ${updatedPurchase.invoice_number} (Rp ${updatedPurchase.total_cost.toLocaleString('id-ID')}) menjadi ${nextStatusLabel}.`,
+            ? `Pembayaran Lunas · ${updatedPurchase.supplier_name}`
+            : `Status Bayar Diubah · ${updatedPurchase.supplier_name}`,
+        message: `${input.actor.name} menandai ${updatedPurchase.invoice_number} (Rp ${updatedPurchase.total_cost.toLocaleString('id-ID')}) sebagai ${nextStatusLabel} · ${sourceLabel}${payerDetail}.`,
         targetPage: 'purchasing',
         targetRoles: ['owner', 'manager'],
         senderName: input.actor.name,

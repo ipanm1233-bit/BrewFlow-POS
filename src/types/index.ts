@@ -178,6 +178,11 @@ export type PurchaseChannel = 'offline' | 'marketplace';
 export type ExpensePayeeType = 'supplier' | 'individual';
 export type ExpensePaymentTerm = 'cash_immediate' | 'tempo';
 export type ExpensePaymentStatus = 'paid' | 'unpaid';
+export type ExpenseFundingSource =
+  | 'kas_cafe'
+  | 'dana_talang'
+  | 'owner_lain'
+  | 'keuntungan_cafe';
 
 export interface PurchaseItemRecord {
   id?: string;
@@ -203,10 +208,11 @@ export interface PurchaseRecord {
   invoice_number: string;
   total_cost: number;
   payment_method?: ExpensePaymentMethod;
+  payment_source?: ExpenseFundingSource;
   payment_term?: ExpensePaymentTerm;
   payment_status?: ExpensePaymentStatus;
   due_date?: string; // YYYY-MM-DD or ISO date string
-  paid_at?: string; // ISO timestamp when tempo invoice is settled
+  paid_at?: string; // ISO timestamp when invoice is paid/settled
   paid_by_name?: string;
   settlement_payment_method?: ExpensePaymentMethod;
   settlement_notes?: string;

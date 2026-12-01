@@ -7,29 +7,39 @@ import {
   Loader2,
   RotateCcw,
   User,
+  Wallet,
   X,
 } from 'lucide-react';
 import type {
+  ExpenseFundingSource,
   ExpensePaymentMethod,
   ExpensePaymentStatus,
   PurchaseRecord,
 } from '../../types';
 import {
+  EXPENSE_FUNDING_SOURCES,
   evaluateTempoDueStatus,
   formatDueDateShort,
+  getFundingSourceLabel,
   getPayeeTypeLabel,
   getPaymentStatusLabel,
   resolvePurchasePayeeType,
+  resolvePurchasePaymentSource,
   resolvePurchasePaymentStatus,
+  resolvePurchasePaymentTerm,
 } from '../../utils/expenseTempo';
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { ModalPortal } from '../common/ModalPortal';
 
 interface TempoSettlementModalProps {
   purchase: PurchaseRecord;
+  defaultPayerName?: string;
+  payerSuggestions?: string[];
   onClose: () => void;
   onConfirm: (payload: {
     nextStatus: ExpensePaymentStatus;
+    paymentSource: ExpenseFundingSource;
+    paidByName?: string;
     settlementMethod?: ExpensePaymentMethod;
     settlementDate?: string;
     settlementNotes?: string;
@@ -45,15 +55,23 @@ const PAYMENT_METHOD_OPTIONS: Array<{ id: ExpensePaymentMethod; label: string }>
 
 export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
   purchase,
+  defaultPayerName = '',
+  payerSuggestions = [],
   onClose,
   onConfirm,
 }) => {
   const currentStatus = resolvePurchasePaymentStatus(purchase);
+  const currentSource = resolvePurchasePaymentSource(purchase);
+  const currentTerm = resolvePurchasePaymentTerm(purchase);
   const payeeType = resolvePurchasePayeeType(purchase);
   const dueEval = evaluateTempoDueStatus(purchase);
 
   const [targetStatus, setTargetStatus] = useState<ExpensePaymentStatus>(
-    currentStatus === 'unpaid' ? 'paid' : 'unpaid'
+    currentStatus === 'unpaid' ? 'paid' : 'paid'
+  );
+  const [paymentSource, setPaymentSource] = useState<ExpenseFundingSource>(currentSource);
+  const [paidByName, setPaidByName] = useState<string>(
+    purchase.paid_by_name?.trim() || defaultPayerName || ''
   );
   const [settlementMethod, setSettlementMethod] = useState<ExpensePaymentMethod>(
     purchase.settlement_payment_method ?? purchase.payment_method ?? 'transfer'
@@ -69,6 +87,14 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const uniqueSuggestions = Array.from(
+    new Set(
+      [defaultPayerName, ...payerSuggestions]
+        .map((n) => n.trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 6);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !saving) {
@@ -81,17 +107,23 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (targetStatus === 'paid' && !paidByName.trim()) {
+      setErrorMsg('Isi nama pihak yang membayarkan pengeluaran ini.');
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     const res = await onConfirm({
       nextStatus: targetStatus,
+      paymentSource,
+      paidByName: paidByName.trim() || undefined,
       settlementMethod: targetStatus === 'paid' ? settlementMethod : undefined,
       settlementDate: targetStatus === 'paid' ? settlementDate : undefined,
       settlementNotes: targetStatus === 'paid' ? settlementNotes.trim() : undefined,
     });
     setSaving(false);
     if (!res.ok) {
-      setErrorMsg(res.error ?? 'Gagal memperbarui status pembayaran tempo.');
+      setErrorMsg(res.error ?? 'Gagal memperbarui status pembayaran pengeluaran.');
       return;
     }
     onClose();
@@ -100,7 +132,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
   return (
     <ModalPortal>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
         role="dialog"
         aria-modal="true"
         aria-labelledby="tempo-settlement-title"
@@ -117,7 +149,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                 id="tempo-settlement-title"
                 className="text-base font-bold text-[#1A2E26]"
               >
-                Update Status Pembayaran Tempo
+                Status, Pembayar &amp; Sumber Dana
               </h3>
               <p className="mt-0.5 text-xs text-[#6B7280]">
                 Invoice{' '}
@@ -131,7 +163,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
               type="button"
               onClick={onClose}
               disabled={saving}
-              aria-label="Tutup modal status pembayaran tempo"
+              aria-label="Tutup modal status pembayaran"
               className="rounded-lg p-1.5 text-[#6B7280] transition-colors hover:bg-[#F4F6F5] hover:text-[#1A2E26] disabled:opacity-50"
             >
               <X className="h-4 w-4" />
@@ -157,7 +189,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                   </p>
                 </div>
                 <div className="text-right">
-                  <p className="text-[11px] font-medium text-[#6B7280]">Total Tagihan</p>
+                  <p className="text-[11px] font-medium text-[#6B7280]">Total Pengeluaran</p>
                   <p className="text-lg font-extrabold tabular-nums text-[#1A2E26]">
                     {formatRupiah(purchase.total_cost)}
                   </p>
@@ -166,13 +198,30 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E7EB] pt-2.5 text-xs">
                 <span className="inline-flex items-center gap-1.5 text-[#4B5563]">
+                  <Wallet className="h-3.5 w-3.5 text-[#6B7280]" />
+                  <span>
+                    Sumber saat ini:{' '}
+                    <strong className="text-[#1A2E26]">{getFundingSourceLabel(currentSource)}</strong>
+                  </span>
+                </span>
+                <span
+                  className={`font-semibold ${
+                    currentStatus === 'paid' ? 'text-[#109A58]' : 'text-[#D97706]'
+                  }`}
+                >
+                  {getPaymentStatusLabel(currentStatus)}
+                </span>
+              </div>
+
+              {currentTerm === 'tempo' && purchase.due_date && (
+                <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#4B5563]">
                   <CalendarClock className="h-3.5 w-3.5 text-[#6B7280]" />
                   <span>
                     Jatuh tempo:{' '}
                     <strong className="text-[#1A2E26]">
-                      {purchase.due_date ? formatDueDateShort(purchase.due_date) : 'Belum ditentukan'}
+                      {formatDueDateShort(purchase.due_date)}
                     </strong>
-                    {currentStatus === 'unpaid' && purchase.due_date ? (
+                    {currentStatus === 'unpaid' ? (
                       <span
                         className={`ml-1.5 font-semibold ${
                           dueEval.state === 'overdue'
@@ -186,23 +235,14 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                       </span>
                     ) : null}
                   </span>
-                </span>
-                <span
-                  className={`font-semibold ${
-                    currentStatus === 'paid' ? 'text-[#109A58]' : 'text-[#D97706]'
-                  }`}
-                >
-                  Saat ini: {getPaymentStatusLabel(currentStatus)}
-                </span>
-              </div>
+                </div>
+              )}
 
-              {currentStatus === 'paid' && purchase.paid_at && (
+              {currentStatus === 'paid' && (purchase.paid_by_name || purchase.paid_at) && (
                 <p className="mt-1.5 text-[11px] text-[#4B5563]">
-                  Dilunasi pada{' '}
-                  <span className="font-semibold text-[#1A2E26]">
-                    {formatDateTime(purchase.paid_at)}
-                  </span>
+                  Dibayar
                   {purchase.paid_by_name ? ` oleh ${purchase.paid_by_name}` : ''}
+                  {purchase.paid_at ? ` pada ${formatDateTime(purchase.paid_at)}` : ''}
                   {purchase.settlement_notes ? ` · ${purchase.settlement_notes}` : ''}
                 </p>
               )}
@@ -211,7 +251,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
             {/* Target Status Selector */}
             <div>
               <label className="mb-2 block text-xs font-semibold text-[#1A2E26]">
-                Pilih Status Pembayaran Baru
+                Status Pembayaran
               </label>
               <div className="grid grid-cols-2 gap-2.5">
                 <button
@@ -225,7 +265,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                   }`}
                 >
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>Tandai Lunas</span>
+                  <span>Sudah Dibayar</span>
                 </button>
                 <button
                   type="button"
@@ -238,9 +278,81 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                   }`}
                 >
                   <Clock className="h-4 w-4 shrink-0" />
-                  <span>Belum Lunas</span>
+                  <span>Belum Dibayar</span>
                 </button>
               </div>
+            </div>
+
+            {/* Funding Source Selector */}
+            <div>
+              <label className="mb-2 block text-xs font-semibold text-[#1A2E26]">
+                Sumber Pembayaran / Dana
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {EXPENSE_FUNDING_SOURCES.map((src) => {
+                  const active = paymentSource === src.id;
+                  return (
+                    <button
+                      key={src.id}
+                      type="button"
+                      data-testid={`tempo-settlement-source-${src.id}`}
+                      onClick={() => setPaymentSource(src.id)}
+                      className={`rounded-xl border px-3 py-2 text-left transition-all ${
+                        active
+                          ? 'border-[#109A58] bg-[#E6F5EE] text-[#0E7A45] shadow-xs'
+                          : 'border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F9FAFB]'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{src.label}</div>
+                      <div className="mt-0.5 line-clamp-1 text-[10px] opacity-80">
+                        {src.description}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Paid By Input */}
+            <div>
+              <label
+                htmlFor="tempo-settlement-paid-by"
+                className="mb-1 block text-xs font-semibold text-[#1A2E26]"
+              >
+                Dibayarkan Oleh {targetStatus === 'paid' ? '*' : '(Opsional)'}
+              </label>
+              <input
+                id="tempo-settlement-paid-by"
+                data-testid="tempo-settlement-paid-by"
+                type="text"
+                value={paidByName}
+                onChange={(e) => setPaidByName(e.target.value)}
+                placeholder={
+                  targetStatus === 'paid'
+                    ? 'Nama pembayar, misal: Owner / Pak Budi / Kasir'
+                    : 'Kosongkan jika belum ada yang membayarkan'
+                }
+                className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-xs font-medium text-[#1A2E26] outline-none placeholder:text-[#9CA3AF] focus:border-[#109A58]"
+              />
+              {uniqueSuggestions.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-medium text-[#6B7280]">Pilih cepat:</span>
+                  {uniqueSuggestions.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      onClick={() => setPaidByName(name)}
+                      className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                        paidByName.trim() === name
+                          ? 'border-[#109A58] bg-[#E6F5EE] text-[#0E7A45]'
+                          : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#4B5563] hover:border-[#109A58] hover:text-[#109A58]'
+                      }`}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {targetStatus === 'paid' ? (
@@ -251,7 +363,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                       htmlFor="tempo-settlement-method"
                       className="mb-1 block text-xs font-semibold text-[#1A2E26]"
                     >
-                      Metode Pelunasan
+                      Metode Pembayaran
                     </label>
                     <select
                       id="tempo-settlement-method"
@@ -272,7 +384,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                       htmlFor="tempo-settlement-date"
                       className="mb-1 block text-xs font-semibold text-[#1A2E26]"
                     >
-                      Tanggal Pelunasan
+                      Tanggal Pembayaran
                     </label>
                     <input
                       id="tempo-settlement-date"
@@ -307,9 +419,9 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
               <div className="flex items-start gap-2.5 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3.5 text-xs text-[#92400E]">
                 <RotateCcw className="mt-0.5 h-4 w-4 shrink-0 text-[#D97706]" />
                 <p>
-                  Tagihan ini akan ditandai sebagai <strong>Belum Lunas</strong> dan nominal{' '}
+                  Pengeluaran ini akan ditandai sebagai <strong>Belum Dibayar</strong> dan nominal{' '}
                   <strong className="tabular-nums">{formatRupiah(purchase.total_cost)}</strong> akan
-                  masuk kembali ke daftar tagihan tempo berjalan.
+                  masuk ke daftar tagihan belum dibayar.
                 </p>
               </div>
             )}
@@ -349,7 +461,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                 <Clock className="h-3.5 w-3.5" />
               )}
               <span>
-                {targetStatus === 'paid' ? 'Simpan Status Lunas' : 'Simpan Belum Lunas'}
+                {targetStatus === 'paid' ? 'Simpan Sudah Dibayar' : 'Simpan Belum Dibayar'}
               </span>
             </button>
           </div>

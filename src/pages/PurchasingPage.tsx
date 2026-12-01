@@ -39,6 +39,7 @@ import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type {
   ExpenseCategoryId,
+  ExpenseFundingSource,
   ExpensePayeeType,
   ExpensePaymentMethod,
   ExpensePaymentStatus,
@@ -60,15 +61,19 @@ import {
   isInventoryLinkedExpenseCategory,
 } from '../utils/expenseCategories';
 import {
+  EXPENSE_FUNDING_SOURCES,
   buildDueDateOffset,
+  calculateFundingSourceSummary,
   calculateTempoPayablesSummary,
   evaluateTempoDueStatus,
   formatDueDateShort,
+  getFundingSourceLabel,
   getPayeeTypeLabel,
   getPaymentStatusLabel,
   getPaymentTermLabel,
   matchesExpenseStatusFilter,
   resolvePurchasePayeeType,
+  resolvePurchasePaymentSource,
   resolvePurchasePaymentStatus,
   resolvePurchasePaymentTerm,
   type ExpenseStatusFilterOption,
@@ -138,6 +143,13 @@ const PAYMENT_METHOD_LABELS: Record<ExpensePaymentMethod, string> = {
   debit: 'Kartu Debit',
 };
 
+const FUNDING_SOURCE_BADGE_STYLES: Record<ExpenseFundingSource, string> = {
+  kas_cafe: 'border-[#E5E7EB] bg-[#F4F6F5] text-[#374151]',
+  dana_talang: 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]',
+  owner_lain: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]',
+  keuntungan_cafe: 'border-[#A7F3D0] bg-[#E6F5EE] text-[#0E7A45]',
+};
+
 export function PurchasingPage() {
   const { user, authMode } = useAuth();
   const {
@@ -145,6 +157,7 @@ export function PurchasingPage() {
     menus,
     inventory,
     purchases,
+    employees,
     financeIncomes,
     financeActivityLogs,
     employeeAllowances,
@@ -223,7 +236,9 @@ export function PurchasingPage() {
   const [purchaseChannel, setPurchaseChannel] = useState<PurchaseChannel>('offline');
   const [payeeType, setPayeeType] = useState<ExpensePayeeType>('supplier');
   const [paymentTerm, setPaymentTerm] = useState<ExpensePaymentTerm>('cash_immediate');
-  const [initialPaymentStatus, setInitialPaymentStatus] = useState<ExpensePaymentStatus>('unpaid');
+  const [initialPaymentStatus, setInitialPaymentStatus] = useState<ExpensePaymentStatus>('paid');
+  const [paymentSource, setPaymentSource] = useState<ExpenseFundingSource>('kas_cafe');
+  const [paidByName, setPaidByName] = useState<string>(() => user?.full_name ?? '');
   const [dueDate, setDueDate] = useState<string>(() => buildDueDateOffset(14));
   const [marketplaceName, setMarketplaceName] = useState<string>(MARKETPLACE_PLATFORMS[0]);
   const [marketplaceVoucher, setMarketplaceVoucher] = useState<string>('');
@@ -243,9 +258,36 @@ export function PurchasingPage() {
     'all'
   );
   const [historyStatusFilter, setHistoryStatusFilter] = useState<ExpenseStatusFilterOption>('all');
+  const [historyFundingSourceFilter, setHistoryFundingSourceFilter] = useState<
+    'all' | ExpenseFundingSource
+  >('all');
   const [historyPayeeFilter, setHistoryPayeeFilter] = useState<'all' | ExpensePayeeType>('all');
   const [historyPage, setHistoryPage] = useState(1);
   const [historyPageSize, setHistoryPageSize] = useState(DEFAULT_PAGE_SIZE);
+
+  useEffect(() => {
+    if (user?.full_name && !paidByName) {
+      setPaidByName(user.full_name);
+    }
+  }, [user?.full_name, paidByName]);
+
+  const payerSuggestions = useMemo(() => {
+    const names: string[] = [];
+    if (user?.full_name) names.push(user.full_name);
+    const activeEmps = [...employees]
+      .filter((e) => e.is_active)
+      .sort((a, b) => {
+        const rank = (role: string) => (role === 'owner' ? 0 : role === 'manager' ? 1 : 2);
+        return rank(a.role) - rank(b.role);
+      });
+    for (const emp of activeEmps) {
+      if (emp.full_name) names.push(emp.full_name);
+    }
+    for (const po of purchases) {
+      if (po.paid_by_name?.trim()) names.push(po.paid_by_name.trim());
+    }
+    return Array.from(new Set(names.map((n) => n.trim()).filter(Boolean)));
+  }, [employees, purchases, user?.full_name]);
 
   const activeVendors = useMemo(
     () => vendors.filter((v) => v.is_active),
@@ -520,6 +562,11 @@ export function PurchasingPage() {
     [purchases]
   );
 
+  const fundingSourceSummary = useMemo(
+    () => calculateFundingSourceSummary(purchases),
+    [purchases]
+  );
+
   useEffect(() => {
     setHistoryPage(1);
   }, [
@@ -527,6 +574,7 @@ export function PurchasingPage() {
     historyChannelFilter,
     historyPaymentFilter,
     historyStatusFilter,
+    historyFundingSourceFilter,
     historyPayeeFilter,
     historySearch,
   ]);
@@ -547,6 +595,12 @@ export function PurchasingPage() {
       if (!matchesExpenseStatusFilter(po, historyStatusFilter)) {
         return false;
       }
+      if (
+        historyFundingSourceFilter !== 'all' &&
+        resolvePurchasePaymentSource(po) !== historyFundingSourceFilter
+      ) {
+        return false;
+      }
       if (historyPayeeFilter !== 'all' && resolvePurchasePayeeType(po) !== historyPayeeFilter) {
         return false;
       }
@@ -558,6 +612,8 @@ export function PurchasingPage() {
         getPayeeTypeLabel(resolvePurchasePayeeType(po)),
         getPaymentTermLabel(resolvePurchasePaymentTerm(po)),
         getPaymentStatusLabel(resolvePurchasePaymentStatus(po)),
+        getFundingSourceLabel(resolvePurchasePaymentSource(po)),
+        po.paid_by_name ?? '',
         po.notes ?? '',
         po.settlement_notes ?? '',
         po.marketplace_name ?? '',
@@ -575,6 +631,7 @@ export function PurchasingPage() {
     historyChannelFilter,
     historyPaymentFilter,
     historyStatusFilter,
+    historyFundingSourceFilter,
     historyPayeeFilter,
     historySearch,
   ]);
@@ -590,6 +647,7 @@ export function PurchasingPage() {
       historyChannelFilter !== 'all' ||
       historyPaymentFilter !== 'all' ||
       historyStatusFilter !== 'all' ||
+      historyFundingSourceFilter !== 'all' ||
       historyPayeeFilter !== 'all'
   );
 
@@ -875,10 +933,12 @@ export function PurchasingPage() {
       supplier_name: supplierName,
       invoice_number: invoiceNumber,
       payment_method: paymentMethod,
+      payment_source: paymentSource,
       payee_type: payeeType,
       payment_term: paymentTerm,
-      payment_status: paymentTerm === 'tempo' ? initialPaymentStatus : 'paid',
+      payment_status: initialPaymentStatus,
       due_date: paymentTerm === 'tempo' ? dueDate || undefined : undefined,
+      paid_by_name: paidByName.trim() || undefined,
       notes,
       purchased_by_id: user.id,
       purchased_by_name: user.full_name,
@@ -919,8 +979,10 @@ export function PurchasingPage() {
       }
     }
 
-    const wasTempoUnpaid = paymentTerm === 'tempo' && initialPaymentStatus === 'unpaid';
-    const savedDueDate = dueDate;
+    const wasUnpaid = initialPaymentStatus === 'unpaid';
+    const savedDueDate = paymentTerm === 'tempo' ? dueDate : undefined;
+    const savedSourceLabel = getFundingSourceLabel(paymentSource);
+    const savedPayer = paidByName.trim();
     setSupplierName('');
     setSelectedVendorId('');
     setInvoiceNumber('');
@@ -929,7 +991,9 @@ export function PurchasingPage() {
     setShippingCost('');
     setServiceFee('');
     setPaymentTerm('cash_immediate');
-    setInitialPaymentStatus('unpaid');
+    setInitialPaymentStatus('paid');
+    setPaymentSource('kas_cafe');
+    setPaidByName(user.full_name);
     setDueDate(buildDueDateOffset(14));
     setLines([nextResetLine]);
     setErrorMsg(null);
@@ -938,20 +1002,20 @@ export function PurchasingPage() {
       finalBreakdown.total_discount > 0
         ? ` (hemat diskon ${formatRupiah(finalBreakdown.total_discount)})`
         : '';
-    const tempoNote = wasTempoUnpaid
-      ? ` · Tempo Belum Lunas${savedDueDate ? ` (jatuh tempo ${formatDueDateShort(savedDueDate)})` : ''}`
-      : '';
+    const statusNote = wasUnpaid
+      ? ` · Belum Dibayar${savedDueDate ? ` (jatuh tempo ${formatDueDateShort(savedDueDate)})` : ''} · Sumber: ${savedSourceLabel}`
+      : ` · Sudah Dibayar (${savedSourceLabel}${savedPayer ? ` · oleh ${savedPayer}` : ''})`;
 
     if (newlyCreatedInventoryItems.length > 0) {
       const addedNames = newlyCreatedInventoryItems.map((i) => i.name).join(', ');
       setSavedMsg(
-        `${getExpenseCategoryLabel(expenseCategory)} (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}${discountNote}${tempoNote}) tersimpan. ${newlyCreatedInventoryItems.length} item inventori baru (${addedNames}) otomatis ditambahkan & dipecah ke satuan stok.`
+        `${getExpenseCategoryLabel(expenseCategory)} (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}${discountNote}${statusNote}) tersimpan. ${newlyCreatedInventoryItems.length} item inventori baru (${addedNames}) otomatis ditambahkan & dipecah ke satuan stok.`
       );
     } else {
       setSavedMsg(
         hasStockUpdates
-          ? `${getExpenseCategoryLabel(expenseCategory)} (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}${discountNote}${tempoNote}) tersimpan. Gramasi invoice otomatis dipecah ke stok inventori & HPP.`
-          : `Pengeluaran "${getExpenseCategoryLabel(expenseCategory)}" (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}${discountNote}${tempoNote}) berhasil dicatat.`
+          ? `${getExpenseCategoryLabel(expenseCategory)} (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}${discountNote}${statusNote}) tersimpan. Gramasi invoice otomatis dipecah ke stok inventori & HPP.`
+          : `Pengeluaran "${getExpenseCategoryLabel(expenseCategory)}" (${purchase.invoice_number} · ${formatRupiah(purchase.total_cost)}${discountNote}${statusNote}) berhasil dicatat.`
       );
     }
     window.setTimeout(() => setSavedMsg(null), 7000);
@@ -1239,7 +1303,7 @@ export function PurchasingPage() {
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-[#6B7280]">Tagihan Tempo Belum Lunas</p>
+            <p className="text-xs font-medium text-[#6B7280]">Pengeluaran Belum Dibayar</p>
             <Clock
               className={`h-3.5 w-3.5 shrink-0 ${
                 tempoSummary.overdueCount > 0
@@ -1266,7 +1330,7 @@ export function PurchasingPage() {
             {tempoSummary.unpaidCount > 0 ? (
               <>
                 <span className="font-semibold text-[#1A2E26]">
-                  {tempoSummary.unpaidCount} tagihan
+                  {tempoSummary.unpaidCount} transaksi
                 </span>
                 {tempoSummary.overdueCount > 0 && (
                   <span className="font-semibold text-[#DC2626]">
@@ -1279,11 +1343,88 @@ export function PurchasingPage() {
                 </span>
               </>
             ) : (
-              'Tidak ada tagihan tempo berjalan'
+              'Seluruh pengeluaran sudah dibayar'
             )}
           </p>
         </button>
       </div>
+
+      {/* Ringkasan Sumber Pembayaran / Dana (Clickable Filter Strip) */}
+      <section
+        aria-label="Ringkasan Sumber Pembayaran Pengeluaran"
+        data-testid="funding-source-summary-strip"
+        className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-4"
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wallet className="h-4 w-4 text-[#109A58]" />
+            <h2 className="text-xs font-bold uppercase tracking-wide text-[#1A2E26]">
+              Ringkasan Sumber Pembayaran
+            </h2>
+          </div>
+          <p className="text-[11px] text-[#6B7280]">
+            Klik kartu sumber dana untuk memfilter riwayat pengeluaran di bawah.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          {fundingSourceSummary.ordered.map((bucket) => {
+            const isSelected = historyFundingSourceFilter === bucket.source;
+            const accentText =
+              bucket.source === 'dana_talang'
+                ? 'text-[#B45309]'
+                : bucket.source === 'owner_lain'
+                  ? 'text-[#1D4ED8]'
+                  : bucket.source === 'keuntungan_cafe'
+                    ? 'text-[#0E7A45]'
+                    : 'text-[#1A2E26]';
+            return (
+              <button
+                key={bucket.source}
+                type="button"
+                data-testid={`funding-source-card-${bucket.source}`}
+                onClick={() =>
+                  setHistoryFundingSourceFilter((prev) =>
+                    prev === bucket.source ? 'all' : bucket.source
+                  )
+                }
+                className={`rounded-xl border p-3 text-left transition-all ${
+                  isSelected
+                    ? 'border-[#109A58] bg-[#E6F5EE]/70 ring-1 ring-[#109A58]/30'
+                    : 'border-[#E5E7EB] bg-[#F9FAFB]/70 hover:border-[#109A58]/50 hover:bg-white'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex rounded-md border px-2 py-0.5 text-[10px] font-bold ${FUNDING_SOURCE_BADGE_STYLES[bucket.source]}`}
+                  >
+                    {bucket.label}
+                  </span>
+                  <span className="text-[11px] font-semibold text-[#6B7280] tabular-nums">
+                    {bucket.count} trx
+                  </span>
+                </div>
+                <p className={`mt-2 text-base font-bold tabular-nums ${accentText}`}>
+                  {formatRupiah(bucket.total)}
+                </p>
+                <p className="mt-0.5 text-[10px] text-[#6B7280] tabular-nums">
+                  {bucket.unpaidCount > 0 ? (
+                    <>
+                      Dibayar {bucket.paidCount} ·{' '}
+                      <span className="font-semibold text-[#B45309]">
+                        Belum bayar {bucket.unpaidCount} ({formatRupiah(bucket.unpaidTotal)})
+                      </span>
+                    </>
+                  ) : bucket.count > 0 ? (
+                    'Seluruh transaksi sudah dibayar'
+                  ) : (
+                    'Belum ada transaksi'
+                  )}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Pending Cashier Restock Requests Strip */}
       {openRestockRequests.length > 0 && (
@@ -1628,10 +1769,10 @@ export function PurchasingPage() {
           </div>
         </div>
 
-        {/* Sistem Pembayaran: Langsung Lunas vs Pembayaran Tempo */}
+        {/* Sistem Pembayaran, Status, Sumber Dana & Pembayar */}
         <div
           className={`rounded-xl border p-3.5 transition-colors ${
-            paymentTerm === 'tempo'
+            paymentTerm === 'tempo' || initialPaymentStatus === 'unpaid'
               ? 'border-[#FDE68A] bg-[#FFFBEB]/65'
               : 'border-[#E5E7EB] bg-[#F9FAFB]'
           }`}
@@ -1643,7 +1784,10 @@ export function PurchasingPage() {
                 <button
                   type="button"
                   data-testid="po-term-cash"
-                  onClick={() => setPaymentTerm('cash_immediate')}
+                  onClick={() => {
+                    setPaymentTerm('cash_immediate');
+                    setInitialPaymentStatus('paid');
+                  }}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                     paymentTerm === 'cash_immediate'
                       ? 'bg-[#E6F5EE] text-[#109A58]'
@@ -1656,7 +1800,10 @@ export function PurchasingPage() {
                 <button
                   type="button"
                   data-testid="po-term-tempo"
-                  onClick={() => setPaymentTerm('tempo')}
+                  onClick={() => {
+                    setPaymentTerm('tempo');
+                    setInitialPaymentStatus('unpaid');
+                  }}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                     paymentTerm === 'tempo'
                       ? 'bg-[#FEF3C7] text-[#B45309]'
@@ -1669,14 +1816,89 @@ export function PurchasingPage() {
               </div>
             </div>
             <p className="text-[11px] text-[#6B7280]">
-              {paymentTerm === 'tempo'
-                ? `Tagihan tempo kepada ${getPayeeTypeLabel(payeeType).toLowerCase()} dapat diperbarui status pelunasannya kapan saja.`
-                : 'Pengeluaran langsung tercatat berstatus Lunas pada tanggal transaksi.'}
+              {initialPaymentStatus === 'unpaid'
+                ? `Ditandai Belum Dibayar — status & pembayar dapat diperbarui kapan saja.`
+                : `Tercatat Sudah Dibayar menggunakan ${getFundingSourceLabel(paymentSource)}.`}
             </p>
           </div>
 
+          {/* Status Pembayaran, Sumber Dana & Dibayarkan Oleh (Selalu Tersedia) */}
+          <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[#E5E7EB]/80 pt-3 sm:grid-cols-3">
+            <div>
+              <label
+                htmlFor="po-initial-payment-status"
+                className="block text-xs font-semibold text-[#1A2E26]"
+              >
+                Status Pembayaran
+              </label>
+              <select
+                id="po-initial-payment-status"
+                data-testid="po-initial-payment-status"
+                value={initialPaymentStatus}
+                onChange={(e) => setInitialPaymentStatus(e.target.value as ExpensePaymentStatus)}
+                className={`mt-1.5 h-9 w-full rounded-xl border bg-white px-3 text-xs font-semibold focus:outline-none ${
+                  initialPaymentStatus === 'unpaid'
+                    ? 'border-[#F59E0B]/60 text-[#B45309] focus:border-[#D97706]'
+                    : 'border-[#109A58]/40 text-[#0E7A45] focus:border-[#109A58]'
+                }`}
+              >
+                <option value="paid">Sudah Dibayar</option>
+                <option value="unpaid">Belum Dibayar</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="po-payment-source"
+                className="block text-xs font-semibold text-[#1A2E26]"
+              >
+                Sumber Pembayaran / Dana *
+              </label>
+              <select
+                id="po-payment-source"
+                data-testid="po-payment-source"
+                value={paymentSource}
+                onChange={(e) => setPaymentSource(e.target.value as ExpenseFundingSource)}
+                className="mt-1.5 h-9 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              >
+                {EXPENSE_FUNDING_SOURCES.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="po-paid-by" className="block text-xs font-semibold text-[#1A2E26]">
+                Dibayarkan Oleh {initialPaymentStatus === 'paid' ? '*' : '(Opsional)'}
+              </label>
+              <input
+                id="po-paid-by"
+                data-testid="po-paid-by"
+                type="text"
+                list="po-payer-suggestions"
+                value={paidByName}
+                onChange={(e) => setPaidByName(e.target.value)}
+                placeholder={
+                  initialPaymentStatus === 'paid'
+                    ? 'Misal: Neny / Pak Budi (Owner) / Kasir'
+                    : 'Opsional — dapat diisi saat sudah dibayar'
+                }
+                className="mt-1.5 h-9 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] placeholder:text-[#9CA3AF] focus:border-[#109A58] focus:outline-none"
+              />
+              {payerSuggestions.length > 0 && (
+                <datalist id="po-payer-suggestions">
+                  {payerSuggestions.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              )}
+            </div>
+          </div>
+
           {paymentTerm === 'tempo' && (
-            <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[#FDE68A] pt-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[#FDE68A] pt-3 sm:grid-cols-2">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <label htmlFor="po-due-date" className="block text-xs font-semibold text-[#1A2E26]">
@@ -1705,32 +1927,11 @@ export function PurchasingPage() {
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="po-initial-payment-status"
-                  className="block text-xs font-semibold text-[#1A2E26]"
-                >
-                  Status Pembayaran Awal
-                </label>
-                <select
-                  id="po-initial-payment-status"
-                  data-testid="po-initial-payment-status"
-                  value={initialPaymentStatus}
-                  onChange={(e) =>
-                    setInitialPaymentStatus(e.target.value as ExpensePaymentStatus)
-                  }
-                  className="mt-1.5 h-9 w-full rounded-xl border border-[#F59E0B]/40 bg-white px-3 text-xs font-semibold text-[#1A2E26] focus:border-[#D97706] focus:outline-none"
-                >
-                  <option value="unpaid">Belum Lunas (Hutang Tempo)</option>
-                  <option value="paid">Sudah Lunas</option>
-                </select>
-              </div>
-
               <div className="flex items-end">
                 <p className="rounded-xl bg-white/80 px-3 py-2 text-[11px] leading-relaxed text-[#92400E]">
                   {initialPaymentStatus === 'unpaid'
-                    ? 'Akan masuk ke kartu "Tagihan Tempo Belum Lunas" sampai Anda klik Tandai Lunas.'
-                    : 'Dicatat sebagai transaksi tempo yang sudah dilunasi.'}
+                    ? 'Akan masuk ke kartu "Tagihan Tempo Belum Lunas" sampai Anda klik Tandai Dibayar.'
+                    : 'Dicatat sebagai transaksi tempo yang sudah dibayarkan.'}
                 </p>
               </div>
             </div>
@@ -2374,6 +2575,7 @@ export function PurchasingPage() {
                   setHistoryChannelFilter('all');
                   setHistoryPaymentFilter('all');
                   setHistoryStatusFilter('all');
+                  setHistoryFundingSourceFilter('all');
                   setHistoryPayeeFilter('all');
                 }}
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#6B7280] hover:border-[#109A58] hover:text-[#109A58]"
@@ -2393,7 +2595,7 @@ export function PurchasingPage() {
                 aria-label="Cari riwayat pembelian dan pengeluaran"
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder="Cari no. nota, supplier, perorangan, item, atau catatan..."
+                placeholder="Cari no. nota, penerima, pembayar, sumber dana, atau item..."
                 className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
               />
             </div>
@@ -2415,15 +2617,36 @@ export function PurchasingPage() {
               >
                 <option value="all">Semua Status Bayar</option>
                 <option value="tempo_unpaid">
-                  Tempo · Belum Lunas ({tempoSummary.unpaidCount})
+                  Belum Dibayar ({tempoSummary.unpaidCount})
                 </option>
                 <option value="tempo_overdue">
-                  Tempo · Lewat Jatuh Tempo ({tempoSummary.overdueCount})
+                  Lewat Jatuh Tempo ({tempoSummary.overdueCount})
                 </option>
                 <option value="tempo_paid">
-                  Tempo · Sudah Lunas ({tempoSummary.paidTempoCount})
+                  Sudah Dibayar · Tempo ({tempoSummary.paidTempoCount})
                 </option>
-                <option value="cash_paid">Langsung Lunas</option>
+                <option value="cash_paid">Sudah Dibayar · Langsung</option>
+              </select>
+
+              <select
+                data-testid="purchases-funding-source-filter"
+                aria-label="Filter sumber pembayaran pengeluaran"
+                value={historyFundingSourceFilter}
+                onChange={(e) =>
+                  setHistoryFundingSourceFilter(e.target.value as 'all' | ExpenseFundingSource)
+                }
+                className={`h-9 rounded-xl border px-3 text-xs font-semibold focus:border-[#109A58] focus:outline-none ${
+                  historyFundingSourceFilter !== 'all'
+                    ? 'border-[#109A58] bg-[#E6F5EE] text-[#0E7A45]'
+                    : 'border-[#E5E7EB] bg-white text-[#1A2E26]'
+                }`}
+              >
+                <option value="all">Semua Sumber Dana</option>
+                {fundingSourceSummary.ordered.map((bucket) => (
+                  <option key={bucket.source} value={bucket.source}>
+                    {bucket.label} ({bucket.count})
+                  </option>
+                ))}
               </select>
 
               <select
@@ -2494,14 +2717,14 @@ export function PurchasingPage() {
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
-              <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-xs font-semibold text-[#6B7280]">
-                <th className="px-4 py-3.5">No. Nota &amp; Tanggal</th>
-                <th className="px-3 py-3.5">Kategori</th>
-                <th className="px-3 py-3.5">Penerima</th>
-                <th className="px-3 py-3.5">Status Bayar</th>
-                <th className="px-3 py-3.5">Rincian Item / Biaya</th>
-                <th className="px-3 py-3.5 text-right">Total Biaya</th>
-                <th className="px-4 py-3.5 text-right">Aksi</th>
+              <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-[11px] font-semibold text-[#6B7280]">
+                <th className="px-3 py-3">No. Nota &amp; Tanggal</th>
+                <th className="px-2.5 py-3">Kategori</th>
+                <th className="px-2.5 py-3">Penerima</th>
+                <th className="px-2.5 py-3">Status, Sumber &amp; Pembayar</th>
+                <th className="px-2.5 py-3">Rincian Item / Biaya</th>
+                <th className="px-2.5 py-3 text-right">Total Biaya</th>
+                <th className="px-3 py-3 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">
@@ -2521,7 +2744,11 @@ export function PurchasingPage() {
                   const poPayeeType = resolvePurchasePayeeType(po);
                   const poTerm = resolvePurchasePaymentTerm(po);
                   const poStatus = resolvePurchasePaymentStatus(po);
+                  const poSource = resolvePurchasePaymentSource(po);
                   const dueEval = evaluateTempoDueStatus(po);
+                  const payerLabel =
+                    po.paid_by_name?.trim() ||
+                    (poStatus === 'paid' ? po.purchased_by_name : '');
                   return (
                     <tr
                       key={po.id}
@@ -2530,7 +2757,7 @@ export function PurchasingPage() {
                         poStatus === 'unpaid' ? 'bg-[#FFFBEB]/35' : ''
                       }`}
                     >
-                      <td className="px-4 py-3 whitespace-nowrap">
+                      <td className="px-3 py-3 whitespace-nowrap">
                         <div className="font-mono text-xs font-semibold text-[#1A2E26]">
                           {po.invoice_number}
                         </div>
@@ -2544,9 +2771,9 @@ export function PurchasingPage() {
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
+                      <td className="px-2.5 py-3 whitespace-nowrap">
                         <span
-                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                             stockLinked
                               ? 'bg-[#E6F5EE] text-[#109A58]'
                               : 'bg-[#F4F6F5] text-[#1A2E26]'
@@ -2555,80 +2782,82 @@ export function PurchasingPage() {
                           {getExpenseCategoryLabel(po.expense_category)}
                         </span>
                       </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        <div className="text-xs font-semibold text-[#1A2E26]">
+                      <td className="max-w-[155px] px-2.5 py-3">
+                        <div className="truncate text-xs font-semibold text-[#1A2E26]" title={po.supplier_name}>
                           {po.supplier_name}
                         </div>
                         <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[#6B7280]">
                           {poPayeeType === 'individual' ? (
-                            <User className="h-3 w-3 text-[#4B5563]" />
+                            <User className="h-3 w-3 shrink-0 text-[#4B5563]" />
                           ) : (
-                            <Building2 className="h-3 w-3 text-[#6B7280]" />
+                            <Building2 className="h-3 w-3 shrink-0 text-[#6B7280]" />
                           )}
                           <span>{getPayeeTypeLabel(poPayeeType)}</span>
                         </div>
                       </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        {poTerm === 'tempo' ? (
-                          poStatus === 'unpaid' ? (
-                            <div>
+                      <td className="px-2.5 py-3 whitespace-nowrap">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {poStatus === 'unpaid' ? (
                               <span
-                                className={`inline-flex items-center gap-1 text-xs font-bold ${
+                                className={`inline-flex items-center gap-1 text-[11px] font-bold ${
                                   dueEval.state === 'overdue'
                                     ? 'text-[#DC2626]'
                                     : 'text-[#B45309]'
                                 }`}
                               >
-                                <Clock className="h-3.5 w-3.5 shrink-0" />
-                                <span>Belum Lunas</span>
+                                <Clock className="h-3 w-3 shrink-0" />
+                                <span>Belum Dibayar</span>
                               </span>
-                              <div
-                                className={`mt-0.5 text-[11px] tabular-nums ${
-                                  dueEval.state === 'overdue'
-                                    ? 'font-semibold text-[#DC2626]'
-                                    : 'text-[#6B7280]'
-                                }`}
-                              >
-                                {po.due_date
-                                  ? `Tempo ${formatDueDateShort(po.due_date)}`
-                                  : 'Tempo · Tanpa tenggat'}
-                              </div>
-                            </div>
-                          ) : (
-                            <div>
-                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#109A58]">
-                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                                <span>Lunas · Tempo</span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#109A58]">
+                                <CheckCircle2 className="h-3 w-3 shrink-0" />
+                                <span>{poTerm === 'tempo' ? 'Sudah Dibayar · Tempo' : 'Sudah Dibayar'}</span>
                               </span>
-                              <div className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
-                                {po.paid_at
-                                  ? `Lunas ${formatDueDateShort(po.paid_at)}`
-                                  : 'Pelunasan tercatat'}
-                              </div>
-                            </div>
-                          )
-                        ) : (
-                          <div>
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#109A58]">
-                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                              <span>Lunas</span>
+                            )}
+                            <span
+                              className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${FUNDING_SOURCE_BADGE_STYLES[poSource]}`}
+                            >
+                              {getFundingSourceLabel(poSource)}
                             </span>
-                            <div className="mt-0.5 text-[11px] text-[#6B7280]">
-                              {po.payment_method ? PAYMENT_METHOD_LABELS[po.payment_method] : 'Langsung'}
-                            </div>
                           </div>
-                        )}
+                          {payerLabel && (
+                            <div className="text-[11px] text-[#374151]">
+                              Oleh: <strong className="font-semibold text-[#1A2E26]">{payerLabel}</strong>
+                            </div>
+                          )}
+                          {poStatus === 'unpaid' && po.due_date ? (
+                            <div
+                              className={`text-[10px] tabular-nums ${
+                                dueEval.state === 'overdue'
+                                  ? 'font-semibold text-[#DC2626]'
+                                  : 'text-[#6B7280]'
+                              }`}
+                            >
+                              Jatuh tempo {formatDueDateShort(po.due_date)} ({dueEval.label})
+                            </div>
+                          ) : poStatus === 'paid' && po.payment_method ? (
+                            <div className="text-[10px] text-[#6B7280]">
+                              {PAYMENT_METHOD_LABELS[po.settlement_payment_method ?? po.payment_method]}
+                              {poTerm === 'tempo' && po.paid_at
+                                ? ` · ${formatDueDateShort(po.paid_at)}`
+                                : ''}
+                            </div>
+                          ) : null}
+                        </div>
                       </td>
-                      <td className="min-w-[170px] max-w-[260px] px-3 py-3 text-xs leading-relaxed text-[#6B7280]">
-                        {po.items
-                          .map((i) =>
-                            i.package_count && i.package_size && i.package_size > 1
-                              ? `${i.item_name} (${i.package_count}×${i.package_size}${i.unit} = ${i.quantity} ${i.unit})`
-                              : `${i.item_name} (${i.quantity} ${i.unit})`
-                          )
-                          .join(', ')}
+                      <td className="min-w-[130px] max-w-[185px] px-2.5 py-3 text-[11px] leading-snug text-[#6B7280]">
+                        <div className="line-clamp-2">
+                          {po.items
+                            .map((i) =>
+                              i.package_count && i.package_size && i.package_size > 1
+                                ? `${i.item_name} (${i.package_count}×${i.package_size}${i.unit} = ${i.quantity} ${i.unit})`
+                                : `${i.item_name} (${i.quantity} ${i.unit})`
+                            )
+                            .join(', ')}
+                        </div>
                       </td>
-                      <td className="px-3 py-3 text-right text-xs font-bold text-[#1A2E26] tabular-nums whitespace-nowrap">
+                      <td className="px-2.5 py-3 text-right text-xs font-bold text-[#1A2E26] tabular-nums whitespace-nowrap">
                         <div>{formatRupiah(po.total_cost)}</div>
                         {totalSavings > 0 && (
                           <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#109A58]">
@@ -2637,38 +2866,36 @@ export function PurchasingPage() {
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          {poTerm === 'tempo' && (
-                            <button
-                              type="button"
-                              data-testid={`settle-purchase-btn-${po.id}`}
-                              onClick={() => setSettlingPurchase(po)}
-                              className={
-                                poStatus === 'unpaid'
-                                  ? 'inline-flex items-center gap-1 rounded-lg border border-[#109A58]/40 bg-[#E6F5EE] px-2.5 py-1 text-xs font-semibold text-[#0E7A45] transition-colors hover:bg-[#109A58] hover:text-white'
-                                  : 'inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-2 py-1 text-xs font-medium text-[#4B5563] transition-colors hover:border-[#D97706] hover:text-[#B45309]'
-                              }
-                            >
-                              {poStatus === 'unpaid' ? (
-                                <>
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                  <span>Tandai Lunas</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Clock className="h-3.5 w-3.5" />
-                                  <span>Ubah Status</span>
-                                </>
-                              )}
-                            </button>
-                          )}
+                      <td className="px-3 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            data-testid={`settle-purchase-btn-${po.id}`}
+                            onClick={() => setSettlingPurchase(po)}
+                            className={
+                              poStatus === 'unpaid'
+                                ? 'inline-flex items-center gap-1 rounded-lg border border-[#109A58]/40 bg-[#E6F5EE] px-2 py-1 text-[11px] font-semibold text-[#0E7A45] transition-colors hover:bg-[#109A58] hover:text-white'
+                                : 'inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-2 py-1 text-[11px] font-medium text-[#4B5563] transition-colors hover:border-[#109A58] hover:text-[#109A58]'
+                            }
+                          >
+                            {poStatus === 'unpaid' ? (
+                              <>
+                                <CheckCircle2 className="h-3 w-3" />
+                                <span>Tandai Dibayar</span>
+                              </>
+                            ) : (
+                              <>
+                                <Wallet className="h-3 w-3" />
+                                <span>Status Bayar</span>
+                              </>
+                            )}
+                          </button>
                           <button
                             type="button"
                             onClick={() => setSelectedPurchase(po)}
-                            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#109A58] hover:bg-[#E6F5EE]"
+                            className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-semibold text-[#109A58] hover:bg-[#E6F5EE]"
                           >
-                            <ReceiptText className="h-3.5 w-3.5" />
+                            <ReceiptText className="h-3 w-3" />
                             <span>Rincian</span>
                           </button>
                           {canEditFinance && (
@@ -2770,55 +2997,66 @@ export function PurchasingPage() {
               </button>
             </div>
 
-            {resolvePurchasePaymentTerm(selectedPurchase) === 'tempo' && (
-              <div
-                className={`mt-3.5 rounded-xl border p-3 text-xs ${
-                  resolvePurchasePaymentStatus(selectedPurchase) === 'unpaid'
-                    ? 'border-[#FDE68A] bg-[#FFFBEB]'
-                    : 'border-[#D1FAE5] bg-[#F4FBF7]'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1.5 font-bold ${
-                      resolvePurchasePaymentStatus(selectedPurchase) === 'unpaid'
-                        ? 'text-[#B45309]'
-                        : 'text-[#0E7A45]'
-                    }`}
-                  >
-                    {resolvePurchasePaymentStatus(selectedPurchase) === 'unpaid' ? (
-                      <Clock className="h-3.5 w-3.5" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    )}
-                    <span>
-                      Pembayaran Tempo ·{' '}
-                      {getPaymentStatusLabel(resolvePurchasePaymentStatus(selectedPurchase))}
-                    </span>
+            <div
+              className={`mt-3.5 rounded-xl border p-3 text-xs ${
+                resolvePurchasePaymentStatus(selectedPurchase) === 'unpaid'
+                  ? 'border-[#FDE68A] bg-[#FFFBEB]'
+                  : 'border-[#D1FAE5] bg-[#F4FBF7]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 font-bold ${
+                    resolvePurchasePaymentStatus(selectedPurchase) === 'unpaid'
+                      ? 'text-[#B45309]'
+                      : 'text-[#0E7A45]'
+                  }`}
+                >
+                  {resolvePurchasePaymentStatus(selectedPurchase) === 'unpaid' ? (
+                    <Clock className="h-3.5 w-3.5" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {getPaymentStatusLabel(resolvePurchasePaymentStatus(selectedPurchase))}
+                    {resolvePurchasePaymentTerm(selectedPurchase) === 'tempo' ? ' · Tempo' : ''}
                   </span>
-                  {selectedPurchase.due_date && (
-                    <span className="text-[11px] font-medium text-[#4B5563]">
-                      Jatuh tempo: {formatDueDateShort(selectedPurchase.due_date)}
-                    </span>
-                  )}
-                </div>
-                {resolvePurchasePaymentStatus(selectedPurchase) === 'paid' &&
-                  selectedPurchase.paid_at && (
-                    <p className="mt-1 text-[11px] text-[#4B5563]">
-                      Dilunasi {formatDateTime(selectedPurchase.paid_at)}
-                      {selectedPurchase.paid_by_name
-                        ? ` oleh ${selectedPurchase.paid_by_name}`
-                        : ''}
-                      {selectedPurchase.settlement_payment_method
-                        ? ` via ${PAYMENT_METHOD_LABELS[selectedPurchase.settlement_payment_method]}`
-                        : ''}
-                      {selectedPurchase.settlement_notes
-                        ? ` · ${selectedPurchase.settlement_notes}`
-                        : ''}
-                    </p>
-                  )}
+                </span>
+                <span
+                  className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                    FUNDING_SOURCE_BADGE_STYLES[resolvePurchasePaymentSource(selectedPurchase)]
+                  }`}
+                >
+                  Sumber: {getFundingSourceLabel(resolvePurchasePaymentSource(selectedPurchase))}
+                </span>
               </div>
-            )}
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#4B5563]">
+                <span>
+                  Dibayarkan oleh:{' '}
+                  <strong className="text-[#1A2E26]">
+                    {selectedPurchase.paid_by_name?.trim() ||
+                      (resolvePurchasePaymentStatus(selectedPurchase) === 'paid'
+                        ? selectedPurchase.purchased_by_name
+                        : 'Belum ada')}
+                  </strong>
+                </span>
+                {selectedPurchase.due_date && (
+                  <span>Jatuh tempo: {formatDueDateShort(selectedPurchase.due_date)}</span>
+                )}
+              </div>
+              {resolvePurchasePaymentStatus(selectedPurchase) === 'paid' &&
+                selectedPurchase.paid_at && (
+                  <p className="mt-1 text-[11px] text-[#4B5563]">
+                    Tanggal bayar: {formatDateTime(selectedPurchase.paid_at)}
+                    {selectedPurchase.settlement_payment_method
+                      ? ` · via ${PAYMENT_METHOD_LABELS[selectedPurchase.settlement_payment_method]}`
+                      : ''}
+                    {selectedPurchase.settlement_notes
+                      ? ` · ${selectedPurchase.settlement_notes}`
+                      : ''}
+                  </p>
+                )}
+            </div>
 
             <div className="mt-4 divide-y divide-[#E5E7EB]">
               {selectedPurchase.items.map((item, idx) => (
@@ -2911,69 +3149,69 @@ export function PurchasingPage() {
               </span>
             </div>
 
-            {(canEditFinance || resolvePurchasePaymentTerm(selectedPurchase) === 'tempo') && (
-              <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[#E5E7EB] pt-3.5">
-                {resolvePurchasePaymentTerm(selectedPurchase) === 'tempo' && (
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[#E5E7EB] pt-3.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = selectedPurchase;
+                  setSelectedPurchase(null);
+                  setSettlingPurchase(target);
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#109A58]/40 bg-[#E6F5EE] px-3.5 text-xs font-semibold text-[#0E7A45] hover:bg-[#109A58] hover:text-white"
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                <span>
+                  {resolvePurchasePaymentStatus(selectedPurchase) === 'unpaid'
+                    ? 'Tandai Dibayar'
+                    : 'Ubah Status / Sumber Dana'}
+                </span>
+              </button>
+              {canEditFinance && (
+                <>
                   <button
                     type="button"
                     onClick={() => {
                       const target = selectedPurchase;
                       setSelectedPurchase(null);
-                      setSettlingPurchase(target);
+                      setEditingPurchase(target);
                     }}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#109A58]/40 bg-[#E6F5EE] px-3.5 text-xs font-semibold text-[#0E7A45] hover:bg-[#109A58] hover:text-white"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#2563EB]/30 bg-[#EFF6FF] px-3.5 text-xs font-semibold text-[#2563EB] hover:bg-[#DBEAFE]"
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>
-                      {resolvePurchasePaymentStatus(selectedPurchase) === 'unpaid'
-                        ? 'Tandai Lunas'
-                        : 'Ubah Status Tempo'}
-                    </span>
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Edit Pengeluaran</span>
                   </button>
-                )}
-                {canEditFinance && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = selectedPurchase;
-                        setSelectedPurchase(null);
-                        setEditingPurchase(target);
-                      }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#2563EB]/30 bg-[#EFF6FF] px-3.5 text-xs font-semibold text-[#2563EB] hover:bg-[#DBEAFE]"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      <span>Edit Pengeluaran</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = selectedPurchase;
-                        setSelectedPurchase(null);
-                        setPendingDeletePurchase(target);
-                      }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] px-3.5 text-xs font-semibold text-[#DC2626] hover:bg-[#FEE2E2]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Hapus Data</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedPurchase;
+                      setSelectedPurchase(null);
+                      setPendingDeletePurchase(target);
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] px-3.5 text-xs font-semibold text-[#DC2626] hover:bg-[#FEE2E2]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Hapus Data</span>
+                  </button>
+                </>
+              )}
+            </div>
               </div>
             </div>
           </div>
         </ModalPortal>
       )}
 
-      {/* Tempo Payment Status Update Modal */}
+      {/* Payment Status, Payer & Funding Source Update Modal */}
       {settlingPurchase && (
         <TempoSettlementModal
           purchase={settlingPurchase}
+          defaultPayerName={auditActor.name}
+          payerSuggestions={payerSuggestions}
           onClose={() => setSettlingPurchase(null)}
           onConfirm={async ({
             nextStatus,
+            paymentSource: nextSource,
+            paidByName: nextPayer,
             settlementMethod,
             settlementDate,
             settlementNotes,
@@ -2981,6 +3219,8 @@ export function PurchasingPage() {
             const res = await updatePurchasePaymentStatus({
               purchaseId: settlingPurchase.id,
               nextStatus,
+              paymentSource: nextSource,
+              paidByName: nextPayer,
               settlementMethod,
               settlementDate,
               settlementNotes,
@@ -2989,7 +3229,9 @@ export function PurchasingPage() {
             });
             if (res.ok && res.purchase) {
               setSavedMsg(
-                `Status pembayaran tempo "${res.purchase.supplier_name}" (${res.purchase.invoice_number}) berhasil diubah menjadi ${getPaymentStatusLabel(nextStatus)} dan dicatat di Log Aktivitas.`
+                `Pembayaran "${res.purchase.supplier_name}" (${res.purchase.invoice_number}) ditandai ${getPaymentStatusLabel(nextStatus)} · Sumber: ${getFundingSourceLabel(resolvePurchasePaymentSource(res.purchase))}${
+                  res.purchase.paid_by_name ? ` · Oleh: ${res.purchase.paid_by_name}` : ''
+                }.`
               );
               window.setTimeout(() => setSavedMsg(null), 7000);
             }
@@ -3003,6 +3245,7 @@ export function PurchasingPage() {
         <EditPurchaseModal
           purchase={editingPurchase}
           actorName={auditActor.name}
+          payerSuggestions={payerSuggestions}
           onClose={() => setEditingPurchase(null)}
           onSave={async (patch) => {
             const res = await updatePurchase({

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
 import type {
   ExpenseCategoryId,
+  ExpenseFundingSource,
   ExpensePayeeType,
   ExpensePaymentMethod,
   ExpensePaymentStatus,
@@ -14,8 +15,10 @@ import type {
 } from '../../types';
 import { EXPENSE_CATEGORIES } from '../../utils/expenseCategories';
 import {
+  EXPENSE_FUNDING_SOURCES,
   buildDueDateOffset,
   resolvePurchasePayeeType,
+  resolvePurchasePaymentSource,
   resolvePurchasePaymentStatus,
   resolvePurchasePaymentTerm,
 } from '../../utils/expenseTempo';
@@ -70,6 +73,7 @@ interface EditablePurchaseLine {
 export interface EditPurchaseModalProps {
   purchase: PurchaseRecord;
   actorName: string;
+  payerSuggestions?: string[];
   onClose: () => void;
   onSave: (patch: {
     expense_category: ExpenseCategoryId;
@@ -77,6 +81,8 @@ export interface EditPurchaseModalProps {
     invoice_number: string;
     purchase_date: string;
     payment_method: ExpensePaymentMethod;
+    payment_source?: ExpenseFundingSource;
+    paid_by_name?: string;
     purchase_channel?: PurchaseChannel;
     marketplace_name?: string;
     marketplace_voucher_discount?: number;
@@ -94,6 +100,7 @@ export interface EditPurchaseModalProps {
 export function EditPurchaseModal({
   purchase,
   actorName,
+  payerSuggestions = [],
   onClose,
   onSave,
 }: EditPurchaseModalProps) {
@@ -114,6 +121,10 @@ export function EditPurchaseModal({
   const [paymentStatus, setPaymentStatus] = useState<ExpensePaymentStatus>(() =>
     resolvePurchasePaymentStatus(purchase)
   );
+  const [paymentSource, setPaymentSource] = useState<ExpenseFundingSource>(() =>
+    resolvePurchasePaymentSource(purchase)
+  );
+  const [paidByName, setPaidByName] = useState<string>(purchase.paid_by_name ?? '');
   const [dueDate, setDueDate] = useState<string>(
     purchase.due_date ? purchase.due_date.slice(0, 10) : buildDueDateOffset(14)
   );
@@ -249,6 +260,8 @@ export function EditPurchaseModal({
       invoice_number: invoiceNumber.trim(),
       purchase_date: mergeDateInputWithOriginalTime(purchaseDate, purchase.purchase_date),
       payment_method: paymentMethod,
+      payment_source: paymentSource,
+      paid_by_name: paidByName.trim(),
       purchase_channel: purchaseChannel,
       marketplace_name: purchaseChannel === 'marketplace' ? marketplaceName : undefined,
       marketplace_voucher_discount: Math.max(0, Math.round(Number(voucherDiscount) || 0)),
@@ -256,7 +269,7 @@ export function EditPurchaseModal({
       service_fee: Math.max(0, Math.round(Number(serviceFee) || 0)),
       payee_type: payeeType,
       payment_term: paymentTerm,
-      payment_status: paymentTerm === 'tempo' ? paymentStatus : 'paid',
+      payment_status: paymentStatus,
       due_date: paymentTerm === 'tempo' ? dueDate || undefined : undefined,
       notes: notes.trim(),
       items: parsedItems,
@@ -417,36 +430,77 @@ export function EditPurchaseModal({
               </select>
             </div>
 
+            <div>
+              <label htmlFor="edit-po-status" className="block text-xs font-semibold text-[#1A2E26]">
+                Status Pembayaran
+              </label>
+              <select
+                id="edit-po-status"
+                data-testid="edit-purchase-payment-status"
+                value={paymentStatus}
+                onChange={(e) => setPaymentStatus(e.target.value as ExpensePaymentStatus)}
+                className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              >
+                <option value="paid">Sudah Dibayar</option>
+                <option value="unpaid">Belum Dibayar</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="edit-po-source" className="block text-xs font-semibold text-[#1A2E26]">
+                Sumber Pembayaran / Dana
+              </label>
+              <select
+                id="edit-po-source"
+                data-testid="edit-purchase-payment-source"
+                value={paymentSource}
+                onChange={(e) => setPaymentSource(e.target.value as ExpenseFundingSource)}
+                className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              >
+                {EXPENSE_FUNDING_SOURCES.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="edit-po-paid-by" className="block text-xs font-semibold text-[#1A2E26]">
+                Dibayarkan Oleh
+              </label>
+              <input
+                id="edit-po-paid-by"
+                data-testid="edit-purchase-paid-by"
+                type="text"
+                list="edit-po-payer-suggestions"
+                value={paidByName}
+                onChange={(e) => setPaidByName(e.target.value)}
+                placeholder="Nama pembayar, misal: Owner / Kasir"
+                className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              />
+              {payerSuggestions.length > 0 && (
+                <datalist id="edit-po-payer-suggestions">
+                  {Array.from(new Set(payerSuggestions.filter(Boolean))).map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              )}
+            </div>
+
             {paymentTerm === 'tempo' ? (
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label htmlFor="edit-po-status" className="block text-xs font-semibold text-[#1A2E26]">
-                    Status Tempo
-                  </label>
-                  <select
-                    id="edit-po-status"
-                    data-testid="edit-purchase-payment-status"
-                    value={paymentStatus}
-                    onChange={(e) => setPaymentStatus(e.target.value as ExpensePaymentStatus)}
-                    className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs font-semibold text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                  >
-                    <option value="unpaid">Belum Lunas</option>
-                    <option value="paid">Lunas</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="edit-po-due" className="block text-xs font-semibold text-[#1A2E26]">
-                    Jatuh Tempo
-                  </label>
-                  <input
-                    id="edit-po-due"
-                    data-testid="edit-purchase-due-date"
-                    type="date"
-                    value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                    className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] px-2.5 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                  />
-                </div>
+              <div>
+                <label htmlFor="edit-po-due" className="block text-xs font-semibold text-[#1A2E26]">
+                  Tanggal Jatuh Tempo
+                </label>
+                <input
+                  id="edit-po-due"
+                  data-testid="edit-purchase-due-date"
+                  type="date"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+                />
               </div>
             ) : null}
 

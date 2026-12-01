@@ -17,11 +17,14 @@ import {
   isInventoryLinkedExpenseCategory,
 } from './expenseCategories';
 import {
+  calculateFundingSourceSummary,
   calculateTempoPayablesSummary,
+  getFundingSourceLabel,
   getPayeeTypeLabel,
   getPaymentStatusLabel,
   getPaymentTermLabel,
   resolvePurchasePayeeType,
+  resolvePurchasePaymentSource,
   resolvePurchasePaymentStatus,
   resolvePurchasePaymentTerm,
 } from './expenseTempo';
@@ -619,6 +622,7 @@ export function buildPurchasingExcelData(params: {
   }
 
   const tempoSummary = calculateTempoPayablesSummary(filtered);
+  const fundingSummary = calculateFundingSourceSummary(filtered);
   const periodLabel = formatPeriodLabel(startDate, endDate);
   const summaryRows: Array<Record<string, string | number>> = [
     { Keterangan: 'Nama Outlet', Nilai: shopName || 'BrewFlow Coffee' },
@@ -631,8 +635,12 @@ export function buildPurchasingExcelData(params: {
     { Keterangan: 'Total Pengeluaran Netto (Rp)', Nilai: totalAll },
     { Keterangan: 'Pembelian Stok, Kemasan & Aset (Rp)', Nilai: totalStockAsset },
     { Keterangan: 'Biaya Operasional & Lainnya (Rp)', Nilai: totalOperational },
-    { Keterangan: 'Tagihan Tempo Belum Lunas (Rp)', Nilai: tempoSummary.unpaidTotal },
-    { Keterangan: 'Jumlah Tagihan Tempo Belum Lunas', Nilai: tempoSummary.unpaidCount },
+    { Keterangan: 'Belum Dibayar (Rp)', Nilai: tempoSummary.unpaidTotal },
+    { Keterangan: 'Jumlah Belum Dibayar', Nilai: tempoSummary.unpaidCount },
+    ...fundingSummary.ordered.map((bucket) => ({
+      Keterangan: `Sumber Dana: ${bucket.label} (${bucket.count}x)`,
+      Nilai: bucket.total,
+    })),
     { Keterangan: 'Total Diskon Produk (Rp)', Nilai: totalItemDiscount },
     { Keterangan: 'Total Voucher Marketplace (Rp)', Nilai: totalMarketplaceVoucher },
     { Keterangan: 'Total Ongkos Kirim (Rp)', Nilai: totalShipping },
@@ -655,6 +663,7 @@ export function buildPurchasingExcelData(params: {
     const payeeType = resolvePurchasePayeeType(po);
     const paymentTerm = resolvePurchasePaymentTerm(po);
     const paymentStatus = resolvePurchasePaymentStatus(po);
+    const paymentSource = resolvePurchasePaymentSource(po);
     return {
       'Tanggal & Jam': formatDateTimeId(po.purchase_date),
       'No. Invoice': po.invoice_number,
@@ -664,6 +673,8 @@ export function buildPurchasingExcelData(params: {
       'Supplier / Penerima': po.supplier_name,
       'Sistem Pembayaran': getPaymentTermLabel(paymentTerm),
       'Status Pembayaran': getPaymentStatusLabel(paymentStatus),
+      'Sumber Pembayaran': getFundingSourceLabel(paymentSource),
+      'Dibayarkan Oleh': po.paid_by_name?.trim() || (paymentStatus === 'paid' ? po.purchased_by_name : '-'),
       'Jatuh Tempo': po.due_date ? po.due_date.slice(0, 10) : '-',
       'Tanggal Pelunasan': po.paid_at ? formatDateTimeId(po.paid_at) : '-',
       'Metode Bayar': formatPaymentMethodLabel(po.settlement_payment_method ?? po.payment_method),

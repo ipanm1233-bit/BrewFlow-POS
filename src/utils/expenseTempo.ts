@@ -1,10 +1,143 @@
 import type {
+  ExpenseFundingSource,
   ExpensePayeeType,
   ExpensePaymentMethod,
   ExpensePaymentStatus,
   ExpensePaymentTerm,
   PurchaseRecord,
 } from '../types';
+
+export interface FundingSourceMeta {
+  id: ExpenseFundingSource;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const EXPENSE_FUNDING_SOURCES: FundingSourceMeta[] = [
+  {
+    id: 'kas_cafe',
+    label: 'Kas Cafe',
+    shortLabel: 'Kas Cafe',
+    description: 'Uang kas operasional / laci kasir cafe',
+  },
+  {
+    id: 'dana_talang',
+    label: 'Dana Talang',
+    shortLabel: 'Dana Talang',
+    description: 'Ditalangi terlebih dahulu (perlu penggantian/reimburse)',
+  },
+  {
+    id: 'owner_lain',
+    label: 'Owner Lain',
+    shortLabel: 'Owner Lain',
+    description: 'Dibayarkan dari dana pribadi / partner owner lain',
+  },
+  {
+    id: 'keuntungan_cafe',
+    label: 'Keuntungan Cafe',
+    shortLabel: 'Keuntungan Cafe',
+    description: 'Diambil dari laba / profit bersih cafe',
+  },
+];
+
+const VALID_FUNDING_SOURCES = new Set<ExpenseFundingSource>([
+  'kas_cafe',
+  'dana_talang',
+  'owner_lain',
+  'keuntungan_cafe',
+]);
+
+export function parseExpenseFundingSource(raw?: unknown): ExpenseFundingSource | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim() as ExpenseFundingSource;
+  return VALID_FUNDING_SOURCES.has(trimmed) ? trimmed : undefined;
+}
+
+export function resolvePurchasePaymentSource(
+  po: Pick<PurchaseRecord, 'payment_source'>
+): ExpenseFundingSource {
+  return parseExpenseFundingSource(po.payment_source) ?? 'kas_cafe';
+}
+
+export function getFundingSourceLabel(source?: ExpenseFundingSource): string {
+  const resolved = parseExpenseFundingSource(source) ?? 'kas_cafe';
+  return EXPENSE_FUNDING_SOURCES.find((s) => s.id === resolved)?.label ?? 'Kas Cafe';
+}
+
+export interface FundingSourceBucketSummary {
+  source: ExpenseFundingSource;
+  label: string;
+  count: number;
+  total: number;
+  paidCount: number;
+  paidTotal: number;
+  unpaidCount: number;
+  unpaidTotal: number;
+}
+
+export interface FundingSourceAnalyticsSummary {
+  bySource: Record<ExpenseFundingSource, FundingSourceBucketSummary>;
+  ordered: FundingSourceBucketSummary[];
+  totalPaidCount: number;
+  totalPaidAmount: number;
+  totalUnpaidCount: number;
+  totalUnpaidAmount: number;
+}
+
+export function calculateFundingSourceSummary(
+  purchases: PurchaseRecord[]
+): FundingSourceAnalyticsSummary {
+  const bySource = {} as Record<ExpenseFundingSource, FundingSourceBucketSummary>;
+  for (const meta of EXPENSE_FUNDING_SOURCES) {
+    bySource[meta.id] = {
+      source: meta.id,
+      label: meta.label,
+      count: 0,
+      total: 0,
+      paidCount: 0,
+      paidTotal: 0,
+      unpaidCount: 0,
+      unpaidTotal: 0,
+    };
+  }
+
+  let totalPaidCount = 0;
+  let totalPaidAmount = 0;
+  let totalUnpaidCount = 0;
+  let totalUnpaidAmount = 0;
+
+  for (const po of purchases) {
+    const source = resolvePurchasePaymentSource(po);
+    const status = resolvePurchasePaymentStatus(po);
+    const amount = Math.max(0, Number(po.total_cost) || 0);
+    const bucket = bySource[source];
+
+    bucket.count += 1;
+    bucket.total += amount;
+
+    if (status === 'unpaid') {
+      bucket.unpaidCount += 1;
+      bucket.unpaidTotal += amount;
+      totalUnpaidCount += 1;
+      totalUnpaidAmount += amount;
+    } else {
+      bucket.paidCount += 1;
+      bucket.paidTotal += amount;
+      totalPaidCount += 1;
+      totalPaidAmount += amount;
+    }
+  }
+
+  return {
+    bySource,
+    ordered: EXPENSE_FUNDING_SOURCES.map((meta) => bySource[meta.id]),
+    totalPaidCount,
+    totalPaidAmount,
+    totalUnpaidCount,
+    totalUnpaidAmount,
+  };
+}
 
 export type TempoDueState = 'paid' | 'overdue' | 'due_soon' | 'upcoming' | 'no_due_date';
 
@@ -62,7 +195,7 @@ export function getPaymentTermLabel(term?: ExpensePaymentTerm): string {
 }
 
 export function getPaymentStatusLabel(status?: ExpensePaymentStatus): string {
-  return status === 'unpaid' ? 'Belum Lunas' : 'Lunas';
+  return status === 'unpaid' ? 'Belum Dibayar' : 'Sudah Dibayar';
 }
 
 /**
@@ -121,7 +254,7 @@ export function evaluateTempoDueStatus(
     return {
       state: 'paid',
       daysRemaining: null,
-      label: 'Lunas',
+      label: 'Sudah Dibayar',
     };
   }
 
@@ -130,7 +263,7 @@ export function evaluateTempoDueStatus(
     return {
       state: 'no_due_date',
       daysRemaining: null,
-      label: 'Belum Lunas',
+      label: 'Belum Dibayar',
     };
   }
 
@@ -248,13 +381,16 @@ export function matchesExpenseStatusFilter(
 }
 
 /**
- * Pure transition: marks a purchase as Lunas (paid) or reverts it to Belum Lunas (unpaid).
+ * Pure transition: marks an expense as Sudah Dibayar (paid) or reverts it to Belum Dibayar (unpaid),
+ * recording who paid (`paid_by_name`) and from which funding source (`payment_source`).
  */
 export function applyTempoStatusUpdate(
   purchase: PurchaseRecord,
   input: {
     nextStatus: ExpensePaymentStatus;
     settlementPaymentMethod?: ExpensePaymentMethod;
+    paymentSource?: ExpenseFundingSource;
+    paidByName?: string;
     settlementNotes?: string;
     paidAtIso?: string;
     actorName: string;
@@ -262,19 +398,27 @@ export function applyTempoStatusUpdate(
 ): PurchaseRecord {
   const nextTerm: ExpensePaymentTerm =
     input.nextStatus === 'unpaid' ? 'tempo' : resolvePurchasePaymentTerm(purchase);
+  const nextSource: ExpenseFundingSource =
+    parseExpenseFundingSource(input.paymentSource) ?? resolvePurchasePaymentSource(purchase);
 
   if (input.nextStatus === 'paid') {
     const method = input.settlementPaymentMethod ?? purchase.payment_method ?? 'transfer';
     const paidAt = input.paidAtIso ?? new Date().toISOString();
     const cleanSettlementNote = input.settlementNotes?.trim() || undefined;
+    const resolvedPayer =
+      input.paidByName?.trim() ||
+      purchase.paid_by_name?.trim() ||
+      input.actorName.trim() ||
+      'Pengguna';
     return {
       ...purchase,
       payment_term: nextTerm,
       payment_status: 'paid',
       payment_method: method,
+      payment_source: nextSource,
       settlement_payment_method: method,
       paid_at: paidAt,
-      paid_by_name: input.actorName.trim() || 'Pengguna',
+      paid_by_name: resolvedPayer,
       settlement_notes: cleanSettlementNote,
     };
   }
@@ -283,8 +427,9 @@ export function applyTempoStatusUpdate(
     ...purchase,
     payment_term: 'tempo',
     payment_status: 'unpaid',
+    payment_source: nextSource,
     paid_at: undefined,
-    paid_by_name: undefined,
+    paid_by_name: input.paidByName?.trim() || undefined,
     settlement_payment_method: undefined,
     settlement_notes: undefined,
   };

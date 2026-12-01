@@ -38,6 +38,7 @@ import type {
   WhatsAppLogEntry,
 } from '../types';
 import type { SupabaseSyncStatus } from './posService';
+import { parseExpenseFundingSource } from '../utils/expenseTempo';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -379,6 +380,7 @@ export async function hydrateAllTablesFromSupabase(
       invoice_number: String(row.invoice_number || ''),
       total_cost: Number(row.total_cost) || 0,
       payment_method: (row.payment_method as ExpensePaymentMethod) || 'transfer',
+      payment_source: parseExpenseFundingSource(row.payment_source),
       payment_term:
         row.payment_term === 'tempo' || row.payment_status === 'unpaid' || Boolean(row.due_date)
           ? 'tempo'

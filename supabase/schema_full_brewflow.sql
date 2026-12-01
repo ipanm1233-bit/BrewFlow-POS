@@ -860,6 +860,7 @@ CREATE TABLE IF NOT EXISTS public.purchases (
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS expense_category text NOT NULL DEFAULT 'pembelian_bahan_baku';
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS payee_type text NOT NULL DEFAULT 'supplier';
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS payment_method text DEFAULT 'transfer';
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS payment_source text NOT NULL DEFAULT 'kas_cafe';
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS payment_term text NOT NULL DEFAULT 'cash_immediate';
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS payment_status text NOT NULL DEFAULT 'paid';
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS due_date date;

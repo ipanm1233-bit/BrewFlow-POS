@@ -325,7 +325,7 @@ export async function persistPurchaseToSupabase(params: {
       purchased_by_name: purchase.purchased_by_name,
       purchase_date: purchase.purchase_date,
     };
-    const fullPurchasePayload = {
+    const tempoPurchasePayload = {
       ...corePurchasePayload,
       payee_type: purchase.payee_type ?? 'supplier',
       payment_term: purchase.payment_term ?? 'cash_immediate',
@@ -336,12 +336,26 @@ export async function persistPurchaseToSupabase(params: {
       settlement_payment_method: purchase.settlement_payment_method ?? null,
       settlement_notes: purchase.settlement_notes ?? '',
     };
+    const fullPurchasePayload = {
+      ...tempoPurchasePayload,
+      payment_source: purchase.payment_source ?? 'kas_cafe',
+    };
 
     let { data: insertedPurchase, error: purchaseError } = await supabase
       .from('purchases')
       .insert(fullPurchasePayload)
       .select('id')
       .single();
+
+    if (purchaseError && isMissingColumnError(purchaseError.message)) {
+      const tempoRes = await supabase
+        .from('purchases')
+        .insert(tempoPurchasePayload)
+        .select('id')
+        .single();
+      insertedPurchase = tempoRes.data;
+      purchaseError = tempoRes.error;
+    }
 
     if (purchaseError && isMissingColumnError(purchaseError.message)) {
       const fallbackRes = await supabase
@@ -443,7 +457,7 @@ export async function updatePurchaseInSupabase(params: {
         notes: purchase.notes ?? '',
         purchase_date: purchase.purchase_date,
       };
-      const fullHeaderPatch = {
+      const tempoHeaderPatch = {
         ...coreHeaderPatch,
         payee_type: purchase.payee_type ?? 'supplier',
         payment_term: purchase.payment_term ?? 'cash_immediate',
@@ -454,11 +468,23 @@ export async function updatePurchaseInSupabase(params: {
         settlement_payment_method: purchase.settlement_payment_method ?? null,
         settlement_notes: purchase.settlement_notes ?? '',
       };
+      const fullHeaderPatch = {
+        ...tempoHeaderPatch,
+        payment_source: purchase.payment_source ?? 'kas_cafe',
+      };
 
       let { error: hdrError } = await supabase
         .from('purchases')
         .update(fullHeaderPatch)
         .eq('id', purchase.id);
+
+      if (hdrError && isMissingColumnError(hdrError.message)) {
+        const tempoRes = await supabase
+          .from('purchases')
+          .update(tempoHeaderPatch)
+          .eq('id', purchase.id);
+        hdrError = tempoRes.error;
+      }
 
       if (hdrError && isMissingColumnError(hdrError.message)) {
         const fallbackRes = await supabase
@@ -531,7 +557,7 @@ export async function updatePurchasePaymentStatusInSupabase(
   }
 
   try {
-    const fullPatch = {
+    const tempoPatch = {
       payment_term: purchase.payment_term ?? 'tempo',
       payment_status: purchase.payment_status ?? 'unpaid',
       payment_method: purchase.payment_method ?? 'transfer',
@@ -541,8 +567,16 @@ export async function updatePurchasePaymentStatusInSupabase(
       settlement_payment_method: purchase.settlement_payment_method ?? null,
       settlement_notes: purchase.settlement_notes ?? '',
     };
+    const fullPatch = {
+      ...tempoPatch,
+      payment_source: purchase.payment_source ?? 'kas_cafe',
+    };
 
-    const { error } = await supabase.from('purchases').update(fullPatch).eq('id', purchase.id);
+    let { error } = await supabase.from('purchases').update(fullPatch).eq('id', purchase.id);
+    if (error && isMissingColumnError(error.message)) {
+      const tempoRes = await supabase.from('purchases').update(tempoPatch).eq('id', purchase.id);
+      error = tempoRes.error;
+    }
     if (error && isMissingColumnError(error.message)) {
       const { error: fallbackError } = await supabase
         .from('purchases')

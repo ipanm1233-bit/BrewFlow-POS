@@ -9,10 +9,12 @@ import type {
 } from '../types';
 import { getExpenseCategoryLabel } from './expenseCategories';
 import {
+  getFundingSourceLabel,
   getPayeeTypeLabel,
   getPaymentStatusLabel,
   getPaymentTermLabel,
   resolvePurchasePayeeType,
+  resolvePurchasePaymentSource,
   resolvePurchasePaymentStatus,
   resolvePurchasePaymentTerm,
 } from './expenseTempo';
@@ -54,6 +56,18 @@ export function buildPurchaseEditSummary(before: PurchaseRecord, after: Purchase
   const afterStatus = resolvePurchasePaymentStatus(after);
   if (beforeStatus !== afterStatus) {
     changes.push(`Status bayar ${getPaymentStatusLabel(beforeStatus)} → ${getPaymentStatusLabel(afterStatus)}`);
+  }
+  const beforeSource = resolvePurchasePaymentSource(before);
+  const afterSource = resolvePurchasePaymentSource(after);
+  if (beforeSource !== afterSource) {
+    changes.push(
+      `Sumber dana ${getFundingSourceLabel(beforeSource)} → ${getFundingSourceLabel(afterSource)}`
+    );
+  }
+  const beforePayer = (before.paid_by_name ?? '').trim();
+  const afterPayer = (after.paid_by_name ?? '').trim();
+  if (beforePayer !== afterPayer) {
+    changes.push(`Dibayarkan oleh ${beforePayer || '-'} → ${afterPayer || '-'}`);
   }
   const beforeDue = (before.due_date ?? '').slice(0, 10);
   const afterDue = (after.due_date ?? '').slice(0, 10);
