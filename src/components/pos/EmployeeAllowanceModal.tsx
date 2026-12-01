@@ -10,6 +10,7 @@ import {
   createDefaultAllowanceQuota,
 } from '../../utils/employeeAllowance';
 import { getRoleDisplayLabel } from '../../utils/rbac';
+import { ModalPortal } from '../common/ModalPortal';
 
 interface EmployeeAllowanceModalProps {
   isOpen: boolean;
@@ -56,13 +57,14 @@ export function EmployeeAllowanceModal({
   if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-[#1A2E26]/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Pilih Karyawan untuk Klaim Jatah"
-      data-testid="pos-employee-allowance-modal"
-    >
+    <ModalPortal>
+      <div
+        className="fixed inset-0 z-[60] flex items-end justify-center bg-[#1A2E26]/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Pilih Karyawan untuk Klaim Jatah"
+        data-testid="pos-employee-allowance-modal"
+      >
       <div className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl sm:rounded-2xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB] px-5 py-4">
@@ -221,6 +223,7 @@ export function EmployeeAllowanceModal({
           </button>
         </div>
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }

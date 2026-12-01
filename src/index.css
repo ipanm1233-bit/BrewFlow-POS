@@ -61,6 +61,177 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ============================================================
+   Human-feeling Motion Primitives (compositor-only: opacity & transform)
+   ============================================================ */
+:root {
+  --bf-ease-human: cubic-bezier(0.22, 1, 0.36, 1);
+  --bf-ease-gentle: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes bf-login-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes bf-shell-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes bf-sidebar-in {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes bf-header-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes bf-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes bf-tab-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes bf-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes bf-drawer-in {
+  from {
+    opacity: 0.6;
+    transform: translateX(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes bf-welcome-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes bf-welcome-toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+}
+
+.bf-login-enter {
+  animation: bf-login-card-in 420ms var(--bf-ease-human) backwards;
+}
+
+.bf-shell-enter {
+  animation: bf-shell-in 320ms var(--bf-ease-human) backwards;
+}
+
+.bf-sidebar-enter {
+  animation: bf-sidebar-in 380ms var(--bf-ease-human) backwards;
+}
+
+.bf-header-enter {
+  animation: bf-header-in 340ms var(--bf-ease-human) 35ms backwards;
+}
+
+.bf-page-enter {
+  animation: bf-page-in 260ms var(--bf-ease-human) backwards;
+}
+
+.bf-tab-enter {
+  animation: bf-tab-in 190ms var(--bf-ease-human) backwards;
+}
+
+.bf-fade-in {
+  animation: bf-fade-in 220ms var(--bf-ease-human) backwards;
+}
+
+.bf-drawer-enter {
+  animation: bf-drawer-in 280ms var(--bf-ease-human) both;
+}
+
+.bf-welcome-toast {
+  animation: bf-welcome-toast-in 340ms var(--bf-ease-gentle) 80ms both;
+}
+
+.bf-welcome-toast-exit {
+  animation: bf-welcome-toast-out 280ms var(--bf-ease-human) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bf-login-enter,
+  .bf-shell-enter,
+  .bf-sidebar-enter,
+  .bf-header-enter,
+  .bf-page-enter,
+  .bf-tab-enter,
+  .bf-fade-in,
+  .bf-drawer-enter,
+  .bf-welcome-toast,
+  .bf-welcome-toast-exit {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
 @media print {
   @page {
     margin: 3mm;

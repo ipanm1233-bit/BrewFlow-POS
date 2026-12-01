@@ -4,6 +4,7 @@ import type {
   FinanceIncomeCategoryId,
   FinanceIncomeRecord,
   InventoryItem,
+  ItemCategoryType,
   MenuItem,
   OrderItemRecord,
   OrderRecord,
@@ -14,7 +15,11 @@ import type {
   PurchaseItemRecord,
   PurchaseRecord,
 } from '../types';
-import { EXPENSE_CATEGORIES } from './expenseCategories';
+import {
+  EXPENSE_CATEGORIES,
+  getInventoryTypeForExpenseCategory,
+  isInventoryLinkedExpenseCategory,
+} from './expenseCategories';
 import type { ExcelExportPayload } from './excelExport';
 import { FINANCE_INCOME_CATEGORIES } from './financeAnalytics';
 import { excelSerialToDateString, type ParsedWorkbook, type ParsedWorksheet } from './ooxmlReader';
@@ -38,6 +43,7 @@ export interface OrdersImportParseResult {
 export interface FinanceImportParseResult {
   purchases: PurchaseRecord[];
   incomes: FinanceIncomeRecord[];
+  newInventoryItems: InventoryItem[];
   totalExpenseRows: number;
   totalIncomeRows: number;
   duplicateInvoiceNumbers: string[];
@@ -46,6 +52,7 @@ export interface FinanceImportParseResult {
   totalExpenseAmount: number;
   totalIncomeAmount: number;
   matchedInventoryItemsCount: number;
+  inventorySyncItemCount: number;
 }
 
 // ============================================================================
@@ -957,6 +964,41 @@ function classifyFinanceSheet(sheet: ParsedWorksheet): 'expense' | 'income' | 'i
   return 'ignore';
 }
 
+function generateUniqueImportedSku(
+  itemName: string,
+  categoryType: ItemCategoryType,
+  usedSkus: Set<string>,
+  seq: number
+): string {
+  const prefix =
+    categoryType === 'raw_material'
+      ? 'BB'
+      : categoryType === 'packaging'
+        ? 'KM'
+        : categoryType === 'asset'
+          ? 'AS'
+          : 'OP';
+  const cleanWords = itemName
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]/g, '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const code =
+    cleanWords.length >= 2
+      ? `${cleanWords[0].slice(0, 2)}${cleanWords[1].slice(0, 2)}`.slice(0, 4)
+      : (cleanWords[0] ?? 'ITEM').slice(0, 4);
+
+  let counter = seq;
+  let candidate = `${prefix}-${code}-${String(counter).padStart(3, '0')}`;
+  while (usedSkus.has(candidate.toUpperCase())) {
+    counter += 1;
+    candidate = `${prefix}-${code}-${String(counter).padStart(3, '0')}`;
+  }
+  usedSkus.add(candidate.toUpperCase());
+  return candidate;
+}
+
 export function parseFinanceWorkbook(
   workbook: ParsedWorkbook,
   options: {
@@ -971,6 +1013,9 @@ export function parseFinanceWorkbook(
   const inventoryByLowerName = new Map<string, InventoryItem>(
     options.inventory.map((inv) => [inv.name.trim().toLowerCase(), inv])
   );
+  const usedSkus = new Set<string>(options.inventory.map((inv) => inv.sku.trim().toUpperCase()));
+  const plannedNewInventoryByLowerName = new Map<string, InventoryItem>();
+  const touchedUniqueInventoryIds = new Set<string>();
 
   const issues: ImportValidationIssue[] = [];
   const dupInvoices = new Set<string>();
@@ -989,6 +1034,7 @@ export function parseFinanceWorkbook(
     return {
       purchases: [],
       incomes: [],
+      newInventoryItems: [],
       totalExpenseRows: 0,
       totalIncomeRows: 0,
       duplicateInvoiceNumbers: [],
@@ -1004,6 +1050,7 @@ export function parseFinanceWorkbook(
       totalExpenseAmount: 0,
       totalIncomeAmount: 0,
       matchedInventoryItemsCount: 0,
+      inventorySyncItemCount: 0,
     };
   }
 
@@ -1118,15 +1165,54 @@ export function parseFinanceWorkbook(
         return;
       }
 
-      const matchedInv = inventoryByLowerName.get(itemName.toLowerCase());
-      if (matchedInv) matchedInventoryItemsCount += 1;
+      const rowExpenseCategory = parseExpenseCategory(rawCategory);
+      const isRowInventoryLinked = isInventoryLinkedExpenseCategory(rowExpenseCategory);
+      const itemLower = itemName.trim().toLowerCase();
+      const computedUnitPrice = Number((netLine / qty).toFixed(2));
+
+      let resolvedInventoryItem: InventoryItem | undefined = inventoryByLowerName.get(itemLower);
+      if (resolvedInventoryItem) {
+        matchedInventoryItemsCount += 1;
+        touchedUniqueInventoryIds.add(resolvedInventoryItem.id);
+      } else if (isRowInventoryLinked) {
+        const existingPlanned = plannedNewInventoryByLowerName.get(itemLower);
+        if (existingPlanned) {
+          resolvedInventoryItem = existingPlanned;
+          if (new Date(parsedDate).getTime() >= new Date(existingPlanned.updated_at).getTime()) {
+            existingPlanned.last_purchase_price = computedUnitPrice;
+            existingPlanned.updated_at = parsedDate;
+          }
+        } else {
+          const categoryType = getInventoryTypeForExpenseCategory(rowExpenseCategory);
+          const defaultUnit =
+            rawUnit || (categoryType === 'raw_material' ? 'gr' : 'pcs');
+          const nextSeq = plannedNewInventoryByLowerName.size + 1;
+          const newInvItem: InventoryItem = {
+            id: `inv-imp-${Date.now()}-${nextSeq}-${Math.random().toString(36).slice(2, 5)}`,
+            name: itemName.trim(),
+            sku: generateUniqueImportedSku(itemName, categoryType, usedSkus, nextSeq),
+            category_type: categoryType,
+            expense_category: rowExpenseCategory,
+            unit: defaultUnit,
+            current_stock: 0,
+            min_stock_threshold:
+              categoryType === 'asset' ? 0 : Math.max(1, Math.round(qty * 0.2)),
+            last_purchase_price: computedUnitPrice,
+            asset_condition: categoryType === 'asset' ? 'Baik' : undefined,
+            updated_at: parsedDate,
+          };
+          plannedNewInventoryByLowerName.set(itemLower, newInvItem);
+          resolvedInventoryItem = newInvItem;
+        }
+        touchedUniqueInventoryIds.add(resolvedInventoryItem.id);
+      }
 
       const purchaseItem: PurchaseItemRecord = {
-        inventory_item_id: matchedInv ? matchedInv.id : null,
+        inventory_item_id: resolvedInventoryItem ? resolvedInventoryItem.id : null,
         item_name: itemName,
-        unit: rawUnit || matchedInv?.unit || 'pcs',
+        unit: rawUnit || resolvedInventoryItem?.unit || 'pcs',
         quantity: Number(qty.toFixed(2)),
-        unit_price: Number((netLine / qty).toFixed(2)),
+        unit_price: computedUnitPrice,
         invoice_line_price: grossLine,
         item_discount: itemDiscount,
         net_line_total: netLine,
@@ -1151,7 +1237,7 @@ export function parseFinanceWorkbook(
       purchaseGroups.set(invKey, {
         invoiceNumber: invoiceNumber.trim(),
         purchaseDateIso: parsedDate,
-        expenseCategory: parseExpenseCategory(rawCategory),
+        expenseCategory: rowExpenseCategory,
         supplierName: rawSupplier || 'Supplier Migrasi',
         paymentMethod: parseExpensePaymentMethod(rawPayment),
         channel,
@@ -1274,9 +1360,12 @@ export function parseFinanceWorkbook(
   purchases.sort((a, b) => new Date(b.purchase_date).getTime() - new Date(a.purchase_date).getTime());
   incomes.sort((a, b) => new Date(b.income_date).getTime() - new Date(a.income_date).getTime());
 
+  const newInventoryItems = Array.from(plannedNewInventoryByLowerName.values());
+
   return {
     purchases,
     incomes,
+    newInventoryItems,
     totalExpenseRows,
     totalIncomeRows,
     duplicateInvoiceNumbers: Array.from(dupInvoices),
@@ -1285,5 +1374,6 @@ export function parseFinanceWorkbook(
     totalExpenseAmount: purchases.reduce((sum, p) => sum + p.total_cost, 0),
     totalIncomeAmount: incomes.reduce((sum, inc) => sum + inc.amount, 0),
     matchedInventoryItemsCount,
+    inventorySyncItemCount: touchedUniqueInventoryIds.size,
   };
 }

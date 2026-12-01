@@ -133,6 +133,14 @@ export function canCancelOrders(role: UserRole): boolean {
   return role === 'owner' || role === 'manager';
 }
 
+export function canEditFinanceRecords(role: UserRole): boolean {
+  return role === 'owner';
+}
+
+export function canDeleteFinanceRecords(role: UserRole): boolean {
+  return role === 'owner';
+}
+
 export function getRoleDisplayLabel(role: UserRole): string {
   switch (role) {
     case 'owner':

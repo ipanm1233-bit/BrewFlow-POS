@@ -10,6 +10,7 @@ import {
   type ExcelExportPayload,
   type ExportPeriodPreset,
 } from '../../utils/excelExport';
+import { ModalPortal } from './ModalPortal';
 
 interface PeriodicExcelExportProps {
   moduleTitle: string;
@@ -86,12 +87,13 @@ export function PeriodicExcelExport({
       </button>
 
       {open && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Export Data ${moduleTitle}`}
-        >
+        <ModalPortal>
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Export Data ${moduleTitle}`}
+          >
           <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
             {/* Header */}
             <div className="flex items-start justify-between gap-3 border-b border-[#E5E7EB] px-6 py-4">
@@ -271,6 +273,7 @@ export function PeriodicExcelExport({
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
     </>
   );

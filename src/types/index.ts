@@ -175,8 +175,12 @@ export interface OrderRecord {
 }
 
 export type PurchaseChannel = 'offline' | 'marketplace';
+export type ExpensePayeeType = 'supplier' | 'individual';
+export type ExpensePaymentTerm = 'cash_immediate' | 'tempo';
+export type ExpensePaymentStatus = 'paid' | 'unpaid';
 
 export interface PurchaseItemRecord {
+  id?: string;
   inventory_item_id: string | null;
   item_name: string;
   unit: string;
@@ -195,9 +199,17 @@ export interface PurchaseRecord {
   id: string;
   expense_category: ExpenseCategoryId;
   supplier_name: string;
+  payee_type?: ExpensePayeeType;
   invoice_number: string;
   total_cost: number;
   payment_method?: ExpensePaymentMethod;
+  payment_term?: ExpensePaymentTerm;
+  payment_status?: ExpensePaymentStatus;
+  due_date?: string; // YYYY-MM-DD or ISO date string
+  paid_at?: string; // ISO timestamp when tempo invoice is settled
+  paid_by_name?: string;
+  settlement_payment_method?: ExpensePaymentMethod;
+  settlement_notes?: string;
   purchase_channel?: PurchaseChannel;
   marketplace_name?: string;
   subtotal_before_discount?: number;
@@ -229,6 +241,31 @@ export interface FinanceIncomeRecord {
   notes?: string;
   recorded_by_name: string;
   income_date: string; // ISO string
+}
+
+export type FinanceActivityAction = 'edit' | 'delete';
+export type FinanceActivityTargetType = 'expense' | 'income';
+
+export interface FinanceAuditActor {
+  id: string;
+  name: string;
+  role: UserRole;
+}
+
+export interface FinanceActivityLogEntry {
+  id: string;
+  action: FinanceActivityAction;
+  target_type: FinanceActivityTargetType;
+  record_id: string;
+  reference_number: string;
+  record_title: string;
+  amount_before: number;
+  amount_after?: number;
+  summary: string;
+  actor_id: string;
+  actor_name: string;
+  actor_role: UserRole;
+  created_at: string;
 }
 
 export type AllowanceCategoryKind = 'food' | 'drink';

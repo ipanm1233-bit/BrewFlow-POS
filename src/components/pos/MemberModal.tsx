@@ -3,6 +3,7 @@ import { Award, Search, UserPlus, Users, X } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import type { Customer } from '../../types';
 import { getMemberDiscountRate } from '../../utils/posCalculations';
+import { ModalPortal } from '../common/ModalPortal';
 
 interface MemberModalProps {
   isOpen: boolean;
@@ -69,12 +70,13 @@ export function MemberModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-[#1A2E26]/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Pilih atau Daftar Member Pelanggan"
-    >
+    <ModalPortal>
+      <div
+        className="fixed inset-0 z-[60] flex items-end justify-center bg-[#1A2E26]/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Pilih atau Daftar Member Pelanggan"
+      >
       <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl sm:rounded-2xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB] px-5 py-3.5 sm:px-6 sm:py-4">
@@ -271,6 +273,7 @@ export function MemberModal({
           </form>
         )}
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }

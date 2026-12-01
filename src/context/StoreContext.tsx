@@ -13,6 +13,7 @@ import {
   INITIAL_VENDORS,
   INITIAL_VOUCHERS,
 } from '../data/seedData';
+import { mergeClientCatalog80s } from '../data/clientCatalog80s';
 import type {
   AppNotification,
   AssetCondition,
@@ -23,7 +24,12 @@ import type {
   EmployeeAllowanceQuota,
   EmploymentStatus,
   ExpenseCategoryId,
+  ExpensePayeeType,
   ExpensePaymentMethod,
+  ExpensePaymentStatus,
+  ExpensePaymentTerm,
+  FinanceActivityLogEntry,
+  FinanceAuditActor,
   FinanceIncomeCategoryId,
   FinanceIncomeRecord,
   InventoryItem,
@@ -92,7 +98,28 @@ import {
   markPendingOrderFailed,
   removePendingOrder,
 } from '../services/offlineQueueService';
-import { getDefaultExpenseCategoryForInventory } from '../utils/expenseCategories';
+import { getDefaultExpenseCategoryForInventory, getExpenseCategoryLabel } from '../utils/expenseCategories';
+import {
+  applyTempoStatusUpdate,
+  getPayeeTypeLabel,
+  getPaymentStatusLabel,
+  resolvePurchasePayeeType,
+  resolvePurchasePaymentStatus,
+  resolvePurchasePaymentTerm,
+} from '../utils/expenseTempo';
+import {
+  applyPurchaseEditDeltaToInventory,
+  buildIncomeEditSummary,
+  buildPurchaseEditSummary,
+  createFinanceActivityLogEntry,
+  reversePurchaseFromInventory,
+} from '../utils/financeAuditLog';
+import {
+  findUnlinkedInventoryPurchaseLines,
+  reconcilePurchasesToInventory,
+  type UnlinkedInventoryPurchaseSummary,
+} from '../utils/financeInventorySync';
+import { getFinanceIncomeCategoryLabel } from '../utils/financeAnalytics';
 import {
   DEFAULT_MEMBERSHIP_PROGRAM,
   isNewMemberPromoEligible,
@@ -128,13 +155,17 @@ import {
   deleteInventoryItemFromSupabase,
   deleteMenuItemFromSupabase,
   deleteOpnameScheduleFromSupabase,
+  deletePurchaseFromSupabase,
   fetchActiveOpnameSchedulesFromSupabase,
+  linkPurchaseItemsToInventoryInSupabase,
   mergeInventoryWithNewItems,
   persistPurchaseToSupabase,
   persistStockOpnameToSupabase,
   persistStoreSettingsToSupabase,
   removeInventoryAndPruneRecipes,
   syncMenuRecipesToSupabase,
+  updatePurchaseInSupabase,
+  updatePurchasePaymentStatusInSupabase,
   upsertInventoryItemToSupabase,
   upsertMenuItemToSupabase,
   upsertOpnameScheduleToSupabase,
@@ -150,7 +181,11 @@ import {
   subscribeOperationalBroadcast,
 } from '../services/pwaNotificationService';
 import { EMPLOYEE_SAFE_COLUMNS, getAppSessionToken, supabase } from '../lib/supabase';
-import { canCancelOrders } from '../utils/rbac';
+import {
+  canCancelOrders,
+  canDeleteFinanceRecords,
+  canEditFinanceRecords,
+} from '../utils/rbac';
 import {
   cancelOrderInSupabase,
   deleteOrderFromSupabase,
@@ -265,6 +300,7 @@ interface StoreContextValue {
   setPrefilledPurchaseVendorId: (vendorId: string | null) => void;
   purchases: PurchaseRecord[];
   financeIncomes: FinanceIncomeRecord[];
+  financeActivityLogs: FinanceActivityLogEntry[];
   opnameSchedules: StockOpnameSchedule[];
   dueOpnameSchedules: StockOpnameSchedule[];
   opnameLogs: StockOpnameLog[];
@@ -336,9 +372,20 @@ interface StoreContextValue {
     importedOrders: OrderRecord[],
     options?: { enableSupabaseSync?: boolean }
   ) => Promise<{ importedCount: number; skippedDuplicates: number; syncedCount: number }>;
+  unlinkedFinanceInventorySummary: UnlinkedInventoryPurchaseSummary;
+  financeInventorySyncError: string | null;
+  syncPurchasesToInventory: (options?: { enableSupabaseSync?: boolean }) => Promise<{
+    createdCount: number;
+    updatedCount: number;
+    linkedLinesCount: number;
+    touchedPurchasesCount: number;
+    syncedToSupabase: boolean;
+    supabaseError?: string;
+  }>;
   importFinanceBulk: (input: {
     purchases: PurchaseRecord[];
     incomes: FinanceIncomeRecord[];
+    newInventoryItems?: InventoryItem[];
     purchasedById: string;
     updateInventoryStock?: boolean;
     enableSupabaseSync?: boolean;
@@ -348,6 +395,9 @@ interface StoreContextValue {
     skippedDuplicateInvoices: number;
     skippedDuplicateIncomes: number;
     syncedPurchasesCount: number;
+    createdInventoryCount: number;
+    updatedInventoryCount: number;
+    supabaseError?: string;
   }>;
   addCustomer: (input: {
     name: string;
@@ -388,6 +438,14 @@ interface StoreContextValue {
     recipes: MenuItem['recipes'],
     enableSupabaseSync?: boolean
   ) => Promise<void>;
+  importClientCatalog80s: (enableSupabaseSync?: boolean) => Promise<{
+    addedInventoryCount: number;
+    addedMenusCount: number;
+    skippedInventoryCount: number;
+    skippedMenusCount: number;
+    supabaseSynced: boolean;
+    supabaseError?: string;
+  }>;
   addInventoryItem: (input: InventoryItemInput) => Promise<InventoryItem>;
   updateInventoryItem: (
     itemId: string,
@@ -420,6 +478,14 @@ interface StoreContextValue {
     shipping_cost?: number;
     service_fee?: number;
     net_total_cost?: number;
+    payee_type?: ExpensePayeeType;
+    payment_term?: ExpensePaymentTerm;
+    payment_status?: ExpensePaymentStatus;
+    due_date?: string;
+    paid_at?: string;
+    paid_by_name?: string;
+    settlement_payment_method?: ExpensePaymentMethod;
+    settlement_notes?: string;
     enableSupabaseSync?: boolean;
   }) => Promise<{ purchase: PurchaseRecord; syncStatus: SupabaseSyncStatus }>;
   setEmployeeAllowanceQuota: (
@@ -442,6 +508,43 @@ interface StoreContextValue {
     recordedByName: string;
   }) => { ok: boolean; message: string; logs: EmployeeAllowanceLog[] };
   deleteEmployeeAllowance: (logId: string) => void;
+  updatePurchase: (input: {
+    purchaseId: string;
+    patch: {
+      expense_category: ExpenseCategoryId;
+      supplier_name: string;
+      invoice_number: string;
+      purchase_date: string;
+      payment_method: ExpensePaymentMethod;
+      purchase_channel?: PurchaseChannel;
+      marketplace_name?: string;
+      marketplace_voucher_discount?: number;
+      shipping_cost?: number;
+      service_fee?: number;
+      payee_type?: ExpensePayeeType;
+      payment_term?: ExpensePaymentTerm;
+      payment_status?: ExpensePaymentStatus;
+      due_date?: string;
+      notes?: string;
+      items: PurchaseItemRecord[];
+    };
+    actor: FinanceAuditActor;
+    enableSupabaseSync?: boolean;
+  }) => Promise<{ ok: boolean; purchase?: PurchaseRecord; error?: string }>;
+  updatePurchasePaymentStatus: (input: {
+    purchaseId: string;
+    nextStatus: ExpensePaymentStatus;
+    settlementMethod?: ExpensePaymentMethod;
+    settlementDate?: string;
+    settlementNotes?: string;
+    actor: FinanceAuditActor;
+    enableSupabaseSync?: boolean;
+  }) => Promise<{ ok: boolean; purchase?: PurchaseRecord; error?: string }>;
+  deletePurchase: (input: {
+    purchaseId: string;
+    actor: FinanceAuditActor;
+    enableSupabaseSync?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
   addFinanceIncome: (input: {
     category: FinanceIncomeCategoryId;
     source_name: string;
@@ -452,7 +555,23 @@ interface StoreContextValue {
     recorded_by_name: string;
     income_date?: string;
   }) => FinanceIncomeRecord;
-  deleteFinanceIncome: (incomeId: string) => void;
+  updateFinanceIncome: (input: {
+    incomeId: string;
+    patch: {
+      category: FinanceIncomeCategoryId;
+      source_name: string;
+      reference_number: string;
+      amount: number;
+      payment_method: ExpensePaymentMethod;
+      notes?: string;
+      income_date: string;
+    };
+    actor: FinanceAuditActor;
+  }) => { ok: boolean; income?: FinanceIncomeRecord; error?: string };
+  deleteFinanceIncome: (
+    incomeId: string,
+    actor: FinanceAuditActor
+  ) => { ok: boolean; error?: string };
   submitStockOpname: (input: {
     scheduleId: string | null;
     scheduleTitle: string;
@@ -639,6 +758,7 @@ const EMPLOYEE_ALLOWANCE_QUOTAS_STORAGE_KEY = 'brewflow_employee_allowance_quota
 const MENU_BUNDLES_STORAGE_KEY = 'brewflow_menu_bundles_v1';
 const PURCHASE_META_STORAGE_KEY = 'brewflow_purchase_meta_v1';
 const FINANCE_INCOMES_STORAGE_KEY = 'brewflow_finance_incomes_v1';
+const FINANCE_ACTIVITY_LOGS_STORAGE_KEY = 'brewflow_finance_activity_logs_v1';
 
 type StoredBundleMeta = Record<string, { is_bundle: boolean; bundle_items: MenuBundleItem[] }>;
 type StoredPurchaseMeta = Record<
@@ -654,6 +774,14 @@ type StoredPurchaseMeta = Record<
     | 'service_fee'
     | 'total_cost'
     | 'items'
+    | 'payee_type'
+    | 'payment_term'
+    | 'payment_status'
+    | 'due_date'
+    | 'paid_at'
+    | 'paid_by_name'
+    | 'settlement_payment_method'
+    | 'settlement_notes'
   >
 >;
 
@@ -719,6 +847,14 @@ function savePurchaseMetaEntry(record: PurchaseRecord) {
       service_fee: record.service_fee,
       total_cost: record.total_cost,
       items: record.items,
+      payee_type: record.payee_type,
+      payment_term: record.payment_term,
+      payment_status: record.payment_status,
+      due_date: record.due_date,
+      paid_at: record.paid_at,
+      paid_by_name: record.paid_by_name,
+      settlement_payment_method: record.settlement_payment_method,
+      settlement_notes: record.settlement_notes,
     };
     window.localStorage.setItem(PURCHASE_META_STORAGE_KEY, JSON.stringify(current));
   } catch {
@@ -743,6 +879,14 @@ function applyPurchaseMeta(list: PurchaseRecord[]): PurchaseRecord[] {
       service_fee: entry.service_fee ?? p.service_fee,
       total_cost: entry.total_cost ?? p.total_cost,
       items: entry.items && entry.items.length > 0 ? entry.items : p.items,
+      payee_type: p.payee_type ?? entry.payee_type,
+      payment_term: p.payment_term ?? entry.payment_term,
+      payment_status: p.payment_status ?? entry.payment_status,
+      due_date: p.due_date ?? entry.due_date,
+      paid_at: p.paid_at ?? entry.paid_at,
+      paid_by_name: p.paid_by_name ?? entry.paid_by_name,
+      settlement_payment_method: p.settlement_payment_method ?? entry.settlement_payment_method,
+      settlement_notes: p.settlement_notes ?? entry.settlement_notes,
     };
   });
 }
@@ -774,6 +918,17 @@ function loadInitialFinanceIncomes(): FinanceIncomeRecord[] {
     const raw = window.localStorage.getItem(FINANCE_INCOMES_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as FinanceIncomeRecord[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadInitialFinanceActivityLogs(): FinanceActivityLogEntry[] {
+  try {
+    const raw = window.localStorage.getItem(FINANCE_ACTIVITY_LOGS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as FinanceActivityLogEntry[];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -851,6 +1006,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
   const [financeIncomes, setFinanceIncomes] = useState<FinanceIncomeRecord[]>(
     loadInitialFinanceIncomes
+  );
+  const [financeActivityLogs, setFinanceActivityLogs] = useState<FinanceActivityLogEntry[]>(
+    loadInitialFinanceActivityLogs
   );
   const [opnameSchedules, setOpnameSchedules] =
     useState<StockOpnameSchedule[]>(INITIAL_OPNAME_SCHEDULES);
@@ -2387,6 +2545,153 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const importClientCatalog80s = useCallback(
+    async (
+      enableSupabaseSync = false
+    ): Promise<{
+      addedInventoryCount: number;
+      addedMenusCount: number;
+      skippedInventoryCount: number;
+      skippedMenusCount: number;
+      supabaseSynced: boolean;
+      supabaseError?: string;
+    }> => {
+      let activeCategories = categories;
+
+      if (enableSupabaseSync && supabase) {
+        const hasUuidCategories = activeCategories.some(
+          (cat) => cat.id !== 'all' && isUuid(cat.id)
+        );
+        if (!hasUuidCategories) {
+          try {
+            const defaultCats = [
+              { name: 'Kopi', icon_name: 'coffee', sort_order: 1 },
+              { name: 'Non-Kopi', icon_name: 'cup-soda', sort_order: 2 },
+              { name: 'Makanan', icon_name: 'utensils', sort_order: 3 },
+              { name: 'Snack', icon_name: 'cookie', sort_order: 4 },
+            ];
+            const { data: catRows, error: catErr } = await supabase
+              .from('categories')
+              .upsert(defaultCats, { onConflict: 'name' })
+              .select('*');
+            if (!catErr && Array.isArray(catRows) && catRows.length > 0) {
+              const mappedCats: Category[] = catRows.map((row) => ({
+                id: String(row.id),
+                name: String(row.name),
+                icon_name: (row.icon_name as Category['icon_name']) || 'coffee',
+                sort_order: Number(row.sort_order) || 0,
+              }));
+              activeCategories = ensureAllCategoryTab(mappedCats);
+              setCategories(activeCategories);
+            }
+          } catch {
+            // Keep existing activeCategories if remote category bootstrap fails
+          }
+        }
+      }
+
+      const merge = mergeClientCatalog80s(inventory, menus, activeCategories);
+
+      if (merge.addedInventory.length > 0) {
+        setInventory(merge.mergedInventory);
+      }
+      if (merge.addedMenus.length > 0) {
+        setMenus(merge.mergedMenus);
+      }
+
+      if (!enableSupabaseSync || !supabase) {
+        return {
+          addedInventoryCount: merge.addedInventory.length,
+          addedMenusCount: merge.addedMenus.length,
+          skippedInventoryCount: merge.skippedInventoryCount,
+          skippedMenusCount: merge.skippedMenusCount,
+          supabaseSynced: false,
+        };
+      }
+
+      let firstError: string | undefined;
+      const invIdRemap = new Map<string, string>();
+
+      for (const inv of merge.addedInventory) {
+        const res = await upsertInventoryItemToSupabase(inv, true, true);
+        if (res.synced && res.id) {
+          invIdRemap.set(inv.id, res.id);
+        } else if (!res.synced && res.error && !firstError) {
+          firstError = res.error;
+        }
+      }
+
+      if (invIdRemap.size > 0) {
+        setInventory((prev) =>
+          prev.map((item) => {
+            const realId = invIdRemap.get(item.id);
+            return realId ? { ...item, id: realId } : item;
+          })
+        );
+      }
+
+      const menuRemap = new Map<string, { id: string; recipes: MenuItem['recipes'] }>();
+
+      for (const menu of merge.addedMenus) {
+        const resolvedCatId = resolveMenuCategoryId(menu.category_id, activeCategories);
+        const remappedRecipes = menu.recipes.map((rec) => ({
+          ...rec,
+          inventory_item_id: invIdRemap.get(rec.inventory_item_id) ?? rec.inventory_item_id,
+        }));
+        const menuPayload: MenuItem = {
+          ...menu,
+          category_id: resolvedCatId,
+          recipes: remappedRecipes,
+        };
+        const res = await upsertMenuItemToSupabase(menuPayload, true, true);
+        if (res.synced && res.id) {
+          const syncedRecipes = remappedRecipes.map((rec) => ({
+            ...rec,
+            menu_id: res.id!,
+          }));
+          menuRemap.set(menu.id, { id: res.id, recipes: syncedRecipes });
+          const recRes = await syncMenuRecipesToSupabase(res.id, syncedRecipes, true);
+          if (!recRes.synced && recRes.error && !firstError) {
+            firstError = recRes.error;
+          }
+        } else if (!res.synced && res.error && !firstError) {
+          firstError = res.error;
+        }
+      }
+
+      if (menuRemap.size > 0 || invIdRemap.size > 0) {
+        setMenus((prev) =>
+          prev.map((m) => {
+            const mapped = menuRemap.get(m.id);
+            if (mapped) {
+              return { ...m, id: mapped.id, recipes: mapped.recipes };
+            }
+            if (invIdRemap.size > 0) {
+              return {
+                ...m,
+                recipes: m.recipes.map((r) => ({
+                  ...r,
+                  inventory_item_id: invIdRemap.get(r.inventory_item_id) ?? r.inventory_item_id,
+                })),
+              };
+            }
+            return m;
+          })
+        );
+      }
+
+      return {
+        addedInventoryCount: merge.addedInventory.length,
+        addedMenusCount: merge.addedMenus.length,
+        skippedInventoryCount: merge.skippedInventoryCount,
+        skippedMenusCount: merge.skippedMenusCount,
+        supabaseSynced: !firstError,
+        supabaseError: firstError,
+      };
+    },
+    [categories, inventory, menus]
+  );
+
   const addInventoryItem = useCallback(
     async (input: InventoryItemInput): Promise<InventoryItem> => {
       const prefix =
@@ -2540,6 +2845,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       shipping_cost?: number;
       service_fee?: number;
       net_total_cost?: number;
+      payee_type?: ExpensePayeeType;
+      payment_term?: ExpensePaymentTerm;
+      payment_status?: ExpensePaymentStatus;
+      due_date?: string;
+      paid_at?: string;
+      paid_by_name?: string;
+      settlement_payment_method?: ExpensePaymentMethod;
+      settlement_notes?: string;
       enableSupabaseSync?: boolean;
     }): Promise<{ purchase: PurchaseRecord; syncStatus: SupabaseSyncStatus }> => {
       const nowIso = new Date().toISOString();
@@ -2551,6 +2864,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       );
       const totalCost =
         input.net_total_cost !== undefined ? Math.max(0, Math.round(input.net_total_cost)) : computedItemsTotal;
+      const paymentTerm: ExpensePaymentTerm = input.payment_term ?? 'cash_immediate';
+      const paymentStatus: ExpensePaymentStatus =
+        paymentTerm === 'tempo' ? input.payment_status ?? 'unpaid' : 'paid';
+      const resolvedPaidAt =
+        paymentStatus === 'paid' ? input.paid_at ?? nowIso : undefined;
       const record: PurchaseRecord = {
         id: `po-${Date.now()}`,
         expense_category: input.expense_category,
@@ -2568,6 +2886,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         shipping_cost: input.shipping_cost,
         service_fee: input.service_fee,
         payment_method: input.payment_method ?? 'transfer',
+        payee_type: input.payee_type ?? 'supplier',
+        payment_term: paymentTerm,
+        payment_status: paymentStatus,
+        due_date: paymentTerm === 'tempo' ? input.due_date || undefined : undefined,
+        paid_at: resolvedPaidAt,
+        paid_by_name: paymentStatus === 'paid' ? input.paid_by_name ?? input.purchased_by_name : undefined,
+        settlement_payment_method:
+          paymentStatus === 'paid'
+            ? input.settlement_payment_method ?? input.payment_method ?? 'transfer'
+            : undefined,
+        settlement_notes: input.settlement_notes?.trim() || undefined,
         notes: input.notes?.trim() || undefined,
         purchased_by_name: input.purchased_by_name,
         purchase_date: nowIso,
@@ -2926,6 +3255,388 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const persistFinanceActivityLogs = useCallback((next: FinanceActivityLogEntry[]) => {
+    try {
+      window.localStorage.setItem(
+        FINANCE_ACTIVITY_LOGS_STORAGE_KEY,
+        JSON.stringify(next.slice(0, 500))
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const appendFinanceActivityLog = useCallback(
+    (entry: FinanceActivityLogEntry) => {
+      setFinanceActivityLogs((prev) => {
+        const next = [entry, ...prev].slice(0, 500);
+        persistFinanceActivityLogs(next);
+        return next;
+      });
+    },
+    [persistFinanceActivityLogs]
+  );
+
+  const updatePurchase = useCallback(
+    async (input: {
+      purchaseId: string;
+      patch: {
+        expense_category: ExpenseCategoryId;
+        supplier_name: string;
+        invoice_number: string;
+        purchase_date: string;
+        payment_method: ExpensePaymentMethod;
+        purchase_channel?: PurchaseChannel;
+        marketplace_name?: string;
+        marketplace_voucher_discount?: number;
+        shipping_cost?: number;
+        service_fee?: number;
+        payee_type?: ExpensePayeeType;
+        payment_term?: ExpensePaymentTerm;
+        payment_status?: ExpensePaymentStatus;
+        due_date?: string;
+        notes?: string;
+        items: PurchaseItemRecord[];
+      };
+      actor: FinanceAuditActor;
+      enableSupabaseSync?: boolean;
+    }): Promise<{ ok: boolean; purchase?: PurchaseRecord; error?: string }> => {
+      if (!canEditFinanceRecords(input.actor.role)) {
+        return {
+          ok: false,
+          error: 'Hanya role Owner yang diizinkan mengedit data pengeluaran keuangan.',
+        };
+      }
+
+      const existing = purchases.find((p) => p.id === input.purchaseId);
+      if (!existing) {
+        return { ok: false, error: 'Data pengeluaran tidak ditemukan.' };
+      }
+
+      const normalizedItems: PurchaseItemRecord[] = input.patch.items.map((item) => {
+        const qty = Math.max(0.01, Number(item.quantity) || 1);
+        const unitPrice = Math.max(0, Number(item.unit_price) || 0);
+        const itemDiscount = Math.max(0, Math.round(Number(item.item_discount) || 0));
+        const gross = Math.round(qty * unitPrice);
+        const net =
+          item.net_line_total !== undefined
+            ? Math.max(0, Math.round(item.net_line_total))
+            : Math.max(0, gross - itemDiscount);
+        return {
+          ...item,
+          item_name: item.item_name.trim() || 'Item Pengeluaran',
+          unit: item.unit.trim() || 'pcs',
+          quantity: Number(qty.toFixed(2)),
+          unit_price: Number((net / qty).toFixed(2)),
+          invoice_line_price: gross,
+          item_discount: itemDiscount,
+          net_line_total: net,
+        };
+      });
+
+      const grossSubtotal = normalizedItems.reduce(
+        (sum, it) => sum + (it.invoice_line_price ?? Math.round(it.quantity * it.unit_price)),
+        0
+      );
+      const totalItemDiscount = normalizedItems.reduce(
+        (sum, it) => sum + (it.item_discount ?? 0),
+        0
+      );
+      const netItemsTotal = normalizedItems.reduce(
+        (sum, it) => sum + (it.net_line_total ?? Math.round(it.quantity * it.unit_price)),
+        0
+      );
+      const voucherDiscount = Math.max(
+        0,
+        Math.round(Number(input.patch.marketplace_voucher_discount) || 0)
+      );
+      const shippingCost = Math.max(0, Math.round(Number(input.patch.shipping_cost) || 0));
+      const serviceFee = Math.max(0, Math.round(Number(input.patch.service_fee) || 0));
+      const totalCost = Math.max(
+        0,
+        Math.round(netItemsTotal - voucherDiscount + shippingCost + serviceFee)
+      );
+
+      const channel = input.patch.purchase_channel ?? existing.purchase_channel ?? 'offline';
+      const nextPayeeType = input.patch.payee_type ?? resolvePurchasePayeeType(existing);
+      const nextPaymentTerm = input.patch.payment_term ?? resolvePurchasePaymentTerm(existing);
+      const nextPaymentStatus: ExpensePaymentStatus =
+        nextPaymentTerm === 'tempo'
+          ? input.patch.payment_status ?? resolvePurchasePaymentStatus(existing)
+          : 'paid';
+      const nextDueDate =
+        nextPaymentTerm === 'tempo'
+          ? input.patch.due_date !== undefined
+            ? input.patch.due_date || undefined
+            : existing.due_date
+          : undefined;
+      const nowIso = new Date().toISOString();
+      const updatedPurchase: PurchaseRecord = {
+        ...existing,
+        expense_category: input.patch.expense_category,
+        supplier_name: input.patch.supplier_name.trim() || existing.supplier_name,
+        invoice_number: input.patch.invoice_number.trim() || existing.invoice_number,
+        purchase_date: input.patch.purchase_date
+          ? new Date(input.patch.purchase_date).toISOString()
+          : existing.purchase_date,
+        payment_method: input.patch.payment_method,
+        purchase_channel: channel,
+        marketplace_name:
+          channel === 'marketplace'
+            ? input.patch.marketplace_name?.trim() || existing.marketplace_name || 'Marketplace'
+            : undefined,
+        subtotal_before_discount: grossSubtotal,
+        total_item_discount: totalItemDiscount,
+        marketplace_voucher_discount: voucherDiscount,
+        shipping_cost: shippingCost,
+        service_fee: serviceFee,
+        total_cost: totalCost,
+        payee_type: nextPayeeType,
+        payment_term: nextPaymentTerm,
+        payment_status: nextPaymentStatus,
+        due_date: nextDueDate,
+        paid_at:
+          nextPaymentStatus === 'paid'
+            ? existing.paid_at ?? nowIso
+            : undefined,
+        paid_by_name:
+          nextPaymentStatus === 'paid'
+            ? existing.paid_by_name ?? input.actor.name
+            : undefined,
+        settlement_payment_method:
+          nextPaymentStatus === 'paid'
+            ? existing.settlement_payment_method ?? input.patch.payment_method
+            : undefined,
+        settlement_notes:
+          nextPaymentStatus === 'paid' ? existing.settlement_notes : undefined,
+        notes: input.patch.notes?.trim() || undefined,
+        items: normalizedItems,
+      };
+
+      savePurchaseMetaEntry(updatedPurchase);
+      setPurchases((prev) =>
+        prev
+          .map((p) => (p.id === existing.id ? updatedPurchase : p))
+          .sort(
+            (a, b) => new Date(b.purchase_date).getTime() - new Date(a.purchase_date).getTime()
+          )
+      );
+
+      const { updatedInventory, touchedIds } = applyPurchaseEditDeltaToInventory(
+        inventory,
+        existing,
+        updatedPurchase,
+        nowIso
+      );
+      const updatedInventoryItems =
+        touchedIds.length > 0
+          ? updatedInventory.filter((inv) => touchedIds.includes(inv.id))
+          : [];
+      if (touchedIds.length > 0) {
+        setInventory(updatedInventory);
+      }
+
+      if (input.enableSupabaseSync) {
+        await updatePurchaseInSupabase({
+          purchase: updatedPurchase,
+          updatedInventoryItems,
+          enableSupabaseSync: true,
+        });
+      }
+
+      const summary = buildPurchaseEditSummary(existing, updatedPurchase);
+      const logEntry = createFinanceActivityLogEntry({
+        action: 'edit',
+        targetType: 'expense',
+        recordId: updatedPurchase.id,
+        referenceNumber: updatedPurchase.invoice_number,
+        recordTitle: `${updatedPurchase.supplier_name} · ${getExpenseCategoryLabel(updatedPurchase.expense_category)}`,
+        amountBefore: existing.total_cost,
+        amountAfter: updatedPurchase.total_cost,
+        summary,
+        actor: input.actor,
+        createdAt: nowIso,
+      });
+      appendFinanceActivityLog(logEntry);
+
+      pushOperationalNotification({
+        type: 'purchase',
+        title: `Data Pengeluaran Diedit · ${updatedPurchase.invoice_number}`,
+        message: `${input.actor.name} (Owner) mengedit pengeluaran ${updatedPurchase.supplier_name}: ${summary}.`,
+        targetPage: 'purchasing',
+        targetRoles: ['owner', 'manager'],
+        senderName: input.actor.name,
+      });
+
+      return { ok: true, purchase: updatedPurchase };
+    },
+    [appendFinanceActivityLog, inventory, purchases, pushOperationalNotification]
+  );
+
+  const updatePurchasePaymentStatus = useCallback(
+    async (input: {
+      purchaseId: string;
+      nextStatus: ExpensePaymentStatus;
+      settlementMethod?: ExpensePaymentMethod;
+      settlementDate?: string;
+      settlementNotes?: string;
+      actor: FinanceAuditActor;
+      enableSupabaseSync?: boolean;
+    }): Promise<{ ok: boolean; purchase?: PurchaseRecord; error?: string }> => {
+      if (input.actor.role !== 'owner' && input.actor.role !== 'manager') {
+        return {
+          ok: false,
+          error: 'Hanya Owner atau Manager yang dapat memperbarui status pembayaran tempo.',
+        };
+      }
+
+      const existing = purchases.find((p) => p.id === input.purchaseId);
+      if (!existing) {
+        return { ok: false, error: 'Data pengeluaran tidak ditemukan.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const settledIso =
+        input.nextStatus === 'paid'
+          ? input.settlementDate
+            ? new Date(
+                input.settlementDate.length === 10
+                  ? `${input.settlementDate}T12:00:00.000Z`
+                  : input.settlementDate
+              ).toISOString()
+            : nowIso
+          : undefined;
+
+      const updatedPurchase = applyTempoStatusUpdate(existing, {
+        nextStatus: input.nextStatus,
+        settlementPaymentMethod: input.settlementMethod,
+        settlementNotes: input.settlementNotes,
+        actorName: input.actor.name,
+        paidAtIso: settledIso,
+      });
+
+      savePurchaseMetaEntry(updatedPurchase);
+      setPurchases((prev) => prev.map((p) => (p.id === existing.id ? updatedPurchase : p)));
+
+      if (input.enableSupabaseSync) {
+        await updatePurchasePaymentStatusInSupabase(updatedPurchase, true);
+      }
+
+      const prevStatusLabel = getPaymentStatusLabel(resolvePurchasePaymentStatus(existing));
+      const nextStatusLabel = getPaymentStatusLabel(input.nextStatus);
+      const payeeLabel = getPayeeTypeLabel(resolvePurchasePayeeType(updatedPurchase));
+      const detailNote =
+        input.nextStatus === 'paid'
+          ? `Metode: ${(updatedPurchase.settlement_payment_method ?? updatedPurchase.payment_method ?? 'transfer').toUpperCase()}${
+              updatedPurchase.settlement_notes ? ` · ${updatedPurchase.settlement_notes}` : ''
+            }`
+          : 'Dikembalikan ke status tagihan belum lunas';
+      const summary = `Status pembayaran tempo (${payeeLabel}): ${prevStatusLabel} → ${nextStatusLabel}. ${detailNote}`;
+
+      const logEntry = createFinanceActivityLogEntry({
+        action: 'edit',
+        targetType: 'expense',
+        recordId: updatedPurchase.id,
+        referenceNumber: updatedPurchase.invoice_number,
+        recordTitle: `${updatedPurchase.supplier_name} · ${getExpenseCategoryLabel(updatedPurchase.expense_category)}`,
+        amountBefore: existing.total_cost,
+        amountAfter: updatedPurchase.total_cost,
+        summary,
+        actor: input.actor,
+        createdAt: nowIso,
+      });
+      appendFinanceActivityLog(logEntry);
+
+      pushOperationalNotification({
+        type: 'purchase',
+        title:
+          input.nextStatus === 'paid'
+            ? `Tempo Lunas · ${updatedPurchase.supplier_name}`
+            : `Status Tempo Diubah · ${updatedPurchase.supplier_name}`,
+        message: `${input.actor.name} mengubah status tagihan ${updatedPurchase.invoice_number} (Rp ${updatedPurchase.total_cost.toLocaleString('id-ID')}) menjadi ${nextStatusLabel}.`,
+        targetPage: 'purchasing',
+        targetRoles: ['owner', 'manager'],
+        senderName: input.actor.name,
+      });
+
+      return { ok: true, purchase: updatedPurchase };
+    },
+    [appendFinanceActivityLog, purchases, pushOperationalNotification]
+  );
+
+  const deletePurchase = useCallback(
+    async (input: {
+      purchaseId: string;
+      actor: FinanceAuditActor;
+      enableSupabaseSync?: boolean;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!canDeleteFinanceRecords(input.actor.role)) {
+        return {
+          ok: false,
+          error: 'Hanya role Owner yang diizinkan menghapus data pengeluaran keuangan.',
+        };
+      }
+
+      const existing = purchases.find((p) => p.id === input.purchaseId);
+      if (!existing) {
+        return { ok: false, error: 'Data pengeluaran tidak ditemukan.' };
+      }
+
+      setPurchases((prev) => prev.filter((p) => p.id !== existing.id));
+
+      const nowIso = new Date().toISOString();
+      const { updatedInventory, touchedIds } = reversePurchaseFromInventory(
+        inventory,
+        existing,
+        nowIso
+      );
+      const updatedInventoryItems =
+        touchedIds.length > 0
+          ? updatedInventory.filter((inv) => touchedIds.includes(inv.id))
+          : [];
+      if (touchedIds.length > 0) {
+        setInventory(updatedInventory);
+      }
+
+      if (input.enableSupabaseSync) {
+        await deletePurchaseFromSupabase({
+          purchaseId: existing.id,
+          invoiceNumber: existing.invoice_number,
+          updatedInventoryItems,
+          enableSupabaseSync: true,
+        });
+      }
+
+      const itemSummary = existing.items
+        .map((it) => `${it.item_name} (${it.quantity} ${it.unit})`)
+        .join(', ');
+      const logEntry = createFinanceActivityLogEntry({
+        action: 'delete',
+        targetType: 'expense',
+        recordId: existing.id,
+        referenceNumber: existing.invoice_number,
+        recordTitle: `${existing.supplier_name} · ${getExpenseCategoryLabel(existing.expense_category)}`,
+        amountBefore: existing.total_cost,
+        summary: `Menghapus pengeluaran ${existing.invoice_number}${itemSummary ? ` (${itemSummary})` : ''}${touchedIds.length > 0 ? ' · Stok inventori terkait disesuaikan.' : '.'}`,
+        actor: input.actor,
+        createdAt: nowIso,
+      });
+      appendFinanceActivityLog(logEntry);
+
+      pushOperationalNotification({
+        type: 'purchase',
+        title: `Data Pengeluaran Dihapus · ${existing.invoice_number}`,
+        message: `${input.actor.name} (Owner) menghapus pengeluaran ${existing.supplier_name} senilai Rp ${existing.total_cost.toLocaleString('id-ID')}.`,
+        targetPage: 'purchasing',
+        targetRoles: ['owner', 'manager'],
+        senderName: input.actor.name,
+      });
+
+      return { ok: true };
+    },
+    [appendFinanceActivityLog, inventory, purchases, pushOperationalNotification]
+  );
+
   const addFinanceIncome = useCallback(
     (input: {
       category: FinanceIncomeCategoryId;
@@ -2964,15 +3675,127 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [persistFinanceIncomes]
   );
 
+  const updateFinanceIncome = useCallback(
+    (input: {
+      incomeId: string;
+      patch: {
+        category: FinanceIncomeCategoryId;
+        source_name: string;
+        reference_number: string;
+        amount: number;
+        payment_method: ExpensePaymentMethod;
+        notes?: string;
+        income_date: string;
+      };
+      actor: FinanceAuditActor;
+    }): { ok: boolean; income?: FinanceIncomeRecord; error?: string } => {
+      if (!canEditFinanceRecords(input.actor.role)) {
+        return {
+          ok: false,
+          error: 'Hanya role Owner yang diizinkan mengedit data pemasukan keuangan.',
+        };
+      }
+
+      const existing = financeIncomes.find((inc) => inc.id === input.incomeId);
+      if (!existing) {
+        return { ok: false, error: 'Data pemasukan tidak ditemukan.' };
+      }
+
+      const updated: FinanceIncomeRecord = {
+        ...existing,
+        category: input.patch.category,
+        source_name: input.patch.source_name.trim() || existing.source_name,
+        reference_number: input.patch.reference_number.trim() || existing.reference_number,
+        amount: Math.max(0, Math.round(Number(input.patch.amount) || 0)),
+        payment_method: input.patch.payment_method,
+        notes: input.patch.notes?.trim() || undefined,
+        income_date: input.patch.income_date
+          ? new Date(input.patch.income_date).toISOString()
+          : existing.income_date,
+      };
+
+      setFinanceIncomes((prev) => {
+        const next = prev
+          .map((item) => (item.id === existing.id ? updated : item))
+          .sort(
+            (a, b) => new Date(b.income_date).getTime() - new Date(a.income_date).getTime()
+          );
+        persistFinanceIncomes(next);
+        return next;
+      });
+
+      const summary = buildIncomeEditSummary(existing, updated);
+      const logEntry = createFinanceActivityLogEntry({
+        action: 'edit',
+        targetType: 'income',
+        recordId: updated.id,
+        referenceNumber: updated.reference_number,
+        recordTitle: `${updated.source_name} · ${getFinanceIncomeCategoryLabel(updated.category)}`,
+        amountBefore: existing.amount,
+        amountAfter: updated.amount,
+        summary,
+        actor: input.actor,
+      });
+      appendFinanceActivityLog(logEntry);
+
+      pushOperationalNotification({
+        type: 'purchase',
+        title: `Data Pemasukan Diedit · ${updated.reference_number}`,
+        message: `${input.actor.name} (Owner) mengedit pemasukan ${updated.source_name}: ${summary}.`,
+        targetPage: 'purchasing',
+        targetRoles: ['owner', 'manager'],
+        senderName: input.actor.name,
+      });
+
+      return { ok: true, income: updated };
+    },
+    [appendFinanceActivityLog, financeIncomes, persistFinanceIncomes, pushOperationalNotification]
+  );
+
   const deleteFinanceIncome = useCallback(
-    (incomeId: string) => {
+    (incomeId: string, actor: FinanceAuditActor): { ok: boolean; error?: string } => {
+      if (!canDeleteFinanceRecords(actor.role)) {
+        return {
+          ok: false,
+          error: 'Hanya role Owner yang diizinkan menghapus data pemasukan keuangan.',
+        };
+      }
+
+      const existing = financeIncomes.find((item) => item.id === incomeId);
+      if (!existing) {
+        return { ok: false, error: 'Data pemasukan tidak ditemukan.' };
+      }
+
       setFinanceIncomes((prev) => {
         const next = prev.filter((item) => item.id !== incomeId);
         persistFinanceIncomes(next);
         return next;
       });
+
+      const logEntry = createFinanceActivityLogEntry({
+        action: 'delete',
+        targetType: 'income',
+        recordId: existing.id,
+        referenceNumber: existing.reference_number,
+        recordTitle: `${existing.source_name} · ${getFinanceIncomeCategoryLabel(existing.category)}`,
+        amountBefore: existing.amount,
+        summary: `Menghapus pemasukan ${getFinanceIncomeCategoryLabel(existing.category)} dari ${existing.source_name} (${existing.reference_number}).`,
+        actor,
+      });
+      appendFinanceActivityLog(logEntry);
+
+      pushOperationalNotification({
+        type: 'purchase',
+        title: `Data Pemasukan Dihapus · ${existing.reference_number}`,
+        message: `${actor.name} (Owner) menghapus pemasukan ${existing.source_name} senilai Rp ${existing.amount.toLocaleString('id-ID')}.`,
+        targetPage: 'purchasing',
+        targetRoles: ['owner', 'manager'],
+        senderName: actor.name,
+      });
+
+      return { ok: true };
     },
-    [persistFinanceIncomes]
+    [appendFinanceActivityLog, financeIncomes, persistFinanceIncomes, pushOperationalNotification]
   );
 
   const importOrdersBulk = useCallback(
@@ -3035,6 +3858,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (input: {
       purchases: PurchaseRecord[];
       incomes: FinanceIncomeRecord[];
+      newInventoryItems?: InventoryItem[];
       purchasedById: string;
       updateInventoryStock?: boolean;
       enableSupabaseSync?: boolean;
@@ -3044,6 +3868,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       skippedDuplicateInvoices: number;
       skippedDuplicateIncomes: number;
       syncedPurchasesCount: number;
+      createdInventoryCount: number;
+      updatedInventoryCount: number;
+      supabaseError?: string;
     }> => {
       const existingInvoices = new Set(
         purchases.map((p) => p.invoice_number.trim().toUpperCase())
@@ -3077,15 +3904,81 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       const enableSync = input.enableSupabaseSync ?? false;
-      const shouldUpdateStock = input.updateInventoryStock === true;
+      const shouldSyncInventory = input.updateInventoryStock !== false;
+      const referencedIdsInFreshPurchases = new Set(
+        freshPurchases.flatMap((p) =>
+          p.items
+            .map((it) => it.inventory_item_id)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+
+      // Register newly discovered Bahan Baku, Kemasan & Perlengkapan, and Asset items into Inventory
       let rollingInventory = inventory;
+      const existingInvLowerNames = new Map(
+        inventory.map((inv) => [inv.name.trim().toLowerCase(), inv])
+      );
+      const idRemap = new Map<string, string>();
+      const newlyAddedItems: InventoryItem[] = [];
+      let firstSupabaseError: string | undefined;
+
+      if (shouldSyncInventory && (input.newInventoryItems?.length ?? 0) > 0) {
+        for (const candidate of input.newInventoryItems ?? []) {
+          if (!referencedIdsInFreshPurchases.has(candidate.id)) continue;
+          const lowerName = candidate.name.trim().toLowerCase();
+          const alreadyExists = existingInvLowerNames.get(lowerName);
+          if (alreadyExists) {
+            idRemap.set(candidate.id, alreadyExists.id);
+            continue;
+          }
+
+          let finalItem = candidate;
+          if (enableSync) {
+            const upsertRes = await upsertInventoryItemToSupabase(candidate, true, true);
+            if (upsertRes.synced && upsertRes.id) {
+              idRemap.set(candidate.id, upsertRes.id);
+              finalItem = { ...candidate, id: upsertRes.id };
+            } else if (!upsertRes.synced && upsertRes.error && !firstSupabaseError) {
+              firstSupabaseError = upsertRes.error;
+            }
+          }
+          existingInvLowerNames.set(lowerName, finalItem);
+          newlyAddedItems.push(finalItem);
+        }
+
+        if (newlyAddedItems.length > 0) {
+          rollingInventory = mergeInventoryWithNewItems(rollingInventory, newlyAddedItems);
+        }
+      }
+
+      // Apply remapped inventory IDs to fresh purchases and process chronologically (oldest -> newest)
+      // so stock accumulates cleanly and last_purchase_price always reflects the newest invoice.
+      const remappedChronologicalPurchases = freshPurchases
+        .map((purchase) =>
+          idRemap.size === 0
+            ? purchase
+            : {
+                ...purchase,
+                items: purchase.items.map((item) =>
+                  item.inventory_item_id && idRemap.has(item.inventory_item_id)
+                    ? { ...item, inventory_item_id: idRemap.get(item.inventory_item_id)! }
+                    : item
+                ),
+              }
+        )
+        .sort(
+          (a, b) => new Date(a.purchase_date).getTime() - new Date(b.purchase_date).getTime()
+        );
+
       const persistedPurchases: PurchaseRecord[] = [];
+      const updatedExistingIds = new Set<string>();
+      const newCreatedIdSet = new Set(newlyAddedItems.map((i) => i.id));
       let syncedPurchasesCount = 0;
 
-      for (const purchase of freshPurchases) {
+      for (const purchase of remappedChronologicalPurchases) {
         savePurchaseMetaEntry(purchase);
         let updatedInvForPurchase: InventoryItem[] = [];
-        if (shouldUpdateStock) {
+        if (shouldSyncInventory) {
           const touchedIds = new Set(
             purchase.items
               .map((i) => i.inventory_item_id)
@@ -3098,6 +3991,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               purchase.purchase_date
             );
             updatedInvForPurchase = rollingInventory.filter((inv) => touchedIds.has(inv.id));
+            for (const tid of touchedIds) {
+              if (!newCreatedIdSet.has(tid)) {
+                updatedExistingIds.add(tid);
+              }
+            }
           }
         }
 
@@ -3114,6 +4012,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             savePurchaseMetaEntry(syncedRec);
             persistedPurchases.push(syncedRec);
           } else {
+            if (!syncRes.synced && syncRes.error && !firstSupabaseError) {
+              firstSupabaseError = syncRes.error;
+            }
             persistedPurchases.push(purchase);
           }
         } else {
@@ -3121,7 +4022,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      if (shouldUpdateStock && rollingInventory !== inventory) {
+      if (shouldSyncInventory && rollingInventory !== inventory) {
         setInventory(rollingInventory);
       }
 
@@ -3149,9 +4050,105 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         skippedDuplicateInvoices,
         skippedDuplicateIncomes,
         syncedPurchasesCount,
+        createdInventoryCount: newlyAddedItems.length,
+        updatedInventoryCount: updatedExistingIds.size,
+        supabaseError: firstSupabaseError,
       };
     },
     [financeIncomes, inventory, persistFinanceIncomes, purchases]
+  );
+
+  const [financeInventorySyncError, setFinanceInventorySyncError] = useState<string | null>(null);
+
+  const unlinkedFinanceInventorySummary = useMemo(
+    () => findUnlinkedInventoryPurchaseLines(purchases, inventory),
+    [purchases, inventory]
+  );
+
+  const syncPurchasesToInventory = useCallback(
+    async (options?: { enableSupabaseSync?: boolean }) => {
+      const enableSync = options?.enableSupabaseSync ?? false;
+      const result = reconcilePurchasesToInventory(purchases, inventory);
+
+      if (result.linkedLinesCount === 0) {
+        setFinanceInventorySyncError(null);
+        return {
+          createdCount: 0,
+          updatedCount: 0,
+          linkedLinesCount: 0,
+          touchedPurchasesCount: 0,
+          syncedToSupabase: true,
+        };
+      }
+
+      const tempIdToUuid = new Map<string, string>();
+      let firstSupabaseError: string | undefined;
+
+      if (enableSync) {
+        for (const item of result.createdItems) {
+          const upsertRes = await upsertInventoryItemToSupabase(item, true, true);
+          if (upsertRes.synced && upsertRes.id) {
+            tempIdToUuid.set(item.id, upsertRes.id);
+          } else if (!upsertRes.synced && upsertRes.error && !firstSupabaseError) {
+            firstSupabaseError = upsertRes.error;
+          }
+        }
+
+        for (const item of result.updatedExistingItems) {
+          const updateRes = await upsertInventoryItemToSupabase(item, false, true);
+          if (!updateRes.synced && updateRes.error && !firstSupabaseError) {
+            firstSupabaseError = updateRes.error;
+          }
+        }
+      }
+
+      const remappedInventory =
+        tempIdToUuid.size === 0
+          ? result.nextInventory
+          : result.nextInventory.map((inv) =>
+              tempIdToUuid.has(inv.id) ? { ...inv, id: tempIdToUuid.get(inv.id)! } : inv
+            );
+
+      const remappedPurchases =
+        tempIdToUuid.size === 0
+          ? result.nextPurchases
+          : result.nextPurchases.map((purchase) => ({
+              ...purchase,
+              items: purchase.items.map((line) =>
+                line.inventory_item_id && tempIdToUuid.has(line.inventory_item_id)
+                  ? { ...line, inventory_item_id: tempIdToUuid.get(line.inventory_item_id)! }
+                  : line
+              ),
+            }));
+
+      const remappedLinkedUpdates = result.linkedUpdates.map((upd) => ({
+        purchaseId: upd.purchaseId,
+        purchaseItemId: upd.purchaseItemId,
+        itemName: upd.itemName,
+        inventoryItemId: tempIdToUuid.get(upd.inventoryItemId) ?? upd.inventoryItemId,
+      }));
+
+      if (enableSync) {
+        const linkRes = await linkPurchaseItemsToInventoryInSupabase(remappedLinkedUpdates, true);
+        if (!linkRes.synced && linkRes.error && !firstSupabaseError) {
+          firstSupabaseError = linkRes.error;
+        }
+      }
+
+      setInventory(remappedInventory);
+      setPurchases(remappedPurchases);
+      setFinanceInventorySyncError(enableSync && firstSupabaseError ? firstSupabaseError : null);
+
+      return {
+        createdCount: result.createdItems.length,
+        updatedCount: result.updatedExistingItems.length,
+        linkedLinesCount: result.linkedLinesCount,
+        touchedPurchasesCount: result.touchedPurchasesCount,
+        syncedToSupabase: !enableSync || !firstSupabaseError,
+        supabaseError: firstSupabaseError,
+      };
+    },
+    [inventory, purchases]
   );
 
   const submitStockOpname = useCallback(
@@ -4235,6 +5232,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setPrefilledPurchaseVendorId,
       purchases,
       financeIncomes,
+      financeActivityLogs,
       opnameSchedules,
       dueOpnameSchedules,
       opnameLogs,
@@ -4273,6 +5271,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       cancelOrder,
       importOrdersBulk,
       importFinanceBulk,
+      unlinkedFinanceInventorySummary,
+      financeInventorySyncError,
+      syncPurchasesToInventory,
       addCustomer,
       adjustCustomerPoints,
       updateMembershipLimits,
@@ -4294,16 +5295,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteMenuItem,
       toggleMenuAvailability,
       updateMenuRecipes,
+      importClientCatalog80s,
       addInventoryItem,
       updateInventoryItem,
       deleteInventoryItem,
       updateAssetCondition,
       createPurchase,
+      updatePurchase,
+      updatePurchasePaymentStatus,
+      deletePurchase,
       setEmployeeAllowanceQuota,
       recordEmployeeAllowance,
       recordEmployeeAllowanceBatch,
       deleteEmployeeAllowance,
       addFinanceIncome,
+      updateFinanceIncome,
       deleteFinanceIncome,
       submitStockOpname,
       addOpnameSchedule,
@@ -4333,6 +5339,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       prefilledPurchaseVendorId,
       purchases,
       financeIncomes,
+      financeActivityLogs,
       opnameSchedules,
       dueOpnameSchedules,
       opnameLogs,
@@ -4371,6 +5378,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       cancelOrder,
       importOrdersBulk,
       importFinanceBulk,
+      unlinkedFinanceInventorySummary,
+      financeInventorySyncError,
+      syncPurchasesToInventory,
       addCustomer,
       adjustCustomerPoints,
       updateMembershipLimits,
@@ -4392,16 +5402,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteMenuItem,
       toggleMenuAvailability,
       updateMenuRecipes,
+      importClientCatalog80s,
       addInventoryItem,
       updateInventoryItem,
       deleteInventoryItem,
       updateAssetCondition,
       createPurchase,
+      updatePurchase,
+      updatePurchasePaymentStatus,
+      deletePurchase,
       setEmployeeAllowanceQuota,
       recordEmployeeAllowance,
       recordEmployeeAllowanceBatch,
       deleteEmployeeAllowance,
       addFinanceIncome,
+      updateFinanceIncome,
       deleteFinanceIncome,
       submitStockOpname,
       addOpnameSchedule,

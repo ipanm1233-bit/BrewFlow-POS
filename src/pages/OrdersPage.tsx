@@ -1,15 +1,18 @@
-import { useMemo, useState } from 'react';
-import { Ban, CheckCircle2, Printer, ReceiptText, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Ban, CheckCircle2, Printer, ReceiptText, Search, X } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ExcelImportModal } from '../components/common/ExcelImportModal';
+import { ModalPortal } from '../components/common/ModalPortal';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { PrintableReceipt } from '../components/common/PrintableReceipt';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { printOrderReceipt } from '../services/thermalPrinterService';
-import type { OrderRecord, OrderStatus } from '../types';
+import type { OrderRecord, OrderStatus, OrderType, PaymentMethod } from '../types';
 import { buildOrdersExcelData } from '../utils/excelExport';
 import { formatDateTime, formatRupiah } from '../utils/format';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { canCancelOrders } from '../utils/rbac';
 
 interface OrdersPageProps {
@@ -20,6 +23,11 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
   const { user } = useAuth();
   const { orders, settings, cancelOrder } = useStore();
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | OrderType>('all');
+  const [localSearch, setLocalSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [printMsg, setPrintMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [printing, setPrinting] = useState(false);
@@ -30,18 +38,32 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
   const [cancelBusy, setCancelBusy] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
+  const combinedSearch = (localSearch || searchQuery).trim().toLowerCase();
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [combinedSearch, statusFilter, paymentFilter, typeFilter]);
+
   const filteredOrders = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = combinedSearch;
     return orders.filter((order) => {
       const matchesStatus = statusFilter === 'all' || order.status === statusFilter;
+      const matchesPayment = paymentFilter === 'all' || order.payment_method === paymentFilter;
+      const matchesType = typeFilter === 'all' || order.order_type === typeFilter;
       const matchesSearch =
         !q ||
         order.order_number.toLowerCase().includes(q) ||
         (order.customer_name ?? '').toLowerCase().includes(q) ||
-        order.cashier_name.toLowerCase().includes(q);
-      return matchesStatus && matchesSearch;
+        order.cashier_name.toLowerCase().includes(q) ||
+        order.items.some((item) => item.menu_name.toLowerCase().includes(q));
+      return matchesStatus && matchesPayment && matchesType && matchesSearch;
     });
-  }, [orders, statusFilter, searchQuery]);
+  }, [orders, statusFilter, paymentFilter, typeFilter, combinedSearch]);
+
+  const paginatedOrders = useMemo(
+    () => paginateItems(filteredOrders, currentPage, pageSize),
+    [filteredOrders, currentPage, pageSize]
+  );
 
   const paymentLabel = (method: OrderRecord['payment_method']) =>
     method === 'qris' ? 'QRIS' : method === 'debit' ? 'Debit' : 'Tunai';
@@ -159,15 +181,76 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
       )}
 
       <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
-        {filteredOrders.length === 0 ? (
+        {/* Inline Search & Filter Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] px-5 py-3.5">
+          <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
+            <input
+              type="search"
+              data-testid="orders-search-input"
+              value={localSearch}
+              onChange={(e) => setLocalSearch(e.target.value)}
+              placeholder="Cari no. order, pelanggan, kasir, menu..."
+              aria-label="Cari riwayat pesanan"
+              className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter metode pembayaran"
+              data-testid="orders-payment-filter"
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value as 'all' | PaymentMethod)}
+              className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+            >
+              <option value="all">Semua Pembayaran</option>
+              <option value="cash">Tunai</option>
+              <option value="qris">QRIS</option>
+              <option value="debit">Kartu Debit</option>
+            </select>
+
+            <select
+              aria-label="Filter tipe pesanan"
+              data-testid="orders-type-filter"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as 'all' | OrderType)}
+              className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+            >
+              <option value="all">Semua Tipe</option>
+              <option value="dine_in">Dine-in</option>
+              <option value="takeaway">Takeaway</option>
+              <option value="delivery">Delivery</option>
+            </select>
+
+            {(localSearch || paymentFilter !== 'all' || typeFilter !== 'all' || statusFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLocalSearch('');
+                  setPaymentFilter('all');
+                  setTypeFilter('all');
+                  setStatusFilter('all');
+                }}
+                className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {paginatedOrders.items.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-14 text-center">
             <ReceiptText className="h-9 w-9 text-[#6B7280]/50" />
             <p className="mt-3 text-sm font-semibold text-[#1A2E26]">Belum ada pesanan</p>
             <p className="mt-1 text-xs text-[#6B7280]">
-              Pesanan baru dari layar Kasir / POS akan langsung tercatat di sini.
+              Pesanan baru dari layar Kasir / POS atau hasil filter yang sesuai akan tampil di sini.
             </p>
           </div>
         ) : (
+          <>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
@@ -183,7 +266,7 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
-                {filteredOrders.map((order) => (
+                {paginatedOrders.items.map((order) => (
                   <tr key={order.id} className="hover:bg-[#F4F6F5]/50">
                     <td className="px-5 py-3.5 font-mono text-xs font-semibold text-[#1A2E26]">
                       {order.order_number}
@@ -257,18 +340,32 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
               </tbody>
             </table>
           </div>
+          <DataTablePagination
+            currentPage={paginatedOrders.currentPage}
+            totalPages={paginatedOrders.totalPages}
+            totalItems={paginatedOrders.totalItems}
+            startIndex={paginatedOrders.startIndex}
+            endIndex={paginatedOrders.endIndex}
+            pageSize={paginatedOrders.pageSize}
+            onPageChange={setCurrentPage}
+            onPageSizeChange={setPageSize}
+            itemLabel="pesanan"
+          />
+          </>
         )}
       </div>
 
       {/* Order Detail Modal with Custom Thermal Receipt & Print */}
       {selectedOrder && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/40 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Detail Struk ${selectedOrder.order_number}`}
-        >
-          <div className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 shadow-xl">
+        <ModalPortal>
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Detail Struk ${selectedOrder.order_number}`}
+            data-testid="order-receipt-modal"
+          >
+            <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-3.5">
               <div>
                 <h2 className="text-base font-semibold text-[#1A2E26]">
@@ -369,7 +466,8 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
               </div>
             </div>
           </div>
-        </div>
+          </div>
+        </ModalPortal>
       )}
 
       {/* Order Cancellation Confirmation Notice */}

@@ -11,6 +11,7 @@ import { formatPercent, formatRupiah } from '../../utils/format';
 import { inferCategoryVisualTone, resolveMenuCategoryId } from '../../utils/menuCategoryMatcher';
 import { calculateMenuHpp } from '../../utils/posCalculations';
 import { ProductVisual } from '../common/ProductVisual';
+import { ModalPortal } from '../common/ModalPortal';
 import { OwnerPricingAdvisor } from './OwnerPricingAdvisor';
 
 interface MenuFormModalProps {
@@ -330,12 +331,13 @@ export function MenuFormModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label={editingMenu ? `Edit Menu ${editingMenu.name}` : 'Tambah Menu Baru'}
-    >
+    <ModalPortal>
+      <div
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+        role="dialog"
+        aria-modal="true"
+        aria-label={editingMenu ? `Edit Menu ${editingMenu.name}` : 'Tambah Menu Baru'}
+      >
       <div
         className={`flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl ${
           showHppWorkflow ? 'max-w-3xl' : 'max-w-lg'
@@ -951,6 +953,7 @@ export function MenuFormModal({
           </div>
         </form>
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }

@@ -23,6 +23,7 @@ import {
 } from '../../services/thermalPrinterService';
 import type { OrderRecord, StoreSettings, ThermalPrinterConnectionType } from '../../types';
 import { PrintableReceipt } from '../common/PrintableReceipt';
+import { ModalPortal } from '../common/ModalPortal';
 
 interface ThermalPrinterModalProps {
   onClose: () => void;
@@ -176,13 +177,14 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="thermal-printer-modal-title"
-      data-testid="thermal-printer-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 backdrop-blur-xs sm:p-4"
-    >
+    <ModalPortal>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="thermal-printer-modal-title"
+        data-testid="thermal-printer-modal"
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-3 backdrop-blur-xs sm:p-4"
+      >
       <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#E5E7EB] px-5 py-4">
@@ -569,6 +571,7 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
           </div>
         </form>
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }

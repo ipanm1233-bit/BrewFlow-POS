@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { PrintableReceipt } from '../common/PrintableReceipt';
+import { ModalPortal } from '../common/ModalPortal';
 import type { CreateOrderResult } from '../../context/StoreContext';
 import { printOrderReceipt } from '../../services/thermalPrinterService';
 import type { Customer, PaymentMethod, StoreSettings } from '../../types';
@@ -141,13 +142,14 @@ export function PaymentModal({
   const isCompletedOfflineQueue = Boolean(completedResult?.syncStatus.queuedOffline);
 
   return (
-    <div
-      data-testid="payment-modal"
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-[#1A2E26]/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Modal Pembayaran Pesanan"
-    >
+    <ModalPortal>
+      <div
+        data-testid="payment-modal"
+        className="fixed inset-0 z-[60] flex items-end justify-center bg-[#1A2E26]/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Modal Pembayaran Pesanan"
+      >
       <div className="flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl sm:rounded-2xl">
         {/* Header (Pinned Top) */}
         <div className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB] px-5 py-3.5 sm:px-6 sm:py-4">
@@ -626,6 +628,7 @@ export function PaymentModal({
           </>
         )}
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }

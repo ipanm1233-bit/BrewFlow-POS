@@ -24,6 +24,7 @@ import { getExpenseCategoryLabel } from '../../utils/expenseCategories';
 import { getFinanceIncomeCategoryLabel } from '../../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { parseSpreadsheetFile } from '../../utils/ooxmlReader';
+import { ModalPortal } from './ModalPortal';
 
 export interface ExcelImportModalProps {
   mode: 'orders' | 'finance';
@@ -133,6 +134,11 @@ export function ExcelImportModal({
           defaultRecordedByName: user?.full_name ?? 'Admin Migrasi',
         });
         setFinancePreview(result);
+        setUpdateInventoryStock(
+          result.inventorySyncItemCount > 0 ||
+            result.newInventoryItems.length > 0 ||
+            result.matchedInventoryItemsCount > 0
+        );
       }
     } catch (err) {
       const msg =
@@ -180,6 +186,7 @@ export function ExcelImportModal({
         const res = await importFinanceBulk({
           purchases: financePreview.purchases,
           incomes: financePreview.incomes,
+          newInventoryItems: financePreview.newInventoryItems,
           purchasedById: user?.id ?? 'imported-migration',
           updateInventoryStock,
           enableSupabaseSync: liveSupabaseEnabled,
@@ -197,8 +204,21 @@ export function ExcelImportModal({
           res.skippedDuplicateInvoices +
           res.skippedDuplicateIncomes;
         const dupPart = totalDup > 0 ? ` (${totalDup} duplikat dilewati)` : '';
-        const stockPart = updateInventoryStock ? ' · Stok & HPP inventori ikut diperbarui.' : '';
-        const msg = `Berhasil mengimport ${parts.join(' dan ')} dari Excel${dupPart}.${stockPart}`;
+        const invSyncParts: string[] = [];
+        if (updateInventoryStock && res.createdInventoryCount > 0) {
+          invSyncParts.push(`${res.createdInventoryCount} item baru ditambahkan`);
+        }
+        if (updateInventoryStock && res.updatedInventoryCount > 0) {
+          invSyncParts.push(`${res.updatedInventoryCount} stok & HPP diperbarui`);
+        }
+        const stockPart =
+          invSyncParts.length > 0
+            ? ` · Sinkron Inventori, HPP Menu & Stock Opname: ${invSyncParts.join(', ')}.`
+            : '';
+        const syncWarn = res.supabaseError
+          ? ` (Catatan sinkronisasi cloud: ${res.supabaseError})`
+          : '';
+        const msg = `Berhasil mengimport ${parts.join(' dan ')} dari Excel${dupPart}.${stockPart}${syncWarn}`;
         setImportSuccess(msg);
         onImported?.(msg);
       }
@@ -238,12 +258,13 @@ export function ExcelImportModal({
       </button>
 
       {open && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label={titleText}
-        >
+        <ModalPortal>
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={titleText}
+          >
           <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
             {/* Header */}
             <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#E5E7EB] px-6 py-4">
@@ -531,8 +552,10 @@ export function ExcelImportModal({
                     </div>
                   </div>
 
-                  {financePreview.matchedInventoryItemsCount > 0 && (
-                    <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3.5">
+                  {(financePreview.inventorySyncItemCount > 0 ||
+                    financePreview.newInventoryItems.length > 0 ||
+                    financePreview.matchedInventoryItemsCount > 0) && (
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#109A58]/30 bg-[#E6F5EE]/45 p-3.5">
                       <input
                         type="checkbox"
                         checked={updateInventoryStock}
@@ -540,14 +563,34 @@ export function ExcelImportModal({
                         data-testid="finance-import-sync-stock-checkbox"
                         className="mt-0.5 h-4 w-4 rounded border-[#D1D5DB] text-[#109A58] focus:ring-[#109A58]"
                       />
-                      <span className="text-xs leading-relaxed text-[#1A2E26]">
+                      <span className="min-w-0 flex-1 text-xs leading-relaxed text-[#1A2E26]">
                         <span className="font-semibold">
-                          Perbarui stok &amp; harga HPP inventori ({financePreview.matchedInventoryItemsCount} item cocok)
+                          Sinkronkan ke Inventori, HPP Menu &amp; Stock Opname (
+                          {financePreview.newInventoryItems.length > 0
+                            ? `${financePreview.newInventoryItems.length} item baru`
+                            : '0 item baru'}
+                          {financePreview.matchedInventoryItemsCount > 0
+                            ? `, ${financePreview.matchedInventoryItemsCount} baris stok lama`
+                            : ''}
+                          )
                         </span>
-                        <span className="mt-0.5 block text-[11px] text-[#6B7280]">
-                          Biarkan tidak dicentang untuk migrasi data historis agar saldo stok
-                          sekarang tidak bertambah ganda.
+                        <span className="mt-0.5 block text-[11px] text-[#4B5563]">
+                          Item kategori <strong>Bahan Baku</strong>, <strong>Kemasan &amp; Perlengkapan</strong>, dan{' '}
+                          <strong>Aset</strong> otomatis masuk ke Inventori, daftar bahan HPP Menu,
+                          serta daftar Stock Opname.
                         </span>
+                        {financePreview.newInventoryItems.length > 0 && (
+                          <span className="mt-1.5 block text-[11px] font-medium text-[#065F46]">
+                            Item baru:{' '}
+                            {financePreview.newInventoryItems
+                              .slice(0, 6)
+                              .map((item) => `${item.name} (${item.unit})`)
+                              .join(', ')}
+                            {financePreview.newInventoryItems.length > 6
+                              ? ` +${financePreview.newInventoryItems.length - 6} lainnya`
+                              : ''}
+                          </span>
+                        )}
                       </span>
                     </label>
                   )}
@@ -716,6 +759,7 @@ export function ExcelImportModal({
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
     </>
   );

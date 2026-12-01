@@ -8,9 +8,12 @@ import {
   Eye,
   MessageSquare,
   RefreshCw,
+  Search,
   Send,
   X,
 } from 'lucide-react';
+import { DataTablePagination } from '../components/common/DataTablePagination';
+import { ModalPortal } from '../components/common/ModalPortal';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
@@ -18,16 +21,19 @@ import type { StockOpnameLog } from '../types';
 import { buildStockOpnameExcelData } from '../utils/excelExport';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import { getCategoryTargetLabel, getFrequencyDescription } from '../utils/opnameScheduler';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { calculateOpnameVariance } from '../utils/posCalculations';
 
 export function StockOpnamePage() {
-  const { user, authMode } = useAuth();
+  const { user, authMode, canManageInventory } = useAuth();
   const {
     inventory,
     opnameSchedules,
     dueOpnameSchedules,
     opnameLogs,
     settings,
+    unlinkedFinanceInventorySummary,
+    syncPurchasesToInventory,
     submitStockOpname,
     refreshAllFromSupabase,
   } = useStore();
@@ -51,6 +57,11 @@ export function StockOpnamePage() {
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [refreshingDb, setRefreshingDb] = useState(false);
+  const [syncingFromFinance, setSyncingFromFinance] = useState(false);
+  const [financeSyncNotice, setFinanceSyncNotice] = useState<{
+    message: string;
+    tone: 'success' | 'error';
+  } | null>(null);
   const [doneBanner, setDoneBanner] = useState<{
     message: string;
     whatsappStatus: string;
@@ -70,17 +81,65 @@ export function StockOpnamePage() {
     }
   }, [opnameSchedules, activeSchedules, dueOpnameSchedules, selectedScheduleId]);
 
+  const [adHocCategory, setAdHocCategory] = useState<'all' | 'raw_material' | 'packaging' | 'asset'>('all');
+  const [opnameItemSearch, setOpnameItemSearch] = useState('');
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyVarianceFilter, setHistoryVarianceFilter] = useState<
+    'all' | 'with_variance' | 'matched'
+  >('all');
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyPageSize, setHistoryPageSize] = useState(DEFAULT_PAGE_SIZE);
+
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [historySearch, historyVarianceFilter]);
+
   const selectedSchedule =
     activeSchedules.find((s) => s.id === selectedScheduleId) ??
     activeSchedules[0] ??
-    opnameSchedules[0];
+    opnameSchedules[0] ??
+    null;
+
+  const effectiveTitle = selectedSchedule?.title ?? 'Stock Opname Langsung (Semua Item Inventori)';
+  const effectiveTargetCategory = selectedSchedule ? selectedSchedule.target_category : adHocCategory;
 
   const targetItems = useMemo(() => {
-    if (!selectedSchedule || selectedSchedule.target_category === 'all') {
+    if (effectiveTargetCategory === 'all') {
       return inventory;
     }
-    return inventory.filter((item) => item.category_type === selectedSchedule.target_category);
-  }, [inventory, selectedSchedule]);
+    return inventory.filter((item) => item.category_type === effectiveTargetCategory);
+  }, [inventory, effectiveTargetCategory]);
+
+  const displayedTargetItems = useMemo(() => {
+    const q = opnameItemSearch.trim().toLowerCase();
+    if (!q) return targetItems;
+    return targetItems.filter(
+      (item) => item.name.toLowerCase().includes(q) || item.sku.toLowerCase().includes(q)
+    );
+  }, [targetItems, opnameItemSearch]);
+
+  const filteredOpnameLogs = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return opnameLogs.filter((log) => {
+      if (historyVarianceFilter === 'with_variance' && log.discrepancy_count <= 0) return false;
+      if (historyVarianceFilter === 'matched' && log.discrepancy_count > 0) return false;
+      if (!q) return true;
+      return (
+        log.schedule_title.toLowerCase().includes(q) ||
+        log.performed_by_name.toLowerCase().includes(q) ||
+        (log.notes ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [opnameLogs, historySearch, historyVarianceFilter]);
+
+  const paginatedOpnameLogs = useMemo(
+    () => paginateItems(filteredOpnameLogs, historyPage, historyPageSize),
+    [filteredOpnameLogs, historyPage, historyPageSize]
+  );
+
+  const hasActiveHistoryFilters = Boolean(
+    historySearch.trim() || historyVarianceFilter !== 'all'
+  );
 
   // Live variance & estimated financial impact summary
   const liveStats = useMemo(() => {
@@ -103,7 +162,7 @@ export function StockOpnamePage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !selectedSchedule || submitting) return;
+    if (!user || submitting || targetItems.length === 0) return;
 
     setSubmitting(true);
     const counts = targetItems.map((item) => {
@@ -117,8 +176,8 @@ export function StockOpnamePage() {
     });
 
     const result = await submitStockOpname({
-      scheduleId: selectedSchedule.id,
-      scheduleTitle: selectedSchedule.title,
+      scheduleId: selectedSchedule?.id ?? null,
+      scheduleTitle: effectiveTitle,
       performedById: user.id,
       performedByName: user.full_name,
       notes,
@@ -148,7 +207,7 @@ export function StockOpnamePage() {
         : 'Tersimpan di sesi lokal (koneksi Supabase belum aktif).';
 
     setDoneBanner({
-      message: `Stock opname "${selectedSchedule.title}" tersimpan (${result.log.total_items_checked} item diperiksa, ${result.log.discrepancy_count} selisih). Stok inventori otomatis disesuaikan.`,
+      message: `Stock opname "${effectiveTitle}" tersimpan (${result.log.total_items_checked} item diperiksa, ${result.log.discrepancy_count} selisih). Stok inventori otomatis disesuaikan.`,
       whatsappStatus: waStatusText,
       supabaseSynced,
       supabaseDetail,
@@ -159,6 +218,32 @@ export function StockOpnamePage() {
     setRefreshingDb(true);
     await refreshAllFromSupabase();
     setRefreshingDb(false);
+  };
+
+  const handleSyncFromFinance = async () => {
+    if (syncingFromFinance) return;
+    setSyncingFromFinance(true);
+    try {
+      const res = await syncPurchasesToInventory({ enableSupabaseSync: liveSupabaseEnabled });
+      if (res.linkedLinesCount === 0) {
+        setFinanceSyncNotice({
+          message: 'Seluruh item Bahan Baku, Kemasan, dan Aset dari data Keuangan sudah masuk ke daftar Stock Opname.',
+          tone: 'success',
+        });
+      } else if (res.supabaseError) {
+        setFinanceSyncNotice({
+          message: `Item berhasil dimuat ke daftar opname (${res.createdCount} baru, ${res.updatedCount} diperbarui), tetapi gagal menyimpan ke cloud: ${res.supabaseError}`,
+          tone: 'error',
+        });
+      } else {
+        setFinanceSyncNotice({
+          message: `Berhasil menarik ${res.createdCount} item baru & memperbarui ${res.updatedCount} stok dari ${res.touchedPurchasesCount} transaksi Keuangan ke daftar Stock Opname.`,
+          tone: 'success',
+        });
+      }
+    } finally {
+      setSyncingFromFinance(false);
+    }
   };
 
   return (
@@ -173,6 +258,19 @@ export function StockOpnamePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {canManageInventory &&
+            (inventory.length === 0 || unlinkedFinanceInventorySummary.unlinkedLinesCount > 0) && (
+              <button
+                type="button"
+                onClick={handleSyncFromFinance}
+                disabled={syncingFromFinance}
+                data-testid="opname-sync-finance-toolbar-btn"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#109A58]/40 bg-[#E6F5EE]/70 px-3.5 text-xs font-semibold text-[#109A58] transition-colors hover:border-[#109A58] hover:bg-[#E6F5EE] disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingFromFinance ? 'animate-spin' : ''}`} />
+                <span>{syncingFromFinance ? 'Menyinkronkan...' : 'Tarik dari Keuangan'}</span>
+              </button>
+            )}
           <PeriodicExcelExport
             moduleTitle="Stock Opname"
             description="Tarik riwayat sesi stock opname, perbandingan stok sistem vs fisik, dan nilai selisih per periode."
@@ -205,6 +303,66 @@ export function StockOpnamePage() {
           )}
         </div>
       </div>
+
+      {canManageInventory && unlinkedFinanceInventorySummary.unlinkedLinesCount > 0 && (
+        <div
+          data-testid="opname-unlinked-finance-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#109A58]/30 bg-[#E6F5EE]/70 px-4 py-3.5"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-[#1A2E26]">
+              Ada {unlinkedFinanceInventorySummary.uniqueItemNamesCount} item dari{' '}
+              {unlinkedFinanceInventorySummary.unlinkedPurchasesCount} data Keuangan yang belum masuk ke daftar Stock Opname.
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#4B5563]">
+              Sinkronkan sekarang agar seluruh item Bahan Baku, Kemasan &amp; Perlengkapan, serta Aset langsung muncul pada form opname di bawah ini.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleSyncFromFinance}
+            disabled={syncingFromFinance}
+            data-testid="opname-sync-finance-btn"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#109A58] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncingFromFinance ? 'animate-spin' : ''}`} />
+            <span>{syncingFromFinance ? 'Menyinkronkan...' : 'Sinkronkan dari Keuangan'}</span>
+          </button>
+        </div>
+      )}
+
+      {financeSyncNotice && (
+        <div
+          role="status"
+          data-testid="opname-finance-sync-notice"
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-semibold ${
+            financeSyncNotice.tone === 'error'
+              ? 'border-[#EF4444]/40 bg-[#FEF2F2] text-[#DC2626]'
+              : 'border-[#109A58]/30 bg-[#E6F5EE] text-[#109A58]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {financeSyncNotice.tone === 'error' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            )}
+            {financeSyncNotice.message}
+          </span>
+          <button
+            type="button"
+            onClick={() => setFinanceSyncNotice(null)}
+            aria-label="Tutup notifikasi sinkronisasi opname"
+            className={
+              financeSyncNotice.tone === 'error'
+                ? 'text-[#DC2626] hover:text-[#991B1B]'
+                : 'text-[#109A58] hover:text-[#0D8A4E]'
+            }
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {doneBanner && (
         <div
@@ -311,25 +469,53 @@ export function StockOpnamePage() {
         )}
       </div>
 
-      {/* Opname Input Form */}
-      {selectedSchedule && (
-        <form
-          onSubmit={handleSubmit}
-          className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E5E7EB] px-5 py-4">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F5EE] text-[#109A58]">
-                <ClipboardCheck className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-sm font-semibold text-[#1A2E26]">{selectedSchedule.title}</h2>
-                <p className="text-xs text-[#6B7280]">
-                  Target: {getCategoryTargetLabel(selectedSchedule.target_category)} ·{' '}
-                  {getFrequencyDescription(selectedSchedule)}
-                </p>
-              </div>
+      {/* Opname Input Form (always visible — uses active schedule or Ad-Hoc mode for all inventory items) */}
+      <form
+        onSubmit={handleSubmit}
+        data-testid="stock-opname-form"
+        className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E5E7EB] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F5EE] text-[#109A58]">
+              <ClipboardCheck className="h-5 w-5" />
             </div>
+            <div>
+              <h2 className="text-sm font-semibold text-[#1A2E26]">{effectiveTitle}</h2>
+              <p className="text-xs text-[#6B7280]">
+                Target: {getCategoryTargetLabel(effectiveTargetCategory)}
+                {selectedSchedule
+                  ? ` · ${getFrequencyDescription(selectedSchedule)}`
+                  : ' · Mode Opname Langsung (bisa langsung digunakan tanpa jadwal rutin)'}
+              </p>
+            </div>
+          </div>
+
+          {!selectedSchedule && (
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] p-0.5">
+              {(
+                [
+                  { id: 'all', label: 'Semua' },
+                  { id: 'raw_material', label: 'Bahan Baku' },
+                  { id: 'packaging', label: 'Kemasan' },
+                  { id: 'asset', label: 'Aset' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setAdHocCategory(opt.id)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    adHocCategory === opt.id
+                      ? 'bg-white text-[#109A58] shadow-xs'
+                      : 'text-[#6B7280] hover:text-[#1A2E26]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
 
             <div className="flex flex-wrap items-center gap-4 text-xs">
               <div className="rounded-xl bg-[#F4F6F5] px-3 py-1.5">
@@ -361,6 +547,24 @@ export function StockOpnamePage() {
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E7EB] bg-[#F9FAFB] px-5 py-2.5">
+            <div className="relative min-w-[220px] flex-1 max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
+              <input
+                type="search"
+                data-testid="opname-item-search"
+                aria-label="Cari item pada daftar opname"
+                value={opnameItemSearch}
+                onChange={(e) => setOpnameItemSearch(e.target.value)}
+                placeholder="Cari nama item atau SKU di daftar opname..."
+                className="h-8 w-full rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:outline-none"
+              />
+            </div>
+            <span className="text-[11px] text-[#6B7280] tabular-nums">
+              Menampilkan {displayedTargetItems.length} dari {targetItems.length} item opname
+            </span>
+          </div>
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
@@ -373,7 +577,16 @@ export function StockOpnamePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
-                {targetItems.map((item) => {
+                {displayedTargetItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-5 py-10 text-center text-xs text-[#6B7280]">
+                      {opnameItemSearch.trim()
+                        ? 'Tidak ada item opname yang cocok dengan pencarian.'
+                        : 'Belum ada item inventori untuk kategori ini. Tambahkan item di menu Inventori atau import data keuangan (Bahan Baku / Kemasan).'}
+                    </td>
+                  </tr>
+                ) : (
+                  displayedTargetItems.map((item) => {
                   const inputVal = actualCounts[item.id] ?? String(item.current_stock);
                   const numericActual =
                     inputVal === '' ? item.current_stock : Number(inputVal);
@@ -445,7 +658,8 @@ export function StockOpnamePage() {
                       </td>
                     </tr>
                   );
-                })}
+                })
+                )}
               </tbody>
             </table>
           </div>
@@ -460,7 +674,7 @@ export function StockOpnamePage() {
             />
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || targetItems.length === 0}
               className="inline-flex h-10 items-center gap-2 rounded-full bg-[#109A58] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:opacity-50 whitespace-nowrap"
             >
               <Send className="h-3.5 w-3.5" />
@@ -468,73 +682,149 @@ export function StockOpnamePage() {
             </button>
           </div>
         </form>
-      )}
 
       {/* Opname History */}
       <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
-        <div className="flex items-center justify-between border-b border-[#E5E7EB] px-5 py-4">
-          <h2 className="text-sm font-semibold text-[#1A2E26]">Riwayat Pelaksanaan Opname</h2>
-          <span className="text-xs text-[#6B7280] tabular-nums">{opnameLogs.length} catatan</span>
-        </div>
-        <div className="divide-y divide-[#E5E7EB]">
-          {opnameLogs.map((log) => (
-            <div
-              key={log.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
+        <div className="space-y-3 border-b border-[#E5E7EB] px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#1A2E26]">Riwayat Pelaksanaan Opname</h2>
+              <p className="text-xs text-[#6B7280] tabular-nums">
+                {filteredOpnameLogs.length === opnameLogs.length
+                  ? `${opnameLogs.length} catatan`
+                  : `${filteredOpnameLogs.length} cocok dari ${opnameLogs.length} catatan`}
+              </p>
+            </div>
+            {hasActiveHistoryFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setHistorySearch('');
+                  setHistoryVarianceFilter('all');
+                }}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#6B7280] hover:border-[#109A58] hover:text-[#109A58]"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Reset Filter</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
+              <input
+                type="search"
+                data-testid="opname-history-search"
+                aria-label="Cari riwayat stock opname"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Cari judul opname, petugas, atau catatan..."
+                className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
+              />
+            </div>
+            <select
+              data-testid="opname-history-variance-filter"
+              aria-label="Filter status selisih opname"
+              value={historyVarianceFilter}
+              onChange={(e) =>
+                setHistoryVarianceFilter(
+                  e.target.value as 'all' | 'with_variance' | 'matched'
+                )
+              }
+              className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
             >
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-xs font-semibold text-[#1A2E26]">{log.schedule_title}</p>
-                  {log.whatsapp_sent && (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-[#E6F5EE] px-2 py-0.5 text-[10px] font-semibold text-[#109A58]">
-                      <MessageSquare className="h-2.5 w-2.5" />
-                      WA Owner Terkirim
-                    </span>
+              <option value="all">Semua Status Selisih</option>
+              <option value="with_variance">Ada Selisih Stok</option>
+              <option value="matched">Sesuai (0 Selisih)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="divide-y divide-[#E5E7EB]">
+          {paginatedOpnameLogs.items.length === 0 ? (
+            <div className="px-5 py-10 text-center text-xs text-[#6B7280]">
+              {hasActiveHistoryFilters
+                ? 'Tidak ada riwayat opname yang cocok dengan pencarian atau filter.'
+                : 'Belum ada riwayat pelaksanaan stock opname.'}
+            </div>
+          ) : (
+            paginatedOpnameLogs.items.map((log) => (
+              <div
+                key={log.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-semibold text-[#1A2E26]">{log.schedule_title}</p>
+                    {log.whatsapp_sent && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-[#E6F5EE] px-2 py-0.5 text-[10px] font-semibold text-[#109A58]">
+                        <MessageSquare className="h-2.5 w-2.5" />
+                        WA Owner Terkirim
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-[#6B7280]">{log.notes}</p>
+                </div>
+                <div className="flex items-center gap-4">
+                  <div className="text-right text-xs text-[#6B7280] tabular-nums">
+                    <p className="font-medium text-[#1A2E26]">
+                      {log.performed_by_name} ·{' '}
+                      <span
+                        className={
+                          log.discrepancy_count > 0
+                            ? 'font-bold text-[#EF4444]'
+                            : 'font-semibold text-[#109A58]'
+                        }
+                      >
+                        {log.discrepancy_count} selisih
+                      </span>
+                    </p>
+                    <p>{formatDateTime(log.completed_at)}</p>
+                  </div>
+                  {log.details && log.details.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setDetailModalLog(log)}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#F4F6F5] px-3 py-1.5 text-xs font-semibold text-[#1A2E26] hover:bg-[#E6F5EE] hover:text-[#109A58] whitespace-nowrap"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>Detail</span>
+                    </button>
                   )}
                 </div>
-                <p className="mt-0.5 text-xs text-[#6B7280]">{log.notes}</p>
               </div>
-              <div className="flex items-center gap-4">
-                <div className="text-right text-xs text-[#6B7280] tabular-nums">
-                  <p className="font-medium text-[#1A2E26]">
-                    {log.performed_by_name} ·{' '}
-                    <span
-                      className={
-                        log.discrepancy_count > 0
-                          ? 'font-bold text-[#EF4444]'
-                          : 'font-semibold text-[#109A58]'
-                      }
-                    >
-                      {log.discrepancy_count} selisih
-                    </span>
-                  </p>
-                  <p>{formatDateTime(log.completed_at)}</p>
-                </div>
-                {log.details && log.details.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setDetailModalLog(log)}
-                    className="inline-flex items-center gap-1 rounded-full bg-[#F4F6F5] px-3 py-1.5 text-xs font-semibold text-[#1A2E26] hover:bg-[#E6F5EE] hover:text-[#109A58] whitespace-nowrap"
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    <span>Detail</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
+
+        <DataTablePagination
+          currentPage={paginatedOpnameLogs.currentPage}
+          totalPages={paginatedOpnameLogs.totalPages}
+          totalItems={paginatedOpnameLogs.totalItems}
+          startIndex={paginatedOpnameLogs.startIndex}
+          endIndex={paginatedOpnameLogs.endIndex}
+          pageSize={historyPageSize}
+          onPageChange={setHistoryPage}
+          onPageSizeChange={(size) => {
+            setHistoryPageSize(size);
+            setHistoryPage(1);
+          }}
+          itemLabel="catatan opname"
+        />
       </div>
 
       {/* Opname Detail Modal */}
       {detailModalLog && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Detail Stock Opname ${detailModalLog.schedule_title}`}
-        >
-          <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
+        <ModalPortal>
+          <div
+            data-testid="opname-detail-modal"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Detail Stock Opname ${detailModalLog.schedule_title}`}
+          >
+            <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E5E7EB] px-6 py-4">
               <div>
                 <h3 className="text-base font-semibold text-[#1A2E26]">
@@ -605,8 +895,9 @@ export function StockOpnamePage() {
                 Tutup
               </button>
             </div>
+            </div>
           </div>
-        </div>
+        </ModalPortal>
       )}
     </div>
   );

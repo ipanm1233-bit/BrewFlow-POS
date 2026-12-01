@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Check,
@@ -10,6 +10,7 @@ import {
   Pencil,
   Phone,
   Plus,
+  Search,
   ShoppingBag,
   Trash2,
   Truck,
@@ -18,6 +19,8 @@ import {
 } from 'lucide-react';
 import { AccessDenied } from '../components/common/AccessDenied';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { DataTablePagination } from '../components/common/DataTablePagination';
+import { ModalPortal } from '../components/common/ModalPortal';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { ItemCategoryType, PageId, VendorRecord } from '../types';
@@ -26,6 +29,7 @@ import {
   buildVendorWhatsAppUrl,
   type VendorOrderLineDraft,
 } from '../utils/operationalNotifications';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { canManageVendors } from '../utils/rbac';
 
 interface VendorsPageProps {
@@ -107,7 +111,10 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
   } = useStore();
 
   const [categoryFilter, setCategoryFilter] = useState<ItemCategoryType | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [localSearch, setLocalSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   // Add / Edit Modal State
@@ -131,11 +138,17 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
 
   const effectiveSearch = (localSearch || searchQuery).trim().toLowerCase();
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [categoryFilter, statusFilter, effectiveSearch]);
+
   const filteredVendors = useMemo(() => {
     return vendors.filter((vendor) => {
       if (categoryFilter !== 'all' && vendor.category_type !== categoryFilter) {
         return false;
       }
+      if (statusFilter === 'active' && !vendor.is_active) return false;
+      if (statusFilter === 'inactive' && vendor.is_active) return false;
       if (!effectiveSearch) return true;
       const haystack = [
         vendor.name,
@@ -150,7 +163,16 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
         .toLowerCase();
       return haystack.includes(effectiveSearch);
     });
-  }, [vendors, categoryFilter, effectiveSearch]);
+  }, [vendors, categoryFilter, statusFilter, effectiveSearch]);
+
+  const paginatedVendors = useMemo(
+    () => paginateItems(filteredVendors, currentPage, pageSize),
+    [filteredVendors, currentPage, pageSize]
+  );
+
+  const hasActiveFilters = Boolean(
+    localSearch.trim() || categoryFilter !== 'all' || statusFilter !== 'all'
+  );
 
   const stats = useMemo(() => {
     const activeCount = vendors.filter((v) => v.is_active).length;
@@ -474,18 +496,51 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
           })}
         </div>
 
-        <input
-          type="search"
-          value={localSearch}
-          onChange={(e) => setLocalSearch(e.target.value)}
-          placeholder="Cari nama vendor, PIC, nomor WA, atau produk..."
-          aria-label="Cari vendor"
-          className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] px-3.5 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none sm:w-72"
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[210px] flex-1 sm:w-64 sm:flex-initial">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
+            <input
+              type="search"
+              data-testid="vendors-search-input"
+              value={localSearch}
+              onChange={(e) => setLocalSearch(e.target.value)}
+              placeholder="Cari nama vendor, PIC, nomor WA, atau produk..."
+              aria-label="Cari vendor"
+              className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <select
+            data-testid="vendors-status-filter"
+            aria-label="Filter status vendor"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+            className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+          >
+            <option value="all">Semua Status</option>
+            <option value="active">Vendor Aktif</option>
+            <option value="inactive">Nonaktif</option>
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setLocalSearch('');
+                setCategoryFilter('all');
+                setStatusFilter('all');
+              }}
+              className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#6B7280] hover:border-[#109A58] hover:text-[#109A58]"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Reset</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Vendor Cards Grid */}
-      {filteredVendors.length === 0 ? (
+      {paginatedVendors.items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[#D1D5DB] bg-[#FFFFFF] px-6 py-12 text-center">
           <Building2 className="mx-auto h-8 w-8 text-[#9CA3AF]" />
           <p className="mt-3 text-sm font-semibold text-[#1A2E26]">
@@ -504,8 +559,9 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {filteredVendors.map((vendor) => {
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {paginatedVendors.items.map((vendor) => {
             const catMeta = CATEGORY_META[vendor.category_type];
             return (
               <article
@@ -633,18 +689,38 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
               </article>
             );
           })}
+          </div>
+          <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
+            <DataTablePagination
+              currentPage={paginatedVendors.currentPage}
+              totalPages={paginatedVendors.totalPages}
+              totalItems={paginatedVendors.totalItems}
+              startIndex={paginatedVendors.startIndex}
+              endIndex={paginatedVendors.endIndex}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setCurrentPage(1);
+              }}
+              itemLabel="vendor"
+              className="border-t-0"
+            />
+          </div>
         </div>
       )}
 
       {/* Add / Edit Vendor Modal */}
       {modalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="vendor-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-        >
-          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 shadow-xl">
+        <ModalPortal>
+          <div
+            data-testid="vendor-form-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="vendor-modal-title"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+          >
+            <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-3.5">
               <div>
                 <h2 id="vendor-modal-title" className="text-base font-semibold text-[#1A2E26]">
@@ -875,17 +951,20 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* WhatsApp Purchase Order Builder Modal */}
       {orderModalVendor && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="vendor-wa-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-        >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 shadow-xl">
+        <ModalPortal>
+          <div
+            data-testid="vendor-wa-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="vendor-wa-modal-title"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+          >
+            <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-3.5">
               <div>
                 <h2 id="vendor-wa-modal-title" className="text-base font-semibold text-[#1A2E26]">
@@ -1045,6 +1124,7 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
             </div>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       {/* Delete & Edit Confirmation Dialogs */}

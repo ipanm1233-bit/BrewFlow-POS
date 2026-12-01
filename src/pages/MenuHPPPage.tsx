@@ -2,16 +2,19 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calculator,
   CheckCircle2,
+  Database,
   Layers,
   Lock,
   Pencil,
   Plus,
+  Search,
   Trash2,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { AccessDenied } from '../components/common/AccessDenied';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { DataTablePagination } from '../components/common/DataTablePagination';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { ProductVisual } from '../components/common/ProductVisual';
 import { MenuFormModal } from '../components/menu/MenuFormModal';
@@ -23,7 +26,9 @@ import { calculateBundleEconomics, formatBundleItemsSummary } from '../utils/bun
 import { buildMenuHppExcelData } from '../utils/excelExport';
 import { formatPercent, formatRupiah } from '../utils/format';
 import { resolveMenuCategoryId } from '../utils/menuCategoryMatcher';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { calculateMenuHpp } from '../utils/posCalculations';
+import { countMissingClientCatalog80s } from '../data/clientCatalog80s';
 
 interface MenuHPPPageProps {
   searchQuery: string;
@@ -42,6 +47,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     deleteMenuItem,
     toggleMenuAvailability,
     updateMenuRecipes,
+    importClientCatalog80s,
   } = useStore();
   const liveSupabaseEnabled = authMode === 'supabase';
 
@@ -49,6 +55,12 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   const isOwnerHppAuthorized = user?.role === 'owner' && canSeeHPP;
 
   const [activeTab, setActiveTab] = useState<'menus' | 'hpp'>('menus');
+  const [localSearch, setLocalSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'available' | 'unavailable'>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [hppMenuSearch, setHppMenuSearch] = useState('');
   const [menuModalOpen, setMenuModalOpen] = useState(false);
   const [editingMenu, setEditingMenu] = useState<MenuItem | null>(null);
   const [deletingMenu, setDeletingMenu] = useState<MenuItem | null>(null);
@@ -57,7 +69,15 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     data: MenuItemInput;
   } | null>(null);
   const [confirmMenuBusy, setConfirmMenuBusy] = useState(false);
+  const [syncingCatalog80s, setSyncingCatalog80s] = useState(false);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+
+  const missingCatalogCounts = useMemo(
+    () => countMissingClientCatalog80s(inventory, menus),
+    [inventory, menus]
+  );
+  const hasMissingCatalog80s =
+    missingCatalogCounts.missingMenusCount > 0 || missingCatalogCounts.missingInventoryCount > 0;
 
   const consumableInventory = useMemo(
     () =>
@@ -87,14 +107,36 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   }, [consumableInventory, newIngredientId]);
 
   const effectiveTab = isOwnerHppAuthorized ? activeTab : 'menus';
+  const combinedSearch = (localSearch || searchQuery).trim().toLowerCase();
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [combinedSearch, categoryFilter, availabilityFilter]);
 
   const filteredMenus = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = combinedSearch;
+    return menus.filter((m) => {
+      if (categoryFilter !== 'all') {
+        const resolvedCat = resolveMenuCategoryId(m.category_id, categories);
+        if (m.category_id !== categoryFilter && resolvedCat !== categoryFilter) return false;
+      }
+      if (availabilityFilter === 'available' && !m.is_available) return false;
+      if (availabilityFilter === 'unavailable' && m.is_available) return false;
+      if (!q) return true;
+      return m.name.toLowerCase().includes(q) || m.description.toLowerCase().includes(q);
+    });
+  }, [menus, categories, combinedSearch, categoryFilter, availabilityFilter]);
+
+  const paginatedMenus = useMemo(
+    () => paginateItems(filteredMenus, currentPage, pageSize),
+    [filteredMenus, currentPage, pageSize]
+  );
+
+  const hppFilteredMenus = useMemo(() => {
+    const q = hppMenuSearch.trim().toLowerCase();
     if (!q) return menus;
-    return menus.filter(
-      (m) => m.name.toLowerCase().includes(q) || m.description.toLowerCase().includes(q)
-    );
-  }, [menus, searchQuery]);
+    return menus.filter((m) => m.name.toLowerCase().includes(q));
+  }, [menus, hppMenuSearch]);
 
   const categoryNameMap = useMemo(
     () => new Map(categories.map((c) => [c.id, c.name])),
@@ -142,6 +184,25 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   const showFeedback = (msg: string) => {
     setFeedbackBanner(msg);
     window.setTimeout(() => setFeedbackBanner(null), 5000);
+  };
+
+  const handleImportCatalog80s = async () => {
+    if (!isOwnerHppAuthorized || syncingCatalog80s) return;
+    setSyncingCatalog80s(true);
+    try {
+      const res = await importClientCatalog80s(liveSupabaseEnabled);
+      if (res.supabaseError) {
+        showFeedback(
+          `Katalog 80's dimuat lokal (+${res.addedMenusCount} menu, +${res.addedInventoryCount} bahan), sebagian sinkron Supabase perlu dicek: ${res.supabaseError}`
+        );
+      } else {
+        showFeedback(
+          `Katalog 80's berhasil disinkronkan: +${res.addedMenusCount} menu & +${res.addedInventoryCount} bahan baku/kemasan.`
+        );
+      }
+    } finally {
+      setSyncingCatalog80s(false);
+    }
   };
 
   const handleSaveMenu = async (data: MenuItemInput, editingId: string | null) => {
@@ -291,6 +352,25 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
             }
           />
 
+          {effectiveTab === 'menus' && isOwnerHppAuthorized && hasMissingCatalog80s && (
+            <button
+              type="button"
+              data-testid="load-catalog-80s-btn"
+              disabled={syncingCatalog80s}
+              onClick={handleImportCatalog80s}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full border border-[#109A58] bg-[#E6F5EE] px-4 text-xs font-semibold text-[#109A58] transition-colors hover:bg-[#D5EFE2] disabled:opacity-60 whitespace-nowrap"
+            >
+              <Database className="h-3.5 w-3.5" />
+              <span>
+                {syncingCatalog80s
+                  ? 'Menyinkronkan...'
+                  : missingCatalogCounts.missingMenusCount > 0
+                    ? `Muat Katalog 80's (+${missingCatalogCounts.missingMenusCount} Menu)`
+                    : `Sinkronkan Bahan 80's (+${missingCatalogCounts.missingInventoryCount})`}
+              </span>
+            </button>
+          )}
+
           {effectiveTab === 'menus' && (
             <button
               type="button"
@@ -330,6 +410,68 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
       {/* TAB 1: Menu Catalog Table */}
       {effectiveTab === 'menus' && (
         <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
+          {/* Inline Search & Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] px-5 py-3.5">
+            <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
+              <input
+                type="search"
+                data-testid="menus-search-input"
+                value={localSearch}
+                onChange={(e) => setLocalSearch(e.target.value)}
+                placeholder="Cari nama menu atau deskripsi..."
+                aria-label="Cari menu"
+                className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Filter kategori menu"
+                data-testid="menus-category-filter"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              >
+                <option value="all">Semua Kategori</option>
+                {categories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter status ketersediaan menu"
+                data-testid="menus-availability-filter"
+                value={availabilityFilter}
+                onChange={(e) =>
+                  setAvailabilityFilter(e.target.value as 'all' | 'available' | 'unavailable')
+                }
+                className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              >
+                <option value="all">Semua Status</option>
+                <option value="available">Aktif di POS</option>
+                <option value="unavailable">Nonaktif</option>
+              </select>
+
+              {(localSearch || categoryFilter !== 'all' || availabilityFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalSearch('');
+                    setCategoryFilter('all');
+                    setAvailabilityFilter('all');
+                  }}
+                  className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
@@ -347,7 +489,17 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
-                {filteredMenus.map((menu) => {
+                {paginatedMenus.items.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={isOwnerHppAuthorized ? 8 : 5}
+                      className="px-5 py-10 text-center text-xs text-[#6B7280]"
+                    >
+                      Tidak ada menu yang sesuai pencarian atau filter.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedMenus.items.map((menu) => {
                   const hpp = isOwnerHppAuthorized
                     ? calculateMenuHpp(menu.selling_price, menu.recipes, inventory)
                     : null;
@@ -399,7 +551,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                           categoryNameMap.get(resolveMenuCategoryId(menu.category_id, categories)) ??
                           'Lainnya'}
                       </td>
-                      <td className="px-5 py-3 text-right text-xs font-semibold text-[#1A2E26] tabular-nums">
+                      <td className="px-5 py-3 text-right text-xs font-semibold text-[#1A2E26] tabular-nums whitespace-nowrap">
                         {bundleEcon && bundleEcon.savingsAmount > 0 && (
                           <p className="text-[10px] font-normal text-[#9CA3AF] line-through">
                             {formatRupiah(bundleEcon.normalPrice)}
@@ -414,10 +566,10 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                       </td>
                       {isOwnerHppAuthorized && hpp && (
                         <>
-                          <td className="px-5 py-3 text-right text-xs font-medium text-[#6B7280] tabular-nums">
+                          <td className="px-5 py-3 text-right text-xs font-medium text-[#6B7280] tabular-nums whitespace-nowrap">
                             {formatRupiah(hpp.totalHpp)}
                           </td>
-                          <td className="px-5 py-3 text-right text-xs font-semibold tabular-nums">
+                          <td className="px-5 py-3 text-right text-xs font-semibold tabular-nums whitespace-nowrap">
                             <span
                               className={
                                 hpp.foodCostPercent > 35
@@ -430,7 +582,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                               {formatPercent(hpp.foodCostPercent)}
                             </span>
                           </td>
-                          <td className="px-5 py-3 text-right text-xs font-bold text-[#109A58] tabular-nums">
+                          <td className="px-5 py-3 text-right text-xs font-bold text-[#109A58] tabular-nums whitespace-nowrap">
                             {formatRupiah(hpp.grossProfit)}
                           </td>
                         </>
@@ -487,10 +639,22 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                       </td>
                     </tr>
                   );
-                })}
+                })
+                )}
               </tbody>
             </table>
           </div>
+          <DataTablePagination
+            currentPage={paginatedMenus.currentPage}
+            totalPages={paginatedMenus.totalPages}
+            totalItems={paginatedMenus.totalItems}
+            startIndex={paginatedMenus.startIndex}
+            endIndex={paginatedMenus.endIndex}
+            pageSize={paginatedMenus.pageSize}
+            onPageChange={setCurrentPage}
+            onPageSizeChange={setPageSize}
+            itemLabel="menu"
+          />
         </div>
       )}
 
@@ -515,8 +679,19 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                     Khusus Owner
                   </span>
                 </div>
-                <div className="max-h-[460px] space-y-1 overflow-y-auto pb-2 pr-1">
-                  {menus.map((menu) => {
+                <div className="relative mb-2.5">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
+                  <input
+                    type="search"
+                    value={hppMenuSearch}
+                    onChange={(e) => setHppMenuSearch(e.target.value)}
+                    placeholder="Cari menu..."
+                    aria-label="Cari menu untuk kalkulasi HPP"
+                    className="h-8.5 w-full rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-8 pr-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div className="max-h-[420px] space-y-1 overflow-y-auto pb-2 pr-1">
+                  {hppFilteredMenus.map((menu) => {
                     const active = menu.id === selectedMenu.id;
                     const menuHpp = calculateMenuHpp(menu.selling_price, menu.recipes, inventory);
                     return (

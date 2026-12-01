@@ -858,7 +858,15 @@ CREATE TABLE IF NOT EXISTS public.purchases (
   purchase_date timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS expense_category text NOT NULL DEFAULT 'pembelian_bahan_baku';
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS payee_type text NOT NULL DEFAULT 'supplier';
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS payment_method text DEFAULT 'transfer';
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS payment_term text NOT NULL DEFAULT 'cash_immediate';
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS payment_status text NOT NULL DEFAULT 'paid';
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS due_date date;
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS paid_at timestamptz;
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS paid_by_name text DEFAULT '';
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS settlement_payment_method text;
+ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS settlement_notes text DEFAULT '';
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS notes text DEFAULT '';
 ALTER TABLE public.purchases ADD COLUMN IF NOT EXISTS purchased_by_name text DEFAULT '';
 

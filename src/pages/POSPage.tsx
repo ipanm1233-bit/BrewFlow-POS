@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,10 +11,14 @@ import {
   Layers,
   LayoutGrid,
   Minus,
+  Moon,
   PackagePlus,
   Pencil,
   Plus,
   ShoppingBag,
+  Sun,
+  Sunrise,
+  Sunset,
   Ticket,
   Trash2,
   UserPlus,
@@ -46,6 +50,11 @@ import {
   evaluateEmployeePosCartAllowance,
 } from '../utils/employeeAllowance';
 import { formatRupiah } from '../utils/format';
+import {
+  buildCashierGreeting,
+  formatCashierClock,
+  type GreetingPeriod,
+} from '../utils/greeting';
 import { doesMenuMatchCategoryFilter } from '../utils/menuCategoryMatcher';
 import {
   evaluateMenuStockAvailability,
@@ -78,6 +87,13 @@ const ORDER_TYPES: Array<{ id: OrderType; label: string }> = [
   { id: 'delivery', label: 'Delivery' },
 ];
 
+const GREETING_ICONS: Record<GreetingPeriod, React.ComponentType<{ className?: string }>> = {
+  morning: Sunrise,
+  afternoon: Sun,
+  evening: Sunset,
+  night: Moon,
+};
+
 export function POSPage({ searchQuery }: POSPageProps) {
   const { user, authMode } = useAuth();
   const {
@@ -100,6 +116,7 @@ export function POSPage({ searchQuery }: POSPageProps) {
   } = useStore();
   const liveSupabaseEnabled = authMode === 'supabase';
 
+  const [now, setNow] = useState<Date>(() => new Date());
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [orderType, setOrderType] = useState<OrderType>('dine_in');
@@ -111,6 +128,28 @@ export function POSPage({ searchQuery }: POSPageProps) {
   const [orderNote, setOrderNote] = useState<string>('');
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [editingNoteMenuId, setEditingNoteMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setNow(new Date());
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const cashierGreeting = useMemo(
+    () =>
+      buildCashierGreeting({
+        fullName: user?.full_name,
+        username: user?.username,
+        role: user?.role,
+        shift: user?.shift,
+        shopName: settings.shopName,
+        date: now,
+      }),
+    [user?.full_name, user?.username, user?.role, user?.shift, settings.shopName, now]
+  );
+  const cashierClockLabel = useMemo(() => formatCashierClock(now), [now]);
+  const GreetingIcon = GREETING_ICONS[cashierGreeting.period];
 
   // Rush Hour voucher redemption state
   const [voucherInput, setVoucherInput] = useState<string>('');
@@ -635,10 +674,43 @@ export function POSPage({ searchQuery }: POSPageProps) {
           </div>
         )}
 
+        {/* Personalized Cashier Greeting */}
+        <header
+          data-testid="pos-cashier-greeting"
+          className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#E5E7EB]/80 pb-3.5"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <div
+              aria-hidden="true"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#E6F5EE] text-[#109A58]"
+            >
+              <GreetingIcon className="h-[18px] w-[18px]" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-lg font-bold tracking-tight text-[#1A2E26] sm:text-xl">
+                {cashierGreeting.greetingPrefix}{' '}
+                <span data-testid="pos-cashier-greeting-name" className="text-[#109A58]">
+                  {cashierGreeting.displayName}
+                </span>
+              </h1>
+              <p className="mt-0.5 text-xs leading-relaxed text-[#6B7280] sm:truncate">
+                {cashierGreeting.subtitle}
+                {cashierGreeting.metaText ? ` · ${cashierGreeting.metaText}` : ''}
+              </p>
+            </div>
+          </div>
+
+          {cashierClockLabel && (
+            <p className="hidden shrink-0 text-xs font-medium text-[#6B7280] tabular-nums sm:block">
+              {cashierClockLabel}
+            </p>
+          )}
+        </header>
+
         {/* Horizontal Category Strip */}
         <div className="mb-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="text-xl font-semibold text-[#1A2E26]">Kategori Menu</h1>
+            <h2 className="text-base font-semibold text-[#1A2E26]">Kategori Menu</h2>
             <div className="flex items-center gap-2 text-xs tabular-nums">
               <span className="text-[#6B7280]">{filteredMenus.length} menu tampil</span>
               {outOfStockMenuCount > 0 && (
@@ -668,7 +740,7 @@ export function POSPage({ searchQuery }: POSPageProps) {
                   role="tab"
                   aria-selected={isActive}
                   onClick={() => setSelectedCategory(cat.id)}
-                  className={`flex min-w-[96px] shrink-0 flex-col items-center justify-center gap-2 rounded-2xl border px-4 py-3.5 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#109A58] ${
+                  className={`flex min-w-[96px] shrink-0 flex-col items-center justify-center gap-2 rounded-2xl border px-4 py-3.5 transition-[background-color,border-color,color,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#109A58] ${
                     isActive
                       ? 'border-[#109A58] bg-[#E6F5EE] text-[#109A58]'
                       : 'border-[#E5E7EB] bg-[#FFFFFF] text-[#6B7280] hover:border-[#109A58]/40 hover:text-[#1A2E26]'

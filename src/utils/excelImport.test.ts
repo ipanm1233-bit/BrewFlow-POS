@@ -159,4 +159,93 @@ test('Finance import template round-trips BOTH Pengeluaran_Pembelian and Pemasuk
 
   // Verify matched inventory item linking (Biji Kopi House Blend Arabica exists in INITIAL_INVENTORY)
   assert.ok(parsed.matchedInventoryItemsCount >= 1);
+  // Cup Plastik 16oz + Tutup (Kemasan & Perlengkapan) should be planned if not in INITIAL_INVENTORY
+  assert.ok(parsed.inventorySyncItemCount >= 2);
+});
+
+test('Finance import into empty inventory creates raw_material and packaging items ready for Inventory, Menu HPP, and Stock Opname', async () => {
+  const bytes = buildXlsxBytes([
+    {
+      name: 'Pengeluaran_Pembelian',
+      rows: [
+        {
+          Tanggal: '2026-11-01',
+          'No. Invoice': 'INV-CLEAN-001',
+          'Kategori Pengeluaran': 'Pembelian Bahan Baku',
+          'Supplier / Penerima': 'Roastery Nusantara',
+          'Nama Item / Keterangan': 'Biji Kopi Arabica Gayo',
+          Qty: 1000,
+          Satuan: 'gr',
+          'Harga Satuan': 250,
+          'Total Biaya': 250000,
+        },
+        {
+          Tanggal: '2026-11-02',
+          'No. Invoice': 'INV-CLEAN-002',
+          'Kategori Pengeluaran': 'Kemasan & Perlengkapan',
+          'Supplier / Penerima': 'Toko Packaging',
+          'Nama Item / Keterangan': 'Cup Plastik 16oz + Lid',
+          Qty: 500,
+          Satuan: 'pcs',
+          'Harga Satuan': 900,
+          'Total Biaya': 450000,
+        },
+        {
+          Tanggal: '2026-11-03',
+          'No. Invoice': 'INV-CLEAN-003',
+          'Kategori Pengeluaran': 'Pembelian Bahan Baku',
+          'Supplier / Penerima': 'Roastery Nusantara',
+          'Nama Item / Keterangan': 'biji kopi arabica gayo',
+          Qty: 500,
+          Satuan: 'gr',
+          'Harga Satuan': 270,
+          'Total Biaya': 135000,
+        },
+        {
+          Tanggal: '2026-11-04',
+          'No. Invoice': 'EXP-LISTRIK-001',
+          'Kategori Pengeluaran': 'Listrik, Air & Internet',
+          'Supplier / Penerima': 'PLN',
+          'Nama Item / Keterangan': 'Listrik November',
+          Qty: 1,
+          Satuan: 'bulan',
+          'Harga Satuan': 1500000,
+          'Total Biaya': 1500000,
+        },
+      ],
+    },
+  ]);
+
+  const workbook = await parseXlsxBytes(bytes);
+  const parsed = parseFinanceWorkbook(workbook, {
+    existingInvoiceNumbers: [],
+    existingIncomeRefs: [],
+    inventory: [],
+    defaultRecordedByName: 'Owner BrewFlow',
+  });
+
+  assert.equal(parsed.issues.length, 0);
+  assert.equal(parsed.purchases.length, 4);
+  // 2 unique inventory items created (duplicate Biji Kopi Arabica Gayo merged; Listrik excluded!)
+  assert.equal(parsed.newInventoryItems.length, 2);
+  assert.equal(parsed.inventorySyncItemCount, 2);
+
+  const rawItem = parsed.newInventoryItems.find((i) => i.name === 'Biji Kopi Arabica Gayo');
+  const packItem = parsed.newInventoryItems.find((i) => i.name === 'Cup Plastik 16oz + Lid');
+  assert.ok(rawItem);
+  assert.ok(packItem);
+  assert.equal(rawItem.category_type, 'raw_material');
+  assert.equal(rawItem.unit, 'gr');
+  assert.equal(rawItem.last_purchase_price, 270); // newer invoice price
+  assert.equal(packItem.category_type, 'packaging');
+  assert.equal(packItem.unit, 'pcs');
+  assert.equal(packItem.last_purchase_price, 900);
+
+  // Both Biji Kopi purchases link to the exact same new inventory_item_id
+  const po1 = parsed.purchases.find((p) => p.invoice_number === 'INV-CLEAN-001');
+  const po3 = parsed.purchases.find((p) => p.invoice_number === 'INV-CLEAN-003');
+  const poListrik = parsed.purchases.find((p) => p.invoice_number === 'EXP-LISTRIK-001');
+  assert.equal(po1?.items[0].inventory_item_id, rawItem.id);
+  assert.equal(po3?.items[0].inventory_item_id, rawItem.id);
+  assert.equal(poListrik?.items[0].inventory_item_id, null);
 });

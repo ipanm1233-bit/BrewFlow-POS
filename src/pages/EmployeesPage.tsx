@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -13,6 +13,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Trash2,
   Users,
   UtensilsCrossed,
@@ -21,6 +22,8 @@ import {
 } from 'lucide-react';
 import { AccessDenied } from '../components/common/AccessDenied';
 import { ConfirmDialog, type ConfirmDialogVariant } from '../components/common/ConfirmDialog';
+import { DataTablePagination } from '../components/common/DataTablePagination';
+import { ModalPortal } from '../components/common/ModalPortal';
 import { EmployeeAllowancePanel } from '../components/employees/EmployeeAllowancePanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
@@ -28,6 +31,7 @@ import { resolveRegisteredOwnerEmails } from '../services/loginAlertService';
 import type { EmploymentStatus, PageId, UserProfile, UserRole } from '../types';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import { normalizeEmail } from '../utils/googleAuth';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { getRoleDisplayLabel } from '../utils/rbac';
 import { normalizeUsername, validatePassword, validateUsername } from '../utils/usernameAuth';
 
@@ -80,6 +84,19 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
 
   // Tab state (Owner-only Employees vs Meal/Drink Allowance)
   const [activeTab, setActiveTab] = useState<'list' | 'allowance'>('list');
+
+  // Search, Filter & Pagination states
+  const [empSearch, setEmpSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [loginLogPage, setLoginLogPage] = useState(1);
+  const [loginLogPageSize, setLoginLogPageSize] = useState(DEFAULT_PAGE_SIZE);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [empSearch, roleFilter, statusFilter]);
 
   const registeredOwnerEmailsLabel = useMemo(
     () => resolveRegisteredOwnerEmails(employees, settings.ownerLoginAlertEmail).join(', '),
@@ -156,6 +173,42 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
       cashierCount,
     };
   }, [employees]);
+
+  const filteredEmployees = useMemo(() => {
+    const q = empSearch.trim().toLowerCase();
+    return employees.filter((emp) => {
+      if (roleFilter !== 'all' && emp.role !== roleFilter) return false;
+      if (statusFilter === 'active' && !emp.is_active) return false;
+      if (statusFilter === 'inactive' && emp.is_active) return false;
+      if (!q) return true;
+      const haystack = [
+        emp.full_name,
+        emp.position ?? '',
+        emp.email,
+        emp.phone_number,
+        emp.username ?? '',
+        emp.shift ?? '',
+        emp.employment_status ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [employees, empSearch, roleFilter, statusFilter]);
+
+  const paginatedEmployees = useMemo(
+    () => paginateItems(filteredEmployees, currentPage, pageSize),
+    [filteredEmployees, currentPage, pageSize]
+  );
+
+  const paginatedLoginLogs = useMemo(
+    () => paginateItems(usernameLoginLogs, loginLogPage, loginLogPageSize),
+    [usernameLoginLogs, loginLogPage, loginLogPageSize]
+  );
+
+  const hasActiveEmpFilters = Boolean(
+    empSearch.trim() || roleFilter !== 'all' || statusFilter !== 'all'
+  );
 
   if (!canSeeEmployees) {
     return (
@@ -741,8 +794,65 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
         </span>
       </div>
 
-      {/* Employee Data Table with Double-Click Inline Editing */}
+      {/* Employee Data Table with Search, Filter & Double-Click Inline Editing */}
       <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E7EB] px-4 py-3">
+          <div className="relative min-w-[220px] flex-1 max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
+            <input
+              type="search"
+              data-testid="employees-search-input"
+              aria-label="Cari karyawan"
+              value={empSearch}
+              onChange={(e) => setEmpSearch(e.target.value)}
+              placeholder="Cari nama, jabatan, email, username, atau shift..."
+              className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              data-testid="employees-role-filter"
+              aria-label="Filter role karyawan"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value as 'all' | UserRole)}
+              className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+            >
+              <option value="all">Semua Role</option>
+              <option value="owner">{getRoleDisplayLabel('owner')}</option>
+              <option value="manager">{getRoleDisplayLabel('manager')}</option>
+              <option value="cashier">{getRoleDisplayLabel('cashier')}</option>
+            </select>
+
+            <select
+              data-testid="employees-status-filter"
+              aria-label="Filter status aktif karyawan"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+              className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+            >
+              <option value="all">Semua Status</option>
+              <option value="active">Aktif</option>
+              <option value="inactive">Nonaktif</option>
+            </select>
+
+            {hasActiveEmpFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEmpSearch('');
+                  setRoleFilter('all');
+                  setStatusFilter('all');
+                }}
+                className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#6B7280] hover:border-[#109A58] hover:text-[#109A58]"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
@@ -757,7 +867,16 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">
-              {employees.map((emp) => {
+              {paginatedEmployees.items.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-5 py-10 text-center text-xs text-[#6B7280]">
+                    {hasActiveEmpFilters
+                      ? 'Tidak ada karyawan yang cocok dengan pencarian atau filter.'
+                      : 'Belum ada data karyawan terdaftar.'}
+                  </td>
+                </tr>
+              ) : (
+                paginatedEmployees.items.map((emp) => {
                 const canDelete = !(emp.role === 'owner' && stats.ownerCount <= 1);
                 return (
                   <tr
@@ -1125,10 +1244,25 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                     </td>
                   </tr>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>
+        <DataTablePagination
+          currentPage={paginatedEmployees.currentPage}
+          totalPages={paginatedEmployees.totalPages}
+          totalItems={paginatedEmployees.totalItems}
+          startIndex={paginatedEmployees.startIndex}
+          endIndex={paginatedEmployees.endIndex}
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setCurrentPage(1);
+          }}
+          itemLabel="karyawan"
+        />
       </div>
 
       {/* Owner Username Login Confirmation Email Audit Card */}
@@ -1172,60 +1306,78 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
             login baru akan otomatis tercatat di sini dan dikirim ke email Owner terdaftar.
           </p>
         ) : (
-          <div className="divide-y divide-[#E5E7EB] overflow-hidden rounded-xl border border-[#E5E7EB]">
-            {usernameLoginLogs.slice(0, 8).map((entry) => (
-              <div
-                key={entry.id}
-                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
-              >
-                <div className="min-w-0">
-                  <p className="font-semibold text-[#1A2E26]">
-                    {entry.employee_name}{' '}
-                    <span className="font-mono font-normal text-[#109A58]">
-                      (@{entry.username})
-                    </span>{' '}
-                    <span className="font-normal text-[#6B7280]">
-                      · {getRoleDisplayLabel(entry.role)}
-                    </span>
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-[#6B7280]">
-                    Ke: {entry.owner_email} · {entry.device_info} ·{' '}
-                    <span className="tabular-nums">{formatDateTime(entry.logged_in_at)}</span>
-                  </p>
-                  {entry.email_error && (
-                    <p className="mt-0.5 text-[11px] text-[#B91C1C]">{entry.email_error}</p>
-                  )}
-                </div>
-                <span
-                  className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
-                    entry.email_status === 'sent'
-                      ? 'bg-[#E6F5EE] text-[#109A58]'
-                      : entry.email_status === 'queued'
-                        ? 'bg-[#FFFBEB] text-[#B45309]'
-                        : 'bg-[#FEF2F2] text-[#EF4444]'
-                  }`}
+          <div className="overflow-hidden rounded-xl border border-[#E5E7EB]">
+            <div className="divide-y divide-[#E5E7EB]">
+              {paginatedLoginLogs.items.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
                 >
-                  {entry.email_status === 'sent'
-                    ? 'Email Terkirim'
-                    : entry.email_status === 'queued'
-                      ? 'Menunggu Edge Function'
-                      : 'Gagal Kirim Email'}
-                </span>
-              </div>
-            ))}
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#1A2E26]">
+                      {entry.employee_name}{' '}
+                      <span className="font-mono font-normal text-[#109A58]">
+                        (@{entry.username})
+                      </span>{' '}
+                      <span className="font-normal text-[#6B7280]">
+                        · {getRoleDisplayLabel(entry.role)}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                      Ke: {entry.owner_email} · {entry.device_info} ·{' '}
+                      <span className="tabular-nums">{formatDateTime(entry.logged_in_at)}</span>
+                    </p>
+                    {entry.email_error && (
+                      <p className="mt-0.5 text-[11px] text-[#B91C1C]">{entry.email_error}</p>
+                    )}
+                  </div>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                      entry.email_status === 'sent'
+                        ? 'bg-[#E6F5EE] text-[#109A58]'
+                        : entry.email_status === 'queued'
+                          ? 'bg-[#FFFBEB] text-[#B45309]'
+                          : 'bg-[#FEF2F2] text-[#EF4444]'
+                    }`}
+                  >
+                    {entry.email_status === 'sent'
+                      ? 'Email Terkirim'
+                      : entry.email_status === 'queued'
+                        ? 'Menunggu Edge Function'
+                        : 'Gagal Kirim Email'}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <DataTablePagination
+              currentPage={paginatedLoginLogs.currentPage}
+              totalPages={paginatedLoginLogs.totalPages}
+              totalItems={paginatedLoginLogs.totalItems}
+              startIndex={paginatedLoginLogs.startIndex}
+              endIndex={paginatedLoginLogs.endIndex}
+              pageSize={loginLogPageSize}
+              onPageChange={setLoginLogPage}
+              onPageSizeChange={(size) => {
+                setLoginLogPageSize(size);
+                setLoginLogPage(1);
+              }}
+              itemLabel="riwayat login"
+            />
           </div>
         )}
       </div>
 
       {/* Full Employee Operational Detail Edit Modal */}
       {detailEmployee && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Detail Karyawan ${detailEmployee.full_name}`}
-        >
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
+        <ModalPortal>
+          <div
+            data-testid="employee-detail-modal"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Detail Karyawan ${detailEmployee.full_name}`}
+          >
+            <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E5E7EB] px-6 py-4">
               <div>
                 <h2 className="text-base font-semibold text-[#1A2E26]">
@@ -1523,6 +1675,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       <ConfirmDialog

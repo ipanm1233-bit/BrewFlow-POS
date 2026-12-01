@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Boxes,
@@ -6,11 +6,15 @@ import {
   Package,
   Pencil,
   Plus,
+  RefreshCw,
+  Search,
   Trash2,
   Wrench,
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { DataTablePagination } from '../components/common/DataTablePagination';
+import { ModalPortal } from '../components/common/ModalPortal';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { InventoryItemModal } from '../components/inventory/InventoryItemModal';
 import { useAuth } from '../context/AuthContext';
@@ -23,6 +27,7 @@ import {
   getExpenseCategoryLabel,
 } from '../utils/expenseCategories';
 import { formatDateTime, formatRupiah } from '../utils/format';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 
 interface InventoryPageProps {
   searchQuery: string;
@@ -49,10 +54,18 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
     updateInventoryItem,
     deleteInventoryItem,
     updateAssetCondition,
+    unlinkedFinanceInventorySummary,
+    financeInventorySyncError,
+    syncPurchasesToInventory,
   } = useStore();
   const liveSupabaseEnabled = authMode === 'supabase';
 
   const [activeTab, setActiveTab] = useState<ItemCategoryType>('raw_material');
+  const [localSearch, setLocalSearch] = useState('');
+  const [stockFilter, setStockFilter] = useState<'all' | 'ok' | 'low' | 'critical'>('all');
+  const [conditionFilter, setConditionFilter] = useState<'all' | AssetCondition>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [deletingItem, setDeletingItem] = useState<InventoryItem | null>(null);
@@ -61,13 +74,47 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
     data: InventoryItemInput;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [syncingFromFinance, setSyncingFromFinance] = useState(false);
   const [conditionModalAsset, setConditionModalAsset] = useState<InventoryItem | null>(null);
   const [nextCondition, setNextCondition] = useState<AssetCondition>('Baik');
-  const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    message: string;
+    tone: 'success' | 'error';
+  } | null>(null);
 
-  const showFeedback = (msg: string) => {
-    setFeedbackBanner(msg);
-    window.setTimeout(() => setFeedbackBanner(null), 5000);
+  const combinedSearch = (localSearch || searchQuery).trim().toLowerCase();
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [activeTab, combinedSearch, stockFilter, conditionFilter]);
+
+  const showFeedback = (msg: string, tone: 'success' | 'error' = 'success') => {
+    setFeedbackBanner({ message: msg, tone });
+    window.setTimeout(() => setFeedbackBanner(null), tone === 'error' ? 9000 : 6000);
+  };
+
+  const handleSyncFromFinance = async () => {
+    if (syncingFromFinance) return;
+    setSyncingFromFinance(true);
+    try {
+      const res = await syncPurchasesToInventory({ enableSupabaseSync: liveSupabaseEnabled });
+      if (res.linkedLinesCount === 0) {
+        showFeedback(
+          'Semua item Bahan Baku, Kemasan & Perlengkapan, dan Aset dari data Keuangan sudah tersinkron ke Inventori & Stock Opname.'
+        );
+      } else if (res.supabaseError) {
+        showFeedback(
+          `Berhasil memuat ${res.createdCount} item baru & memperbarui ${res.updatedCount} stok di sesi ini, tetapi gagal simpan ke database cloud: ${res.supabaseError}`,
+          'error'
+        );
+      } else {
+        showFeedback(
+          `Sinkronisasi selesai: ${res.createdCount} item baru ditambahkan & ${res.updatedCount} stok diperbarui dari ${res.touchedPurchasesCount} transaksi Keuangan. Item kini tersedia di Inventori, Menu & HPP, serta Stock Opname.`
+        );
+      }
+    } finally {
+      setSyncingFromFinance(false);
+    }
   };
 
   const tabCounts = useMemo(() => {
@@ -80,9 +127,17 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
   }, [inventory]);
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = combinedSearch;
     return inventory.filter((item) => {
       if (item.category_type !== activeTab) return false;
+      if (activeTab === 'asset') {
+        if (conditionFilter !== 'all' && (item.asset_condition ?? 'Baik') !== conditionFilter) {
+          return false;
+        }
+      } else if (stockFilter !== 'all') {
+        const status = getInventoryStockStatus(item);
+        if (status !== stockFilter) return false;
+      }
       if (!q) return true;
       const expLabel = getExpenseCategoryLabel(
         item.expense_category ?? getDefaultExpenseCategoryForInventory(item.category_type)
@@ -93,7 +148,12 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
         expLabel.includes(q)
       );
     });
-  }, [inventory, activeTab, searchQuery]);
+  }, [inventory, activeTab, combinedSearch, stockFilter, conditionFilter]);
+
+  const paginatedItems = useMemo(
+    () => paginateItems(filteredItems, currentPage, pageSize),
+    [filteredItems, currentPage, pageSize]
+  );
 
   const categorySummary = useMemo(() => {
     const itemsInTab = inventory.filter((i) => i.category_type === activeTab);
@@ -224,6 +284,24 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
           {canManageInventory && (
             <button
               type="button"
+              onClick={handleSyncFromFinance}
+              disabled={syncingFromFinance}
+              data-testid="sync-finance-inventory-toolbar-btn"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#109A58]/40 bg-[#E6F5EE]/70 px-3.5 text-xs font-semibold text-[#109A58] transition-colors hover:border-[#109A58] hover:bg-[#E6F5EE] disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingFromFinance ? 'animate-spin' : ''}`} />
+              <span>{syncingFromFinance ? 'Menyinkronkan...' : 'Sinkron dari Keuangan'}</span>
+              {unlinkedFinanceInventorySummary.unlinkedLinesCount > 0 && (
+                <span className="ml-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#109A58] px-1.5 text-[10px] font-bold text-white tabular-nums">
+                  {unlinkedFinanceInventorySummary.unlinkedLinesCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          {canManageInventory && (
+            <button
+              type="button"
               onClick={handleOpenAdd}
               className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#109A58] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] whitespace-nowrap"
             >
@@ -234,20 +312,74 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
         </div>
       </div>
 
+      {canManageInventory && unlinkedFinanceInventorySummary.unlinkedLinesCount > 0 && (
+        <div
+          data-testid="unlinked-finance-inventory-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#109A58]/30 bg-[#E6F5EE]/70 px-4 py-3.5"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-[#1A2E26]">
+              Ditemukan {unlinkedFinanceInventorySummary.uniqueItemNamesCount} item ({unlinkedFinanceInventorySummary.unlinkedLinesCount} rincian baris) dari{' '}
+              {unlinkedFinanceInventorySummary.unlinkedPurchasesCount} transaksi Keuangan yang belum masuk ke Inventori &amp; Stock Opname.
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#4B5563]">
+              Klik tombol di samping untuk memasukkan seluruh item kategori Bahan Baku, Kemasan &amp; Perlengkapan, serta Aset ke daftar Inventori, HPP Menu, dan Stock Opname.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleSyncFromFinance}
+            disabled={syncingFromFinance}
+            data-testid="unlinked-finance-inventory-banner-btn"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#109A58] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncingFromFinance ? 'animate-spin' : ''}`} />
+            <span>{syncingFromFinance ? 'Menyinkronkan...' : 'Sinkronkan Sekarang'}</span>
+          </button>
+        </div>
+      )}
+
+      {financeInventorySyncError && !feedbackBanner && (
+        <div
+          role="alert"
+          data-testid="inventory-sync-error-banner"
+          className="flex items-center gap-2.5 rounded-xl border border-[#EF4444]/40 bg-[#FEF2F2] px-4 py-3 text-xs font-medium text-[#DC2626]"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>
+            Sinkronisasi otomatis item Keuangan ke database cloud gagal: {financeInventorySyncError}.
+            Pastikan skema tabel &amp; policy RLS terbaru sudah dijalankan di Supabase.
+          </span>
+        </div>
+      )}
+
       {feedbackBanner && (
         <div
           role="status"
-          className="flex items-center justify-between gap-3 rounded-xl border border-[#109A58]/30 bg-[#E6F5EE] px-4 py-3 text-xs font-semibold text-[#109A58]"
+          data-testid="inventory-feedback-banner"
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-semibold ${
+            feedbackBanner.tone === 'error'
+              ? 'border-[#EF4444]/40 bg-[#FEF2F2] text-[#DC2626]'
+              : 'border-[#109A58]/30 bg-[#E6F5EE] text-[#109A58]'
+          }`}
         >
           <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            {feedbackBanner}
+            {feedbackBanner.tone === 'error' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            )}
+            {feedbackBanner.message}
           </span>
           <button
             type="button"
             onClick={() => setFeedbackBanner(null)}
             aria-label="Tutup notifikasi inventori"
-            className="text-[#109A58] hover:text-[#0D8A4E]"
+            className={
+              feedbackBanner.tone === 'error'
+                ? 'text-[#DC2626] hover:text-[#991B1B]'
+                : 'text-[#109A58] hover:text-[#0D8A4E]'
+            }
           >
             <X className="h-4 w-4" />
           </button>
@@ -302,15 +434,81 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
 
       {/* Inventory Table */}
       <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
-        {filteredItems.length === 0 ? (
+        {/* Inline Search & Filter Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] px-5 py-3.5">
+          <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7280]" />
+            <input
+              type="search"
+              data-testid="inventory-search-input"
+              value={localSearch}
+              onChange={(e) => setLocalSearch(e.target.value)}
+              placeholder="Cari nama item, SKU, atau kategori..."
+              aria-label="Cari item inventori"
+              className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] pl-9 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {activeTab === 'asset' ? (
+              <select
+                aria-label="Filter kondisi aset"
+                data-testid="inventory-condition-filter"
+                value={conditionFilter}
+                onChange={(e) => setConditionFilter(e.target.value as 'all' | AssetCondition)}
+                className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              >
+                <option value="all">Semua Kondisi Aset</option>
+                {ASSET_CONDITIONS.map((cond) => (
+                  <option key={cond} value={cond}>
+                    {cond}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <select
+                aria-label="Filter status stok"
+                data-testid="inventory-stock-filter"
+                value={stockFilter}
+                onChange={(e) =>
+                  setStockFilter(e.target.value as 'all' | 'ok' | 'low' | 'critical')
+                }
+                className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              >
+                <option value="all">Semua Status Stok</option>
+                <option value="ok">Aman</option>
+                <option value="low">Stok Menipis</option>
+                <option value="critical">Stok Kritis</option>
+              </select>
+            )}
+
+            {(localSearch || stockFilter !== 'all' || conditionFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLocalSearch('');
+                  setStockFilter('all');
+                  setConditionFilter('all');
+                }}
+                className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {paginatedItems.items.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-14 text-center">
             <Package className="h-9 w-9 text-[#6B7280]/50" />
             <p className="mt-3 text-sm font-semibold text-[#1A2E26]">Belum ada item di kategori ini</p>
             <p className="mt-1 text-xs text-[#6B7280]">
-              Gunakan tombol &ldquo;Tambah Item Inventori&rdquo; untuk mulai mencatat stok.
+              Gunakan tombol &ldquo;Tambah Item Inventori&rdquo; atau sesuaikan pencarian &amp; filter di atas.
             </p>
           </div>
         ) : (
+          <>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
@@ -336,7 +534,7 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
-                {filteredItems.map((item) => {
+                {paginatedItems.items.map((item) => {
                   const status = getInventoryStockStatus(item);
                   return (
                     <tr key={item.id} className="hover:bg-[#F4F6F5]/50">
@@ -429,6 +627,18 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
               </tbody>
             </table>
           </div>
+          <DataTablePagination
+            currentPage={paginatedItems.currentPage}
+            totalPages={paginatedItems.totalPages}
+            totalItems={paginatedItems.totalItems}
+            startIndex={paginatedItems.startIndex}
+            endIndex={paginatedItems.endIndex}
+            pageSize={paginatedItems.pageSize}
+            onPageChange={setCurrentPage}
+            onPageSizeChange={setPageSize}
+            itemLabel="item inventori"
+          />
+          </>
         )}
       </div>
 
@@ -446,12 +656,13 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
 
       {/* Update Asset Condition Modal */}
       {conditionModalAsset && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Update Kondisi ${conditionModalAsset.name}`}
-        >
+        <ModalPortal>
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Update Kondisi ${conditionModalAsset.name}`}
+          >
           <div className="w-full max-w-sm rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-6 shadow-xl">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-[#1A2E26]">Update Kondisi Aset</h2>
@@ -503,7 +714,8 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
               </button>
             </div>
           </div>
-        </div>
+          </div>
+        </ModalPortal>
       )}
 
       {/* Confirm Delete & Edit Inventory Dialogs */}

@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { AlertTriangle, CheckCircle2, Trash2, X } from 'lucide-react';
+import { ModalPortal } from './ModalPortal';
 
 export type ConfirmDialogVariant = 'danger' | 'warning' | 'primary';
 
@@ -57,13 +58,14 @@ export function ConfirmDialog({
     variant === 'danger' ? Trash2 : variant === 'warning' ? AlertTriangle : CheckCircle2;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="confirm-dialog-title"
-      data-testid="confirm-dialog"
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-    >
+    <ModalPortal>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-dialog-title"
+        data-testid="confirm-dialog"
+        className="fixed inset-0 z-[70] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+      >
       <div className="w-full max-w-md rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 shadow-xl">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
@@ -114,6 +116,7 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }

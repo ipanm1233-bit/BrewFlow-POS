@@ -12,6 +12,7 @@ import type {
   VendorRecord,
   VoucherRecord,
 } from '../types';
+import { CLIENT_80S_INVENTORY, CLIENT_80S_MENUS } from './clientCatalog80s';
 
 /**
  * Akun Owner bootstrap agar Owner tidak pernah terkunci sebelum menambahkan
@@ -48,9 +49,11 @@ export const INITIAL_CATEGORIES: Category[] = [
   { id: 'cat-snack', name: 'Snack', icon_name: 'cookie', sort_order: 4 },
 ];
 
-// Seluruh data operasional dimulai bersih (kosong) siap untuk input / import data nyata client.
-export const INITIAL_INVENTORY: InventoryItem[] = [];
-export const INITIAL_MENUS: MenuItem[] = [];
+// Katalog real client 80's Coffee Shop (Acuan Harga, HPP Preparing, Kemasan, & 34 Menu beserta Resep BOM)
+export const INITIAL_INVENTORY: InventoryItem[] = CLIENT_80S_INVENTORY;
+export const INITIAL_MENUS: MenuItem[] = CLIENT_80S_MENUS;
+
+// Data transaksi & operasional lain dimulai bersih siap input/import data nyata client.
 export const INITIAL_CUSTOMERS: Customer[] = [];
 export const INITIAL_ORDERS: OrderRecord[] = [];
 export const INITIAL_PURCHASES: PurchaseRecord[] = [];

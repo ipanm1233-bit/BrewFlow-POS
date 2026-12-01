@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Clock,
@@ -7,15 +7,19 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Ticket,
   Trash2,
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { DataTablePagination } from '../components/common/DataTablePagination';
+import { ModalPortal } from '../components/common/ModalPortal';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { VoucherRecord, VoucherSchemeType } from '../types';
 import { formatRupiah } from '../utils/format';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { canManageVouchers } from '../utils/rbac';
 import {
   DAY_LABELS_SHORT,
@@ -115,6 +119,9 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [schemeFilter, setSchemeFilter] = useState<VoucherSchemeType | 'all'>('all');
+  const [localSearch, setLocalSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const [recentBatchCodes, setRecentBatchCodes] = useState<string[]>([]);
@@ -157,8 +164,13 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
     };
   }, [evaluatedList, vouchers]);
 
+  const effectiveSearch = (localSearch || searchQuery).trim().toLowerCase();
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, schemeFilter, effectiveSearch]);
+
   const filteredList = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return evaluatedList.filter(({ voucher, availability }) => {
       if (statusFilter === 'active_now' && !availability.active) return false;
       if (statusFilter === 'rush_hour' && !voucher.is_rush_hour) return false;
@@ -170,14 +182,23 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
         return false;
       }
       if (schemeFilter !== 'all' && voucher.scheme_type !== schemeFilter) return false;
-      if (!q) return true;
+      if (!effectiveSearch) return true;
       return (
-        voucher.code.toLowerCase().includes(q) ||
-        voucher.title.toLowerCase().includes(q) ||
-        voucher.description.toLowerCase().includes(q)
+        voucher.code.toLowerCase().includes(effectiveSearch) ||
+        voucher.title.toLowerCase().includes(effectiveSearch) ||
+        voucher.description.toLowerCase().includes(effectiveSearch)
       );
     });
-  }, [evaluatedList, statusFilter, schemeFilter, searchQuery]);
+  }, [evaluatedList, statusFilter, schemeFilter, effectiveSearch]);
+
+  const paginatedList = useMemo(
+    () => paginateItems(filteredList, currentPage, pageSize),
+    [filteredList, currentPage, pageSize]
+  );
+
+  const hasActiveFilters = Boolean(
+    localSearch.trim() || statusFilter !== 'all' || schemeFilter !== 'all'
+  );
 
   const showToast = (msg: string) => {
     setFeedbackBanner(msg);
@@ -512,63 +533,91 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
       </section>
 
       {/* Filter Bar + Data Table */}
-      <section className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
-        <div className="flex flex-col gap-3 border-b border-[#E5E7EB] p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div
-            role="tablist"
-            aria-label="Filter Status Voucher"
-            className="flex items-center gap-1 overflow-x-auto rounded-lg bg-[#F4F6F5] p-1"
-          >
-            {(
-              [
-                { id: 'all', label: 'Semua' },
-                { id: 'active_now', label: 'Aktif Sekarang' },
-                { id: 'rush_hour', label: 'Rush Hour' },
-                { id: 'scheduled', label: 'Terjadwal' },
-                { id: 'inactive', label: 'Berakhir / Nonaktif' },
-              ] as const
-            ).map((tab) => {
-              const active = statusFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setStatusFilter(tab.id)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-[#FFFFFF] text-[#1A2E26] shadow-xs'
-                      : 'text-[#6B7280] hover:text-[#1A2E26]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <label htmlFor="voucher-scheme-filter" className="text-xs font-medium text-[#6B7280] whitespace-nowrap">
-              Skema:
-            </label>
-            <select
-              id="voucher-scheme-filter"
-              value={schemeFilter}
-              onChange={(e) => setSchemeFilter(e.target.value as VoucherSchemeType | 'all')}
-              className="h-9 rounded-lg border border-[#E5E7EB] bg-[#FFFFFF] px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+      <section className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
+        <div className="space-y-3 border-b border-[#E5E7EB] p-4">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div
+              role="tablist"
+              aria-label="Filter Status Voucher"
+              className="flex items-center gap-1 overflow-x-auto rounded-lg bg-[#F4F6F5] p-1"
             >
-              <option value="all">Semua Skema</option>
-              {(Object.keys(VOUCHER_SCHEME_LABELS) as VoucherSchemeType[]).map((key) => (
-                <option key={key} value={key}>
-                  {VOUCHER_SCHEME_LABELS[key]}
-                </option>
-              ))}
-            </select>
+              {(
+                [
+                  { id: 'all', label: 'Semua' },
+                  { id: 'active_now', label: 'Aktif Sekarang' },
+                  { id: 'rush_hour', label: 'Rush Hour' },
+                  { id: 'scheduled', label: 'Terjadwal' },
+                  { id: 'inactive', label: 'Berakhir / Nonaktif' },
+                ] as const
+              ).map((tab) => {
+                const active = statusFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#FFFFFF] text-[#1A2E26] shadow-xs'
+                        : 'text-[#6B7280] hover:text-[#1A2E26]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[200px] flex-1 sm:w-60 sm:flex-initial">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
+                <input
+                  type="search"
+                  data-testid="vouchers-search-input"
+                  aria-label="Cari kode atau nama voucher"
+                  value={localSearch}
+                  onChange={(e) => setLocalSearch(e.target.value)}
+                  placeholder="Cari kode atau nama promo..."
+                  className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <select
+                id="voucher-scheme-filter"
+                aria-label="Filter skema voucher"
+                value={schemeFilter}
+                onChange={(e) => setSchemeFilter(e.target.value as VoucherSchemeType | 'all')}
+                className="h-9 rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              >
+                <option value="all">Semua Skema</option>
+                {(Object.keys(VOUCHER_SCHEME_LABELS) as VoucherSchemeType[]).map((key) => (
+                  <option key={key} value={key}>
+                    {VOUCHER_SCHEME_LABELS[key]}
+                  </option>
+                ))}
+              </select>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalSearch('');
+                    setStatusFilter('all');
+                    setSchemeFilter('all');
+                  }}
+                  className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#6B7280] hover:border-[#109A58] hover:text-[#109A58]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        {filteredList.length === 0 ? (
+        {paginatedList.items.length === 0 ? (
           <div className="px-6 py-14 text-center">
             <Ticket className="mx-auto h-10 w-10 text-[#6B7280]/40" />
             <p className="mt-3 text-sm font-semibold text-[#1A2E26]">
@@ -589,20 +638,21 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-sm">
-              <thead>
-                <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-semibold text-[#6B7280]">
-                  <th className="px-4 py-3">Kode Voucher</th>
-                  <th className="px-4 py-3">Program &amp; Skema</th>
-                  <th className="px-4 py-3">Jadwal &amp; Jam Berlaku</th>
-                  <th className="px-4 py-3 text-right">Kuota</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5E7EB]">
-                {filteredList.map(({ voucher, availability }) => {
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-semibold text-[#6B7280]">
+                    <th className="px-4 py-3">Kode Voucher</th>
+                    <th className="px-4 py-3">Program &amp; Skema</th>
+                    <th className="px-4 py-3">Jadwal &amp; Jam Berlaku</th>
+                    <th className="px-4 py-3 text-right">Kuota</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E7EB]">
+                  {paginatedList.items.map(({ voucher, availability }) => {
                   const statusColor =
                     availability.status === 'active'
                       ? 'text-[#109A58]'
@@ -719,21 +769,38 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+                </tbody>
+              </table>
+            </div>
+            <DataTablePagination
+              currentPage={paginatedList.currentPage}
+              totalPages={paginatedList.totalPages}
+              totalItems={paginatedList.totalItems}
+              startIndex={paginatedList.startIndex}
+              endIndex={paginatedList.endIndex}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setCurrentPage(1);
+              }}
+              itemLabel="voucher"
+            />
+          </>
         )}
       </section>
 
       {/* Create / Generate / Edit Modal */}
       {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Form Generator Voucher Rush Hour"
-        >
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
+        <ModalPortal>
+          <div
+            data-testid="voucher-form-modal"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Form Generator Voucher Rush Hour"
+          >
+            <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E5E7EB] px-6 py-4">
               <div>
                 <h2 className="text-base font-semibold text-[#1A2E26]">
@@ -1355,6 +1422,7 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
             </form>
           </div>
         </div>
+        </ModalPortal>
       )}
 
       <ConfirmDialog

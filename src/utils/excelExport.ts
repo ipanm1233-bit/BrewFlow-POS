@@ -16,6 +16,15 @@ import {
   getExpenseCategoryLabel,
   isInventoryLinkedExpenseCategory,
 } from './expenseCategories';
+import {
+  calculateTempoPayablesSummary,
+  getPayeeTypeLabel,
+  getPaymentStatusLabel,
+  getPaymentTermLabel,
+  resolvePurchasePayeeType,
+  resolvePurchasePaymentStatus,
+  resolvePurchasePaymentTerm,
+} from './expenseTempo';
 import { summarizeMonthlyEmployeeAllowances } from './employeeAllowance';
 import {
   calculateFinanceDashboardMetrics,
@@ -609,6 +618,7 @@ export function buildPurchasingExcelData(params: {
     byCategory.set(po.expense_category, prev);
   }
 
+  const tempoSummary = calculateTempoPayablesSummary(filtered);
   const periodLabel = formatPeriodLabel(startDate, endDate);
   const summaryRows: Array<Record<string, string | number>> = [
     { Keterangan: 'Nama Outlet', Nilai: shopName || 'BrewFlow Coffee' },
@@ -621,6 +631,8 @@ export function buildPurchasingExcelData(params: {
     { Keterangan: 'Total Pengeluaran Netto (Rp)', Nilai: totalAll },
     { Keterangan: 'Pembelian Stok, Kemasan & Aset (Rp)', Nilai: totalStockAsset },
     { Keterangan: 'Biaya Operasional & Lainnya (Rp)', Nilai: totalOperational },
+    { Keterangan: 'Tagihan Tempo Belum Lunas (Rp)', Nilai: tempoSummary.unpaidTotal },
+    { Keterangan: 'Jumlah Tagihan Tempo Belum Lunas', Nilai: tempoSummary.unpaidCount },
     { Keterangan: 'Total Diskon Produk (Rp)', Nilai: totalItemDiscount },
     { Keterangan: 'Total Voucher Marketplace (Rp)', Nilai: totalMarketplaceVoucher },
     { Keterangan: 'Total Ongkos Kirim (Rp)', Nilai: totalShipping },
@@ -640,13 +652,21 @@ export function buildPurchasingExcelData(params: {
         ? `Marketplace (${po.marketplace_name || 'Online'})`
         : 'Offline / Langsung';
     const subtotalBruto = po.subtotal_before_discount ?? po.total_cost;
+    const payeeType = resolvePurchasePayeeType(po);
+    const paymentTerm = resolvePurchasePaymentTerm(po);
+    const paymentStatus = resolvePurchasePaymentStatus(po);
     return {
       'Tanggal & Jam': formatDateTimeId(po.purchase_date),
       'No. Invoice': po.invoice_number,
       'Channel Pembelian': channelLabel,
       'Kategori Pengeluaran': getExpenseCategoryLabel(po.expense_category),
-      'Supplier / Toko': po.supplier_name,
-      'Metode Bayar': formatPaymentMethodLabel(po.payment_method),
+      'Pihak Penerima': getPayeeTypeLabel(payeeType),
+      'Supplier / Penerima': po.supplier_name,
+      'Sistem Pembayaran': getPaymentTermLabel(paymentTerm),
+      'Status Pembayaran': getPaymentStatusLabel(paymentStatus),
+      'Jatuh Tempo': po.due_date ? po.due_date.slice(0, 10) : '-',
+      'Tanggal Pelunasan': po.paid_at ? formatDateTimeId(po.paid_at) : '-',
+      'Metode Bayar': formatPaymentMethodLabel(po.settlement_payment_method ?? po.payment_method),
       'Subtotal Bruto (Rp)': subtotalBruto,
       'Diskon Produk (Rp)': po.total_item_discount ?? 0,
       'Voucher Marketplace (Rp)': po.marketplace_voucher_discount ?? 0,
@@ -773,6 +793,7 @@ export function buildFinanceExcelData(params: {
     { Bagian: 'PENGELUARAN', Keterangan: 'Pembelian Asset (Rp)', Nilai: metrics.assetPurchases },
     { Bagian: 'PENGELUARAN', Keterangan: 'Biaya Operasional (Gaji, Sewa, Utilitas, dll.) (Rp)', Nilai: metrics.operatingExpenses },
     { Bagian: 'PENGELUARAN', Keterangan: 'Penghematan Diskon & Voucher Pembelian (Rp)', Nilai: metrics.totalPurchaseDiscountSaved },
+    { Bagian: 'PENGELUARAN', Keterangan: 'Tagihan Tempo Belum Lunas (Rp)', Nilai: calculateTempoPayablesSummary(filteredPurchases).unpaidTotal },
     { Bagian: 'PENGELUARAN', Keterangan: 'TOTAL KAS KELUAR (Rp)', Nilai: metrics.totalCashOutflow },
     { Bagian: 'LABA RUGI', Keterangan: 'HPP Penjualan Terjual (Rp)', Nilai: metrics.salesHppCost },
     { Bagian: 'LABA RUGI', Keterangan: 'Laba Kotor Penjualan (Rp)', Nilai: metrics.grossSalesProfit },

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   CheckCircle2,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import type {
   ExpensePaymentMethod,
+  FinanceAuditActor,
   FinanceIncomeCategoryId,
   FinanceIncomeRecord,
   OrderRecord,
@@ -22,12 +24,17 @@ import {
   type UnifiedIncomeRow,
 } from '../../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../../utils/format';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../../utils/pagination';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { DataTablePagination } from '../common/DataTablePagination';
+import { EditIncomeModal } from './FinanceEditModals';
 
 interface FinanceIncomeSectionProps {
   orders: OrderRecord[];
   financeIncomes: FinanceIncomeRecord[];
   recordedByName: string;
+  canEditFinance: boolean;
+  actor: FinanceAuditActor;
   onAddIncome: (input: {
     category: FinanceIncomeCategoryId;
     source_name: string;
@@ -38,7 +45,20 @@ interface FinanceIncomeSectionProps {
     recorded_by_name: string;
     income_date?: string;
   }) => FinanceIncomeRecord;
-  onDeleteIncome: (incomeId: string) => void;
+  onUpdateIncome: (input: {
+    incomeId: string;
+    patch: {
+      category: FinanceIncomeCategoryId;
+      source_name: string;
+      reference_number: string;
+      amount: number;
+      payment_method: ExpensePaymentMethod;
+      notes?: string;
+      income_date: string;
+    };
+    actor: FinanceAuditActor;
+  }) => { ok: boolean; income?: FinanceIncomeRecord; error?: string };
+  onDeleteIncome: (incomeId: string, actor: FinanceAuditActor) => { ok: boolean; error?: string };
 }
 
 const INCOME_PAYMENT_METHODS: Array<{ id: ExpensePaymentMethod; label: string }> = [
@@ -60,7 +80,10 @@ export function FinanceIncomeSection({
   orders,
   financeIncomes,
   recordedByName,
+  canEditFinance,
+  actor,
   onAddIncome,
+  onUpdateIncome,
   onDeleteIncome,
 }: FinanceIncomeSectionProps) {
   const [category, setCategory] = useState<FinanceIncomeCategoryId>('investor');
@@ -74,8 +97,17 @@ export function FinanceIncomeSection({
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const [sourceFilter, setSourceFilter] = useState<'all' | 'pos_auto' | 'manual'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'pos_sales' | FinanceIncomeCategoryId>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [editingIncome, setEditingIncome] = useState<FinanceIncomeRecord | null>(null);
   const [pendingDelete, setPendingDelete] = useState<UnifiedIncomeRow | null>(null);
+
+  const incomeById = useMemo(
+    () => new Map(financeIncomes.map((inc) => [inc.id, inc])),
+    [financeIncomes]
+  );
 
   const selectedCategoryDef = useMemo(() => getFinanceIncomeCategory(category), [category]);
 
@@ -116,6 +148,7 @@ export function FinanceIncomeSection({
     const q = searchQuery.trim().toLowerCase();
     return unifiedLedger.filter((row) => {
       if (sourceFilter !== 'all' && row.sourceType !== sourceFilter) return false;
+      if (categoryFilter !== 'all' && row.categoryId !== categoryFilter) return false;
       if (!q) return true;
       return (
         row.sourceName.toLowerCase().includes(q) ||
@@ -124,7 +157,12 @@ export function FinanceIncomeSection({
         (row.notes ?? '').toLowerCase().includes(q)
       );
     });
-  }, [unifiedLedger, sourceFilter, searchQuery]);
+  }, [unifiedLedger, sourceFilter, categoryFilter, searchQuery]);
+
+  const paginatedLedger = useMemo(
+    () => paginateItems(filteredLedger, currentPage, pageSize),
+    [filteredLedger, currentPage, pageSize]
+  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -421,7 +459,10 @@ export function FinanceIncomeSection({
                   key={opt.id}
                   type="button"
                   data-testid={`income-filter-${opt.id}`}
-                  onClick={() => setSourceFilter(opt.id)}
+                  onClick={() => {
+                    setSourceFilter(opt.id);
+                    setCurrentPage(1);
+                  }}
                   className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                     sourceFilter === opt.id
                       ? 'bg-white text-[#109A58] shadow-xs'
@@ -433,15 +474,37 @@ export function FinanceIncomeSection({
               ))}
             </div>
 
+            <select
+              aria-label="Filter kategori pemasukan"
+              data-testid="income-category-filter"
+              value={categoryFilter}
+              onChange={(e) => {
+                setCategoryFilter(e.target.value as 'all' | 'pos_sales' | FinanceIncomeCategoryId);
+                setCurrentPage(1);
+              }}
+              className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+            >
+              <option value="all">Semua Kategori</option>
+              <option value="pos_sales">Penjualan Kasir POS</option>
+              {FINANCE_INCOME_CATEGORIES.map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.label}
+                </option>
+              ))}
+            </select>
+
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
               <input
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
                 placeholder="Cari sumber / no. bukti..."
                 aria-label="Cari pemasukan"
-                className="h-8.5 w-48 rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+                className="h-9 w-52 rounded-xl border border-[#E5E7EB] bg-white pl-8 pr-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
               />
             </div>
           </div>
@@ -460,14 +523,14 @@ export function FinanceIncomeSection({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E7EB]">
-              {filteredLedger.length === 0 ? (
+              {paginatedLedger.items.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-5 py-8 text-center text-xs text-[#6B7280]">
                     Belum ada catatan pemasukan yang sesuai filter.
                   </td>
                 </tr>
               ) : (
-                filteredLedger.map((row) => (
+                paginatedLedger.items.map((row) => (
                   <tr key={row.id} className="hover:bg-[#F9FAFB]/80 transition-colors">
                     <td className="px-5 py-3.5 whitespace-nowrap text-[#4B5563] tabular-nums">
                       {formatDateTime(row.date)}
@@ -502,15 +565,35 @@ export function FinanceIncomeSection({
                     </td>
                     <td className="px-5 py-3.5 text-right whitespace-nowrap">
                       {row.sourceType === 'manual' && row.manualRecordId ? (
-                        <button
-                          type="button"
-                          onClick={() => setPendingDelete(row)}
-                          aria-label={`Hapus pemasukan ${row.sourceName}`}
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#EF4444] hover:bg-[#FEF2F2]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Hapus</span>
-                        </button>
+                        canEditFinance ? (
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`edit-income-btn-${row.manualRecordId}`}
+                              onClick={() => {
+                                const record = incomeById.get(row.manualRecordId!);
+                                if (record) setEditingIncome(record);
+                              }}
+                              aria-label={`Edit pemasukan ${row.sourceName}`}
+                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`delete-income-btn-${row.manualRecordId}`}
+                              onClick={() => setPendingDelete(row)}
+                              aria-label={`Hapus pemasukan ${row.sourceName}`}
+                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#EF4444] hover:bg-[#FEF2F2]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-[#9CA3AF]">Hanya Owner</span>
+                        )
                       ) : (
                         <span className="text-[11px] text-[#9CA3AF]">Tersinkron POS</span>
                       )}
@@ -521,7 +604,42 @@ export function FinanceIncomeSection({
             </tbody>
           </table>
         </div>
+
+        <DataTablePagination
+          currentPage={paginatedLedger.currentPage}
+          totalPages={paginatedLedger.totalPages}
+          totalItems={paginatedLedger.totalItems}
+          startIndex={paginatedLedger.startIndex}
+          endIndex={paginatedLedger.endIndex}
+          pageSize={paginatedLedger.pageSize}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={setPageSize}
+          itemLabel="catatan pemasukan"
+        />
       </div>
+
+      {editingIncome && canEditFinance && (
+        <EditIncomeModal
+          income={editingIncome}
+          actorName={actor.name}
+          onClose={() => setEditingIncome(null)}
+          onSave={(patch) => {
+            const res = onUpdateIncome({
+              incomeId: editingIncome.id,
+              patch,
+              actor,
+            });
+            if (res.ok && res.income) {
+              setSavedMsg(
+                `Pemasukan "${res.income.source_name}" (${res.income.reference_number}) berhasil diperbarui dan dicatat di Log Aktivitas atas nama ${actor.name}.`
+              );
+              setErrorMsg(null);
+              window.setTimeout(() => setSavedMsg(null), 6500);
+            }
+            return res;
+          }}
+        />
+      )}
 
       <ConfirmDialog
         open={Boolean(pendingDelete)}
@@ -533,7 +651,8 @@ export function FinanceIncomeSection({
               Catatan pemasukan <strong>{pendingDelete.categoryLabel}</strong> dari{' '}
               <strong>{pendingDelete.sourceName}</strong> sebesar{' '}
               <strong>{formatRupiah(pendingDelete.amount)}</strong> akan dihapus dari laporan
-              keuangan.
+              keuangan dan dicatat ke <strong>Log Aktivitas Sistem</strong> atas nama{' '}
+              <strong>{actor.name}</strong>.
             </span>
           ) : null
         }
@@ -541,7 +660,16 @@ export function FinanceIncomeSection({
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
           if (pendingDelete?.manualRecordId) {
-            onDeleteIncome(pendingDelete.manualRecordId);
+            const res = onDeleteIncome(pendingDelete.manualRecordId, actor);
+            if (res.ok) {
+              setSavedMsg(
+                `Pemasukan "${pendingDelete.sourceName}" (${pendingDelete.reference}) berhasil dihapus dan dicatat di Log Aktivitas atas nama ${actor.name}.`
+              );
+              setErrorMsg(null);
+              window.setTimeout(() => setSavedMsg(null), 6500);
+            } else {
+              setErrorMsg(res.error ?? 'Gagal menghapus catatan pemasukan.');
+            }
           }
           setPendingDelete(null);
         }}

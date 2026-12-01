@@ -112,8 +112,21 @@ function isUuid(value: string | null | undefined): boolean {
   return typeof value === 'string' && UUID_REGEX.test(value.trim());
 }
 
+function isMissingColumnError(message: string | null | undefined): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('42703') ||
+    lower.includes('pgrst204') ||
+    lower.includes('schema cache') ||
+    (lower.includes('column') && lower.includes('does not exist'))
+  );
+}
+
 /**
  * Persists a newly created or edited inventory item to Supabase `inventory_items`.
+ * Automatically falls back to core columns if the remote database schema has not yet
+ * added optional columns (`expense_category`, `asset_condition`).
  */
 export async function upsertInventoryItemToSupabase(
   item: InventoryItem,
@@ -124,23 +137,27 @@ export async function upsertInventoryItemToSupabase(
     return { mode: 'local', synced: true };
   }
 
-  try {
-    const payload = {
-      name: item.name,
-      sku: item.sku,
-      category_type: item.category_type,
-      expense_category: item.expense_category ?? null,
-      unit: item.unit,
-      current_stock: item.current_stock,
-      min_stock_threshold: item.min_stock_threshold,
-      last_purchase_price: item.last_purchase_price,
-      asset_condition: item.category_type === 'asset' ? item.asset_condition ?? 'Baik' : null,
-      updated_at: item.updated_at,
-    };
+  const corePayload = {
+    name: item.name,
+    sku: item.sku,
+    category_type: item.category_type,
+    unit: item.unit,
+    current_stock: item.current_stock,
+    min_stock_threshold: item.min_stock_threshold,
+    last_purchase_price: item.last_purchase_price,
+    updated_at: item.updated_at,
+  };
 
+  const fullPayload = {
+    ...corePayload,
+    expense_category: item.expense_category ?? null,
+    asset_condition: item.category_type === 'asset' ? item.asset_condition ?? 'Baik' : null,
+  };
+
+  const attemptWrite = async (payload: Record<string, unknown>): Promise<SupabaseSyncStatus> => {
     if (isNew || !isUuid(item.id)) {
       if (!isNew && item.sku) {
-        const { data: updatedBySku, error: skuErr } = await supabase
+        const { data: updatedBySku, error: skuErr } = await supabase!
           .from('inventory_items')
           .update(payload)
           .eq('sku', item.sku)
@@ -150,9 +167,12 @@ export async function upsertInventoryItemToSupabase(
         if (!skuErr && updatedBySku?.id) {
           return { mode: 'supabase', synced: true, id: String(updatedBySku.id) };
         }
+        if (skuErr && isMissingColumnError(skuErr.message)) {
+          return { mode: 'supabase', synced: false, error: skuErr.message };
+        }
       }
 
-      const { data, error } = await supabase
+      const { data, error } = await supabase!
         .from('inventory_items')
         .upsert(payload, { onConflict: 'sku' })
         .select('id')
@@ -162,14 +182,84 @@ export async function upsertInventoryItemToSupabase(
       return { mode: 'supabase', synced: true, id: data?.id ? String(data.id) : undefined };
     }
 
-    const { error } = await supabase.from('inventory_items').update(payload).eq('id', item.id);
+    const { error } = await supabase!.from('inventory_items').update(payload).eq('id', item.id);
     if (error) return { mode: 'supabase', synced: false, error: error.message };
     return { mode: 'supabase', synced: true, id: item.id };
+  };
+
+  try {
+    const primaryResult = await attemptWrite(fullPayload);
+    if (!primaryResult.synced && isMissingColumnError(primaryResult.error)) {
+      return await attemptWrite(corePayload);
+    }
+    return primaryResult;
   } catch (err) {
     return {
       mode: 'supabase',
       synced: false,
       error: err instanceof Error ? err.message : 'Gagal menyinkronkan inventori ke Supabase.',
+    };
+  }
+}
+
+export interface PurchaseItemInventoryLinkPayload {
+  purchaseId: string;
+  purchaseItemId?: string;
+  itemName: string;
+  inventoryItemId: string;
+}
+
+/**
+ * Links previously unlinked `purchase_items` rows in Supabase to their reconciled
+ * `inventory_items.id` UUIDs so subsequent reloads remain idempotent and never double-count stock.
+ */
+export async function linkPurchaseItemsToInventoryInSupabase(
+  updates: PurchaseItemInventoryLinkPayload[],
+  enableSupabaseSync = false
+): Promise<SupabaseSyncStatus> {
+  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase || updates.length === 0) {
+    return { mode: enableSupabaseSync ? 'supabase' : 'local', synced: true };
+  }
+
+  try {
+    let firstError: string | undefined;
+
+    for (const upd of updates) {
+      if (!isUuid(upd.inventoryItemId)) continue;
+
+      if (isUuid(upd.purchaseItemId)) {
+        const { error } = await supabase
+          .from('purchase_items')
+          .update({ inventory_item_id: upd.inventoryItemId })
+          .eq('id', upd.purchaseItemId!);
+        if (error && !firstError) {
+          firstError = error.message;
+        }
+      } else if (isUuid(upd.purchaseId)) {
+        const { error } = await supabase
+          .from('purchase_items')
+          .update({ inventory_item_id: upd.inventoryItemId })
+          .eq('purchase_id', upd.purchaseId)
+          .eq('item_name', upd.itemName)
+          .is('inventory_item_id', null);
+        if (error && !firstError) {
+          firstError = error.message;
+        }
+      }
+    }
+
+    if (firstError) {
+      return { mode: 'supabase', synced: false, error: firstError };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Gagal menautkan rincian item keuangan ke inventori di Supabase.',
     };
   }
 }
@@ -224,21 +314,44 @@ export async function persistPurchaseToSupabase(params: {
 
   try {
     const { purchase, purchasedById, updatedInventoryItems } = params;
-    const { data: insertedPurchase, error: purchaseError } = await supabase
+    const corePurchasePayload = {
+      expense_category: purchase.expense_category,
+      supplier_name: purchase.supplier_name,
+      invoice_number: purchase.invoice_number,
+      total_cost: purchase.total_cost,
+      payment_method: purchase.payment_method ?? 'transfer',
+      notes: purchase.notes ?? '',
+      purchased_by: isUuid(purchasedById) ? purchasedById : null,
+      purchased_by_name: purchase.purchased_by_name,
+      purchase_date: purchase.purchase_date,
+    };
+    const fullPurchasePayload = {
+      ...corePurchasePayload,
+      payee_type: purchase.payee_type ?? 'supplier',
+      payment_term: purchase.payment_term ?? 'cash_immediate',
+      payment_status: purchase.payment_status ?? 'paid',
+      due_date: purchase.due_date ?? null,
+      paid_at: purchase.paid_at ?? null,
+      paid_by_name: purchase.paid_by_name ?? null,
+      settlement_payment_method: purchase.settlement_payment_method ?? null,
+      settlement_notes: purchase.settlement_notes ?? '',
+    };
+
+    let { data: insertedPurchase, error: purchaseError } = await supabase
       .from('purchases')
-      .insert({
-        expense_category: purchase.expense_category,
-        supplier_name: purchase.supplier_name,
-        invoice_number: purchase.invoice_number,
-        total_cost: purchase.total_cost,
-        payment_method: purchase.payment_method ?? 'transfer',
-        notes: purchase.notes ?? '',
-        purchased_by: isUuid(purchasedById) ? purchasedById : null,
-        purchased_by_name: purchase.purchased_by_name,
-        purchase_date: purchase.purchase_date,
-      })
+      .insert(fullPurchasePayload)
       .select('id')
       .single();
+
+    if (purchaseError && isMissingColumnError(purchaseError.message)) {
+      const fallbackRes = await supabase
+        .from('purchases')
+        .insert(corePurchasePayload)
+        .select('id')
+        .single();
+      insertedPurchase = fallbackRes.data;
+      purchaseError = fallbackRes.error;
+    }
 
     if (purchaseError || !insertedPurchase) {
       return {
@@ -257,13 +370,15 @@ export async function persistPurchaseToSupabase(params: {
       unit_price: line.unit_price,
     }));
 
-    if (lineRows.length > 0) {
+    const persistedPurchaseId = insertedPurchase?.id ? String(insertedPurchase.id) : undefined;
+
+    if (lineRows.length > 0 && persistedPurchaseId) {
       const { error: lineError } = await supabase.from('purchase_items').insert(lineRows);
       if (lineError) {
         return {
           mode: 'supabase',
           synced: false,
-          id: String(insertedPurchase.id),
+          id: persistedPurchaseId,
           error: lineError.message,
         };
       }
@@ -288,17 +403,213 @@ export async function persistPurchaseToSupabase(params: {
       return {
         mode: 'supabase',
         synced: false,
-        id: String(insertedPurchase.id),
+        id: persistedPurchaseId,
         error: `Pembelian tersimpan, tetapi gagal memperbarui stok inventori: ${failedStock.error.message}`,
       };
     }
 
-    return { mode: 'supabase', synced: true, id: String(insertedPurchase.id) };
+    return { mode: 'supabase', synced: Boolean(persistedPurchaseId), id: persistedPurchaseId };
   } catch (err) {
     return {
       mode: 'supabase',
       synced: false,
       error: err instanceof Error ? err.message : 'Gagal menyimpan transaksi pembelian ke Supabase.',
+    };
+  }
+}
+
+/**
+ * Updates an existing purchase header + replaces its line items in Supabase,
+ * and updates any affected inventory rows.
+ */
+export async function updatePurchaseInSupabase(params: {
+  purchase: PurchaseRecord;
+  updatedInventoryItems: InventoryItem[];
+  enableSupabaseSync?: boolean;
+}): Promise<SupabaseSyncStatus> {
+  if (!params.enableSupabaseSync || !isSupabaseConfigured || !supabase) {
+    return { mode: 'local', synced: true };
+  }
+
+  try {
+    const { purchase, updatedInventoryItems } = params;
+    if (isUuid(purchase.id)) {
+      const coreHeaderPatch = {
+        expense_category: purchase.expense_category,
+        supplier_name: purchase.supplier_name,
+        invoice_number: purchase.invoice_number,
+        total_cost: purchase.total_cost,
+        payment_method: purchase.payment_method ?? 'transfer',
+        notes: purchase.notes ?? '',
+        purchase_date: purchase.purchase_date,
+      };
+      const fullHeaderPatch = {
+        ...coreHeaderPatch,
+        payee_type: purchase.payee_type ?? 'supplier',
+        payment_term: purchase.payment_term ?? 'cash_immediate',
+        payment_status: purchase.payment_status ?? 'paid',
+        due_date: purchase.due_date ?? null,
+        paid_at: purchase.paid_at ?? null,
+        paid_by_name: purchase.paid_by_name ?? null,
+        settlement_payment_method: purchase.settlement_payment_method ?? null,
+        settlement_notes: purchase.settlement_notes ?? '',
+      };
+
+      let { error: hdrError } = await supabase
+        .from('purchases')
+        .update(fullHeaderPatch)
+        .eq('id', purchase.id);
+
+      if (hdrError && isMissingColumnError(hdrError.message)) {
+        const fallbackRes = await supabase
+          .from('purchases')
+          .update(coreHeaderPatch)
+          .eq('id', purchase.id);
+        hdrError = fallbackRes.error;
+      }
+
+      if (hdrError) {
+        return { mode: 'supabase', synced: false, error: hdrError.message };
+      }
+
+      await supabase.from('purchase_items').delete().eq('purchase_id', purchase.id);
+      const lineRows = purchase.items.map((line) => ({
+        purchase_id: purchase.id,
+        inventory_item_id: isUuid(line.inventory_item_id) ? line.inventory_item_id : null,
+        item_name: line.item_name,
+        unit: line.unit,
+        quantity: line.quantity,
+        unit_price: line.unit_price,
+      }));
+      if (lineRows.length > 0) {
+        const { error: lineError } = await supabase.from('purchase_items').insert(lineRows);
+        if (lineError) {
+          return { mode: 'supabase', synced: false, error: lineError.message };
+        }
+      }
+    }
+
+    if (updatedInventoryItems.length > 0) {
+      await Promise.all(
+        updatedInventoryItems.map((inv) => {
+          const patch = {
+            current_stock: inv.current_stock,
+            last_purchase_price: inv.last_purchase_price,
+            updated_at: inv.updated_at,
+          };
+          if (isUuid(inv.id)) {
+            return supabase!.from('inventory_items').update(patch).eq('id', inv.id);
+          }
+          return supabase!.from('inventory_items').update(patch).eq('sku', inv.sku);
+        })
+      );
+    }
+
+    return { mode: 'supabase', synced: true, id: purchase.id };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal memperbarui data pembelian di Supabase.',
+    };
+  }
+}
+
+/**
+ * Updates only the Tempo payment status & settlement fields on a purchase row in Supabase.
+ * Automatically falls back to updating `payment_method` only if Tempo columns are not yet migrated.
+ */
+export async function updatePurchasePaymentStatusInSupabase(
+  purchase: PurchaseRecord,
+  enableSupabaseSync = false
+): Promise<SupabaseSyncStatus> {
+  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase) {
+    return { mode: 'local', synced: true };
+  }
+  if (!isUuid(purchase.id)) {
+    return { mode: 'local', synced: true };
+  }
+
+  try {
+    const fullPatch = {
+      payment_term: purchase.payment_term ?? 'tempo',
+      payment_status: purchase.payment_status ?? 'unpaid',
+      payment_method: purchase.payment_method ?? 'transfer',
+      due_date: purchase.due_date ?? null,
+      paid_at: purchase.paid_at ?? null,
+      paid_by_name: purchase.paid_by_name ?? null,
+      settlement_payment_method: purchase.settlement_payment_method ?? null,
+      settlement_notes: purchase.settlement_notes ?? '',
+    };
+
+    const { error } = await supabase.from('purchases').update(fullPatch).eq('id', purchase.id);
+    if (error && isMissingColumnError(error.message)) {
+      const { error: fallbackError } = await supabase
+        .from('purchases')
+        .update({ payment_method: purchase.payment_method ?? 'transfer' })
+        .eq('id', purchase.id);
+      if (fallbackError) {
+        return { mode: 'supabase', synced: false, error: fallbackError.message };
+      }
+      return { mode: 'supabase', synced: true, id: purchase.id };
+    }
+    if (error) {
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true, id: purchase.id };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal memperbarui status pembayaran tempo.',
+    };
+  }
+}
+
+/**
+ * Deletes a purchase from Supabase (cascading `purchase_items`) and updates any adjusted inventory rows.
+ */
+export async function deletePurchaseFromSupabase(params: {
+  purchaseId: string;
+  invoiceNumber?: string;
+  updatedInventoryItems: InventoryItem[];
+  enableSupabaseSync?: boolean;
+}): Promise<SupabaseSyncStatus> {
+  if (!params.enableSupabaseSync || !isSupabaseConfigured || !supabase) {
+    return { mode: 'local', synced: true };
+  }
+
+  try {
+    if (isUuid(params.purchaseId)) {
+      const { error } = await supabase.from('purchases').delete().eq('id', params.purchaseId);
+      if (error) {
+        return { mode: 'supabase', synced: false, error: error.message };
+      }
+    } else if (params.invoiceNumber) {
+      await supabase.from('purchases').delete().eq('invoice_number', params.invoiceNumber);
+    }
+
+    if (params.updatedInventoryItems.length > 0) {
+      await Promise.all(
+        params.updatedInventoryItems.map((inv) => {
+          const patch = {
+            current_stock: inv.current_stock,
+            updated_at: inv.updated_at,
+          };
+          if (isUuid(inv.id)) {
+            return supabase!.from('inventory_items').update(patch).eq('id', inv.id);
+          }
+          return supabase!.from('inventory_items').update(patch).eq('sku', inv.sku);
+        })
+      );
+    }
+
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menghapus data pembelian di Supabase.',
     };
   }
 }

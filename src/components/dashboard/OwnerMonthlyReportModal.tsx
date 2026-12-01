@@ -17,6 +17,7 @@ import {
   getCsvFileName,
 } from '../../utils/excelExport';
 import { formatPercent, formatRupiah } from '../../utils/format';
+import { ModalPortal } from '../common/ModalPortal';
 
 interface OwnerMonthlyReportModalProps {
   onClose: () => void;
@@ -80,13 +81,14 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="owner-monthly-report-title"
-      data-testid="owner-monthly-report-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-xs sm:p-4"
-    >
+    <ModalPortal>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="owner-monthly-report-title"
+        data-testid="owner-monthly-report-modal"
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-3 backdrop-blur-xs sm:p-4"
+      >
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-[#E5E7EB] px-6 py-4">
@@ -393,6 +395,7 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }

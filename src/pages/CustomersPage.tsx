@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Award,
@@ -6,11 +6,14 @@ import {
   Gift,
   Plus,
   ReceiptText,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Users,
   X,
 } from 'lucide-react';
+import { DataTablePagination } from '../components/common/DataTablePagination';
+import { ModalPortal } from '../components/common/ModalPortal';
 import { MembershipProgramPanel } from '../components/membership/MembershipProgramPanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
@@ -22,6 +25,7 @@ import {
   validatePromoClaim,
   validateRewardRedemption,
 } from '../utils/membershipProgram';
+import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { getMemberDiscountRate } from '../utils/posCalculations';
 import { canManageMembershipProgram } from '../utils/rbac';
 
@@ -45,6 +49,9 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
 
   const [mainTab, setMainTab] = useState<'members' | 'program'>('members');
   const [tierFilter, setTierFilter] = useState<'all' | MemberTier>('all');
+  const [localSearch, setLocalSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [showAddForm, setShowAddForm] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
 
@@ -72,18 +79,30 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
     ];
   }, [membershipProgram.tiers]);
 
+  const effectiveSearch = (localSearch || searchQuery).trim().toLowerCase();
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [tierFilter, effectiveSearch]);
+
   const filteredCustomers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return customers.filter((customer) => {
       const matchesTier = tierFilter === 'all' || customer.tier === tierFilter;
       const matchesSearch =
-        !q ||
-        customer.name.toLowerCase().includes(q) ||
-        customer.phone_number.toLowerCase().includes(q) ||
-        customer.email.toLowerCase().includes(q);
+        !effectiveSearch ||
+        customer.name.toLowerCase().includes(effectiveSearch) ||
+        customer.phone_number.toLowerCase().includes(effectiveSearch) ||
+        customer.email.toLowerCase().includes(effectiveSearch);
       return matchesTier && matchesSearch;
     });
-  }, [customers, tierFilter, searchQuery]);
+  }, [customers, tierFilter, effectiveSearch]);
+
+  const paginatedCustomers = useMemo(
+    () => paginateItems(filteredCustomers, currentPage, pageSize),
+    [filteredCustomers, currentPage, pageSize]
+  );
+
+  const hasActiveFilters = Boolean(localSearch.trim() || tierFilter !== 'all');
 
   const metrics = useMemo(() => {
     const totalMembers = customers.length;
@@ -364,12 +383,12 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
             </form>
           )}
 
-          {/* Tier Filter Tabs */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Tier Filter Tabs & Inline Search Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-3.5">
             <div
               role="tablist"
               aria-label="Filter Tier Member"
-              className="inline-flex rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-1"
+              className="inline-flex flex-wrap items-center rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] p-1"
             >
               {tierFilters.map((tab) => (
                 <button
@@ -378,9 +397,9 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
                   role="tab"
                   aria-selected={tierFilter === tab.id}
                   onClick={() => setTierFilter(tab.id)}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                     tierFilter === tab.id
-                      ? 'bg-[#E6F5EE] text-[#109A58]'
+                      ? 'bg-[#FFFFFF] text-[#109A58] shadow-xs'
                       : 'text-[#6B7280] hover:text-[#1A2E26]'
                   }`}
                 >
@@ -389,37 +408,62 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
               ))}
             </div>
 
-            <span className="text-xs text-[#6B7280] tabular-nums">
-              Menampilkan {filteredCustomers.length} dari {customers.length} member
-            </span>
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-initial">
+              <div className="relative min-w-[220px] flex-1 sm:w-64 sm:flex-initial">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
+                <input
+                  type="search"
+                  data-testid="customers-search-input"
+                  aria-label="Cari member"
+                  value={localSearch}
+                  onChange={(e) => setLocalSearch(e.target.value)}
+                  placeholder="Cari nama, no. WA, atau email..."
+                  className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
+                />
+              </div>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalSearch('');
+                    setTierFilter('all');
+                  }}
+                  className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#6B7280] hover:border-[#109A58] hover:text-[#109A58]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Customers Directory Table */}
           <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
-            {filteredCustomers.length === 0 ? (
+            {paginatedCustomers.items.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-14 text-center">
                 <Users className="h-9 w-9 text-[#6B7280]/50" />
                 <p className="mt-3 text-sm font-semibold text-[#1A2E26]">Member tidak ditemukan</p>
                 <p className="mt-1 text-xs text-[#6B7280]">
-                  Ubah filter tier atau daftarkan pelanggan baru.
+                  Ubah kata kunci pencarian, filter tier, atau daftarkan pelanggan baru.
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-xs font-semibold text-[#6B7280]">
-                      <th className="px-5 py-3.5">Pelanggan</th>
-                      <th className="px-5 py-3.5">No. WhatsApp</th>
-                      <th className="px-5 py-3.5">Tier &amp; Diskon</th>
-                      <th className="px-5 py-3.5 text-right">Poin Aktif</th>
-                      <th className="px-5 py-3.5 text-right">Total Belanja</th>
-                      <th className="px-5 py-3.5 text-right">Bergabung</th>
-                      <th className="px-5 py-3.5 text-right">Aksi</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E5E7EB]">
-                    {filteredCustomers.map((customer) => {
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-xs font-semibold text-[#6B7280]">
+                        <th className="px-5 py-3.5">Pelanggan</th>
+                        <th className="px-5 py-3.5">No. WhatsApp</th>
+                        <th className="px-5 py-3.5">Tier &amp; Diskon</th>
+                        <th className="px-5 py-3.5 text-right">Poin Aktif</th>
+                        <th className="px-5 py-3.5 text-right">Total Belanja</th>
+                        <th className="px-5 py-3.5 text-right">Bergabung</th>
+                        <th className="px-5 py-3.5 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E7EB]">
+                      {paginatedCustomers.items.map((customer) => {
                       const discPct = Math.round(
                         getMemberDiscountRate(customer.tier, membershipProgram.tiers) * 100
                       );
@@ -457,9 +501,24 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
                         </tr>
                       );
                     })}
-                  </tbody>
-                </table>
-              </div>
+                    </tbody>
+                  </table>
+                </div>
+                <DataTablePagination
+                  currentPage={paginatedCustomers.currentPage}
+                  totalPages={paginatedCustomers.totalPages}
+                  totalItems={paginatedCustomers.totalItems}
+                  startIndex={paginatedCustomers.startIndex}
+                  endIndex={paginatedCustomers.endIndex}
+                  pageSize={pageSize}
+                  onPageChange={setCurrentPage}
+                  onPageSizeChange={(size) => {
+                    setPageSize(size);
+                    setCurrentPage(1);
+                  }}
+                  itemLabel="member"
+                />
+              </>
             )}
           </div>
         </>
@@ -467,13 +526,15 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
 
       {/* Member Detail, Dynamic Reward Redemption & Promo Claim Modal */}
       {selectedCustomer && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Detail Member ${selectedCustomer.name}`}
-        >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
+        <ModalPortal>
+          <div
+            data-testid="customer-detail-modal"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Detail Member ${selectedCustomer.name}`}
+          >
+            <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
             <div className="sticky top-0 flex items-center justify-between border-b border-[#E5E7EB] bg-[#FFFFFF] px-6 py-4">
               <div>
                 <h2 className="text-base font-semibold text-[#1A2E26]">{selectedCustomer.name}</h2>
@@ -678,8 +739,9 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
                 )}
               </div>
             </div>
+            </div>
           </div>
-        </div>
+        </ModalPortal>
       )}
     </div>
   );

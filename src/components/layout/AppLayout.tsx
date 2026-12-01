@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { NotificationWatcher } from '../common/NotificationWatcher';
 import { OfflineIndicator } from '../common/OfflineIndicator';
 import { Sidebar } from './Sidebar';
@@ -20,6 +20,7 @@ interface AppLayoutProps {
   onSelectPage: (page: PageId) => void;
   searchQuery: string;
   onSearchChange: (value: string) => void;
+  animateEntrance?: boolean;
   children: React.ReactNode;
 }
 
@@ -28,12 +29,20 @@ export function AppLayout({
   onSelectPage,
   searchQuery,
   onSearchChange,
+  animateEntrance = false,
   children,
 }: AppLayoutProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState<boolean>(
     loadSidebarHiddenPreference
   );
+  const mainRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [activePage]);
 
   const toggleDesktopSidebar = () => {
     setDesktopSidebarHidden((prev) => {
@@ -48,7 +57,11 @@ export function AppLayout({
   };
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#F4F6F5] text-[#1A2E26]">
+    <div
+      className={`flex h-screen w-full overflow-hidden bg-[#F4F6F5] text-[#1A2E26] ${
+        animateEntrance ? 'bf-shell-enter' : ''
+      }`}
+    >
       <NotificationWatcher />
       <OfflineIndicator />
 
@@ -59,20 +72,25 @@ export function AppLayout({
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
         desktopHidden={desktopSidebarHidden}
+        animateEntrance={animateEntrance}
       />
 
       {/* Columns 2 (+ 3 on POS): Header + Main Content Viewport */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TopHeader
-          searchQuery={searchQuery}
-          onSearchChange={onSearchChange}
-          onOpenMobileNav={() => setMobileNavOpen(true)}
-          desktopSidebarHidden={desktopSidebarHidden}
-          onToggleDesktopSidebar={toggleDesktopSidebar}
-          onNavigate={onSelectPage}
-        />
+        <div className={animateEntrance ? 'bf-header-enter' : ''}>
+          <TopHeader
+            searchQuery={searchQuery}
+            onSearchChange={onSearchChange}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+            desktopSidebarHidden={desktopSidebarHidden}
+            onToggleDesktopSidebar={toggleDesktopSidebar}
+            onNavigate={onSelectPage}
+          />
+        </div>
 
-        <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>
+        <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto">
+          {children}
+        </main>
       </div>
     </div>
   );

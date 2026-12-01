@@ -12,6 +12,7 @@ import {
   getDefaultExpenseCategoryForInventory,
   getInventoryTypeForExpenseCategory,
 } from '../../utils/expenseCategories';
+import { ModalPortal } from '../common/ModalPortal';
 
 interface InventoryItemModalProps {
   isOpen: boolean;
@@ -164,12 +165,13 @@ export function InventoryItemModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
-      role="dialog"
-      aria-modal="true"
-      aria-label={editingItem ? 'Edit Item Inventori' : 'Tambah Item Inventori'}
-    >
+    <ModalPortal>
+      <div
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-[#1A2E26]/45 p-4 backdrop-blur-[1px]"
+        role="dialog"
+        aria-modal="true"
+        aria-label={editingItem ? 'Edit Item Inventori' : 'Tambah Item Inventori'}
+      >
       <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] shadow-xl">
         <div className="flex items-center justify-between border-b border-[#E5E7EB] px-6 py-4">
           <div>
@@ -405,6 +407,7 @@ export function InventoryItemModal({
           </div>
         </form>
       </div>
-    </div>
+      </div>
+    </ModalPortal>
   );
 }
