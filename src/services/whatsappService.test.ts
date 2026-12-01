@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateWhatsAppGatewayResponse } from './whatsappService';
+import {
+  evaluateWhatsAppGatewayResponse,
+  isEdgeFunctionTransportFailure,
+  isWhatsAppEdgeFunctionUnavailable,
+  markWhatsAppEdgeFunctionUnavailable,
+  resetWhatsAppEdgeFunctionCircuit,
+} from './whatsappService';
 
 test('evaluateWhatsAppGatewayResponse detects Fonnte HTTP 200 status:false as failure', () => {
   const res = evaluateWhatsAppGatewayResponse(true, {
@@ -49,4 +55,21 @@ test('evaluateWhatsAppGatewayResponse succeeds only when explicitly confirmed', 
   assert.deepEqual(evaluateWhatsAppGatewayResponse(true, { status: true }), {
     ok: true,
   });
+});
+
+test('WhatsApp Edge Function circuit breaker detects CORS/network failures and resets cleanly', () => {
+  resetWhatsAppEdgeFunctionCircuit();
+  assert.equal(isWhatsAppEdgeFunctionUnavailable(), false);
+  assert.equal(
+    isEdgeFunctionTransportFailure('Failed to send a request to the Edge Function'),
+    true
+  );
+  assert.equal(isEdgeFunctionTransportFailure('blocked by CORS policy'), true);
+  assert.equal(isEdgeFunctionTransportFailure('invalid phone number'), false);
+
+  markWhatsAppEdgeFunctionUnavailable('Edge Function belum dideploy');
+  assert.equal(isWhatsAppEdgeFunctionUnavailable(), true);
+
+  resetWhatsAppEdgeFunctionCircuit();
+  assert.equal(isWhatsAppEdgeFunctionUnavailable(), false);
 });

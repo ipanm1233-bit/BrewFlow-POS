@@ -169,7 +169,7 @@ export async function hydrateAllTablesFromSupabase(
     supabase.from('order_items').select('*').limit(5000),
     supabase.from('purchases').select('*').order('purchase_date', { ascending: false }).limit(500),
     supabase.from('purchase_items').select('*').limit(2000),
-    supabase.from('stock_opname_schedules').select('*').order('created_at', { ascending: false }),
+    supabase.from('stock_opname_schedules').select('*'),
     supabase
       .from('stock_opname_logs')
       .select('*')
@@ -186,12 +186,8 @@ export async function hydrateAllTablesFromSupabase(
     supabase.from('store_videos').select('*').order('sort_order', { ascending: true }),
     supabase.from('vouchers').select('*').order('created_at', { ascending: false }),
     supabase.from('vendors').select('*').order('created_at', { ascending: false }),
-    supabase.from('restock_requests').select('*').order('created_at', { ascending: false }).limit(200),
-    supabase
-      .from('operational_notifications')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(100),
+    supabase.from('restock_requests').select('*').limit(200),
+    supabase.from('operational_notifications').select('*').limit(100),
     supabase.from('whatsapp_logs').select('*').order('sent_at', { ascending: false }).limit(200),
     supabase.from('login_audit_logs').select('*').order('logged_in_at', { ascending: false }).limit(100),
   ]);
@@ -590,50 +586,25 @@ export async function hydrateAllTablesFromSupabase(
   }
 
   if (restockRes.status === 'fulfilled' && !restockRes.value.error && Array.isArray(restockRes.value.data)) {
-    result.restockRequests = restockRes.value.data.map((row) => ({
-      id: String(row.id),
-      inventory_item_id: String(row.inventory_item_id || ''),
-      item_name: String(row.item_name || ''),
-      unit: String(row.unit || 'pcs'),
-      current_stock: Number(row.current_stock) || 0,
-      requested_quantity: Number(row.requested_quantity) || 1,
-      urgency: row.urgency === 'urgent' ? 'urgent' : 'normal',
-      notes: row.notes ? String(row.notes) : undefined,
-      requested_by_id: String(row.requested_by_id || ''),
-      requested_by_name: String(row.requested_by_name || 'Kasir'),
-      requested_by_role: (row.requested_by_role as UserRole) || 'cashier',
-      status: (row.status as RestockRequestStatus) || 'pending',
-      handled_by_name: row.handled_by_name ? String(row.handled_by_name) : undefined,
-      created_at: String(row.created_at || new Date().toISOString()),
-      updated_at: String(row.updated_at || row.created_at || new Date().toISOString()),
-    }));
+    restockTableUnavailable = false;
+    result.restockRequests = (restockRes.value.data as Array<Record<string, unknown>>)
+      .map(mapRestockRequestRow)
+      .sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+  } else if (restockRes.status === 'fulfilled' && restockRes.value.error) {
+    if (isMissingTableOrSchemaError(restockRes.value.error)) {
+      restockTableUnavailable = true;
+    }
   }
 
   if (notifRes.status === 'fulfilled' && !notifRes.value.error && Array.isArray(notifRes.value.data)) {
-    result.customNotifications = notifRes.value.data.map((row) => {
-      const createdAt = String(row.created_at || new Date().toISOString());
-      return {
-        id: String(row.id),
-        type: (row.type as OperationalNotificationType) || 'info',
-        title: String(row.title || ''),
-        message: String(row.message || ''),
-        targetPage: (row.target_page as PageId) || 'dashboard',
-        targetRoles: Array.isArray(row.target_roles)
-          ? (row.target_roles.filter((r: unknown) =>
-              ['owner', 'manager', 'cashier'].includes(String(r))
-            ) as UserRole[])
-          : undefined,
-        senderName: row.sender_name ? String(row.sender_name) : undefined,
-        senderRole: row.sender_role ? (row.sender_role as UserRole) : undefined,
-        restockRequestId: row.restock_request_id ? String(row.restock_request_id) : undefined,
-        timestamp: new Date(createdAt).toLocaleTimeString('id-ID', {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-        createdAt,
-        unread: row.unread !== false,
-      };
-    });
+    opsNotificationsTableUnavailable = false;
+    result.customNotifications = (notifRes.value.data as Array<Record<string, unknown>>)
+      .map(mapOperationalNotificationRow)
+      .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0));
+  } else if (notifRes.status === 'fulfilled' && notifRes.value.error) {
+    if (isMissingTableOrSchemaError(notifRes.value.error)) {
+      opsNotificationsTableUnavailable = true;
+    }
   }
 
   if (waLogRes.status === 'fulfilled' && !waLogRes.value.error && Array.isArray(waLogRes.value.data)) {
@@ -1036,10 +1007,159 @@ export async function deleteVendorFromSupabase(vendorId: string): Promise<Supaba
   }
 }
 
+let restockTableUnavailable = false;
+let opsNotificationsTableUnavailable = false;
+let whatsappLogsTableUnavailable = false;
+
+function isMissingTableOrSchemaError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('could not find the table') ||
+    msg.includes('relation') && msg.includes('does not exist')
+  );
+}
+
+function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return code === '42703' || code === 'PGRST204' || msg.includes('column') && msg.includes('does not exist');
+}
+
+export function mapRestockRequestRow(row: Record<string, unknown>): RestockRequestRecord {
+  return {
+    id: String(row.id),
+    inventory_item_id: String(row.inventory_item_id || ''),
+    item_name: String(row.item_name || ''),
+    unit: String(row.unit || 'pcs'),
+    current_stock: Number(row.current_stock) || 0,
+    requested_quantity: Number(row.requested_quantity) || 1,
+    urgency: row.urgency === 'urgent' ? 'urgent' : 'normal',
+    notes: row.notes ? String(row.notes) : undefined,
+    requested_by_id: String(row.requested_by_id || ''),
+    requested_by_name: String(row.requested_by_name || 'Kasir'),
+    requested_by_role: (row.requested_by_role as UserRole) || 'cashier',
+    status: (row.status as RestockRequestStatus) || 'pending',
+    handled_by_name: row.handled_by_name ? String(row.handled_by_name) : undefined,
+    created_at: String(row.created_at || new Date().toISOString()),
+    updated_at: String(row.updated_at || row.created_at || new Date().toISOString()),
+  };
+}
+
+export function mapOperationalNotificationRow(row: Record<string, unknown>): AppNotification {
+  const createdAt = String(row.created_at || new Date().toISOString());
+  const parsedTime = Date.parse(createdAt);
+  const formattedTime = Number.isFinite(parsedTime)
+    ? new Date(parsedTime).toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : 'Baru saja';
+
+  return {
+    id: String(row.id),
+    type: (row.type as OperationalNotificationType) || 'info',
+    title: String(row.title || ''),
+    message: String(row.message || ''),
+    targetPage: (row.target_page as PageId) || 'dashboard',
+    targetRoles: Array.isArray(row.target_roles)
+      ? (row.target_roles.filter((r: unknown) =>
+          ['owner', 'manager', 'cashier'].includes(String(r))
+        ) as UserRole[])
+      : undefined,
+    senderName: row.sender_name ? String(row.sender_name) : undefined,
+    senderRole: row.sender_role ? (row.sender_role as UserRole) : undefined,
+    restockRequestId: row.restock_request_id ? String(row.restock_request_id) : undefined,
+    timestamp: formattedTime,
+    createdAt,
+    unread: row.unread !== false,
+  };
+}
+
+export function isOperationalSyncTableAvailable(): boolean {
+  return !opsNotificationsTableUnavailable || !restockTableUnavailable;
+}
+
+/**
+ * Lightweight cross-device polling fetch for operational notifications & restock requests.
+ * Works alongside Supabase Realtime so Kasir <-> Owner devices stay synchronized even if
+ * WebSocket Realtime drops or is not yet enabled on the Supabase publication.
+ */
+export async function fetchLatestOperationalSyncFromSupabase(): Promise<{
+  notifications?: AppNotification[];
+  restockRequests?: RestockRequestRecord[];
+} | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  if (opsNotificationsTableUnavailable && restockTableUnavailable) return null;
+
+  const out: {
+    notifications?: AppNotification[];
+    restockRequests?: RestockRequestRecord[];
+  } = {};
+
+  const tasks: Array<Promise<void>> = [];
+
+  if (!opsNotificationsTableUnavailable) {
+    tasks.push(
+      (async () => {
+        const { data, error } = await supabase
+          .from('operational_notifications')
+          .select('*')
+          .limit(60);
+        if (error) {
+          if (isMissingTableOrSchemaError(error)) {
+            opsNotificationsTableUnavailable = true;
+          }
+          return;
+        }
+        if (Array.isArray(data)) {
+          out.notifications = (data as Array<Record<string, unknown>>)
+            .map(mapOperationalNotificationRow)
+            .sort(
+              (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+            );
+        }
+      })()
+    );
+  }
+
+  if (!restockTableUnavailable) {
+    tasks.push(
+      (async () => {
+        const { data, error } = await supabase.from('restock_requests').select('*').limit(60);
+        if (error) {
+          if (isMissingTableOrSchemaError(error)) {
+            restockTableUnavailable = true;
+          }
+          return;
+        }
+        if (Array.isArray(data)) {
+          out.restockRequests = (data as Array<Record<string, unknown>>)
+            .map(mapRestockRequestRow)
+            .sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+        }
+      })()
+    );
+  }
+
+  try {
+    await Promise.allSettled(tasks);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export async function insertRestockRequestToSupabase(
   request: RestockRequestRecord
 ): Promise<SupabaseSyncStatus & { id?: string }> {
-  if (!isSupabaseConfigured || !supabase) return { mode: 'local', synced: true };
+  if (!isSupabaseConfigured || !supabase || restockTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
   try {
     const { data, error } = await supabase
       .from('restock_requests')
@@ -1060,7 +1180,12 @@ export async function insertRestockRequestToSupabase(
       .select('id')
       .single();
 
-    if (error) return { mode: 'supabase', synced: false, error: error.message };
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        restockTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
     return { mode: 'supabase', synced: true, id: data?.id ? String(data.id) : undefined };
   } catch (err) {
     return {
@@ -1076,7 +1201,7 @@ export async function updateRestockRequestStatusInSupabase(
   status: RestockRequestStatus,
   handledByName: string
 ): Promise<SupabaseSyncStatus> {
-  if (!isSupabaseConfigured || !supabase || !isUuid(requestId)) {
+  if (!isSupabaseConfigured || !supabase || !isUuid(requestId) || restockTableUnavailable) {
     return { mode: 'local', synced: true };
   }
   try {
@@ -1088,7 +1213,12 @@ export async function updateRestockRequestStatusInSupabase(
         updated_at: new Date().toISOString(),
       })
       .eq('id', requestId);
-    if (error) return { mode: 'supabase', synced: false, error: error.message };
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        restockTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
     return { mode: 'supabase', synced: true };
   } catch (err) {
     return {
@@ -1102,25 +1232,65 @@ export async function updateRestockRequestStatusInSupabase(
 export async function insertOperationalNotificationToSupabase(
   notif: AppNotification
 ): Promise<SupabaseSyncStatus & { id?: string }> {
-  if (!isSupabaseConfigured || !supabase) return { mode: 'local', synced: true };
+  if (!isSupabaseConfigured || !supabase || opsNotificationsTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
   try {
+    const fullPayload = {
+      type: notif.type,
+      title: notif.title,
+      message: notif.message,
+      target_page: notif.targetPage,
+      target_roles: notif.targetRoles ?? ['owner', 'manager', 'cashier'],
+      sender_name: notif.senderName ?? 'BrewFlow System',
+      sender_role: notif.senderRole ?? 'owner',
+      restock_request_id: notif.restockRequestId ?? null,
+      unread: notif.unread,
+    };
+
     const { data, error } = await supabase
       .from('operational_notifications')
-      .insert({
-        type: notif.type,
-        title: notif.title,
-        message: notif.message,
-        target_page: notif.targetPage,
-        target_roles: notif.targetRoles ?? ['owner', 'manager', 'cashier'],
-        sender_name: notif.senderName ?? 'BrewFlow System',
-        sender_role: notif.senderRole ?? 'owner',
-        restock_request_id: notif.restockRequestId ?? null,
-        unread: notif.unread,
-      })
+      .insert(fullPayload)
       .select('id')
       .single();
-    if (error) return { mode: 'supabase', synced: false, error: error.message };
-    return { mode: 'supabase', synced: true, id: data?.id ? String(data.id) : undefined };
+
+    if (!error) {
+      return { mode: 'supabase', synced: true, id: data?.id ? String(data.id) : undefined };
+    }
+
+    if (isMissingTableOrSchemaError(error)) {
+      opsNotificationsTableUnavailable = true;
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+
+    // Fallback for older table schemas missing newer optional columns
+    if (isMissingColumnError(error)) {
+      const { data: fallbackData, error: fallbackError } = await supabase
+        .from('operational_notifications')
+        .insert({
+          type: notif.type,
+          title: notif.title,
+          message: notif.message,
+          target_page: notif.targetPage,
+          target_roles: notif.targetRoles ?? ['owner', 'manager', 'cashier'],
+          unread: notif.unread,
+        })
+        .select('id')
+        .single();
+      if (!fallbackError) {
+        return {
+          mode: 'supabase',
+          synced: true,
+          id: fallbackData?.id ? String(fallbackData.id) : undefined,
+        };
+      }
+      if (isMissingTableOrSchemaError(fallbackError)) {
+        opsNotificationsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: fallbackError.message };
+    }
+
+    return { mode: 'supabase', synced: false, error: error.message };
   } catch (err) {
     return {
       mode: 'supabase',
@@ -1133,7 +1303,7 @@ export async function insertOperationalNotificationToSupabase(
 export async function markOperationalNotificationReadInSupabase(
   notificationId: string
 ): Promise<SupabaseSyncStatus> {
-  if (!isSupabaseConfigured || !supabase || !isUuid(notificationId)) {
+  if (!isSupabaseConfigured || !supabase || !isUuid(notificationId) || opsNotificationsTableUnavailable) {
     return { mode: 'local', synced: true };
   }
   try {
@@ -1141,7 +1311,12 @@ export async function markOperationalNotificationReadInSupabase(
       .from('operational_notifications')
       .update({ unread: false })
       .eq('id', notificationId);
-    if (error) return { mode: 'supabase', synced: false, error: error.message };
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        opsNotificationsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
     return { mode: 'supabase', synced: true };
   } catch (err) {
     return {
@@ -1155,7 +1330,9 @@ export async function markOperationalNotificationReadInSupabase(
 export async function insertWhatsAppLogToSupabase(
   log: WhatsAppLogEntry
 ): Promise<SupabaseSyncStatus> {
-  if (!isSupabaseConfigured || !supabase) return { mode: 'local', synced: true };
+  if (!isSupabaseConfigured || !supabase || whatsappLogsTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
   try {
     const { error } = await supabase.from('whatsapp_logs').insert({
       event_type: log.event_type,
@@ -1166,7 +1343,12 @@ export async function insertWhatsAppLogToSupabase(
       error: log.error ?? null,
       sent_at: log.sent_at,
     });
-    if (error) return { mode: 'supabase', synced: false, error: error.message };
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        whatsappLogsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
     return { mode: 'supabase', synced: true };
   } catch (err) {
     return {

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   INITIAL_CATEGORIES,
   INITIAL_CUSTOMERS,
@@ -192,12 +192,16 @@ import {
   deleteStoreVideoFromSupabase,
   deleteVendorFromSupabase,
   deleteVoucherFromSupabase,
+  fetchLatestOperationalSyncFromSupabase,
   hydrateAllTablesFromSupabase,
   incrementVoucherUsageInSupabase,
   insertOperationalNotificationToSupabase,
   insertRestockRequestToSupabase,
   insertWhatsAppLogToSupabase,
+  isOperationalSyncTableAvailable,
   isUuid,
+  mapOperationalNotificationRow,
+  mapRestockRequestRow,
   markOperationalNotificationReadInSupabase,
   persistMemberRedemptionToSupabase,
   persistMembershipProgramToSupabase,
@@ -207,6 +211,10 @@ import {
   upsertVendorToSupabase,
   upsertVoucherToSupabase,
 } from '../services/supabaseHydrationService';
+import {
+  mergeIncomingOperationalNotifications,
+  mergeIncomingRestockRequests,
+} from '../utils/operationalNotifications';
 import { evaluateVoucherOnCart, normalizeVoucherCode } from '../utils/vouchers';
 
 export type { StoreSettings };
@@ -333,7 +341,8 @@ interface StoreContextValue {
   updateRestockRequestStatus: (
     requestId: string,
     status: RestockRequestStatus,
-    handledByName: string
+    handledByName: string,
+    handledByRole?: UserRole
   ) => void;
   sendOperationalMessage: (input: {
     title: string;
@@ -344,6 +353,7 @@ interface StoreContextValue {
     senderName: string;
     senderRole: UserRole;
   }) => AppNotification;
+  isLocallyDispatchedNotification: (notificationId: string) => boolean;
   markNotificationRead: (notificationId: string) => void;
   markAllNotificationsRead: (role: UserRole) => void;
   addVoucher: (input: Omit<VoucherRecord, 'id' | 'used_count' | 'created_at'>) => Promise<{ ok: boolean; voucher?: VoucherRecord; error?: string }>;
@@ -1065,6 +1075,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const locallyDispatchedNotifIdsRef = useRef<Set<string>>(new Set());
+
+  const isLocallyDispatchedNotification = useCallback((notificationId: string): boolean => {
+    return locallyDispatchedNotifIdsRef.current.has(notificationId);
+  }, []);
+
   const pushOperationalNotification = useCallback(
     (notif: Omit<AppNotification, 'id' | 'timestamp' | 'createdAt' | 'unread'>): AppNotification => {
       const now = new Date();
@@ -1075,6 +1091,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdAt: now.toISOString(),
         unread: true,
       };
+      locallyDispatchedNotifIdsRef.current.add(created.id);
       setCustomNotifications((prev) => {
         const next = [created, ...prev].slice(0, 60);
         persistOpsNotifications(next);
@@ -1083,6 +1100,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       broadcastOperationalEvent(created);
       void insertOperationalNotificationToSupabase(created).then((sync) => {
         if (sync.synced && sync.id) {
+          locallyDispatchedNotifIdsRef.current.add(sync.id);
           setCustomNotifications((prev) => {
             const next = prev.map((n) => (n.id === created.id ? { ...n, id: sync.id! } : n));
             persistOpsNotifications(next);
@@ -1095,12 +1113,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [persistOpsNotifications]
   );
 
-  // Sync operational notifications & restock requests across tabs in real time
+  // Sync operational notifications & restock requests across tabs AND across devices (Kasir <-> Owner)
   useEffect(() => {
     const unsubscribe = subscribeOperationalBroadcast((incoming) => {
       setCustomNotifications((prev) => {
-        if (prev.some((n) => n.id === incoming.id)) return prev;
-        return [incoming, ...prev].slice(0, 60);
+        const { merged } = mergeIncomingOperationalNotifications(prev, [incoming], 60);
+        return merged;
       });
     });
 
@@ -1132,11 +1150,109 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
 
     window.addEventListener('storage', handleStorage);
+
+    // Cross-device real-time sync via Supabase Realtime + 15s polling fallback
+    let realtimeChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+    let pollTimer: number | null = null;
+    let cancelled = false;
+
+    const runCrossDevicePoll = async () => {
+      if (cancelled || !supabase || !isOperationalSyncTableAvailable()) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (!session && !getAppSessionToken()) return;
+
+        const latest = await fetchLatestOperationalSyncFromSupabase();
+        if (cancelled || !latest) return;
+
+        if (latest.notifications && latest.notifications.length > 0) {
+          setCustomNotifications((prev) => {
+            const { merged } = mergeIncomingOperationalNotifications(
+              prev,
+              latest.notifications!,
+              60
+            );
+            persistOpsNotifications(merged);
+            return merged;
+          });
+        }
+        if (latest.restockRequests && latest.restockRequests.length > 0) {
+          setRestockRequests((prev) => {
+            const merged = mergeIncomingRestockRequests(prev, latest.restockRequests!, 100);
+            persistRestockRequests(merged);
+            return merged;
+          });
+        }
+      } catch {
+        // Ignore transient network polling errors
+      }
+    };
+
+    if (supabase) {
+      try {
+        realtimeChannel = supabase
+          .channel('brewflow_ops_cross_device_v1')
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'operational_notifications' },
+            (payload) => {
+              const row = payload.new as Record<string, unknown> | null;
+              if (!row || !row.id) return;
+              const mapped = mapOperationalNotificationRow(row);
+              setCustomNotifications((prev) => {
+                const { merged } = mergeIncomingOperationalNotifications(prev, [mapped], 60);
+                persistOpsNotifications(merged);
+                return merged;
+              });
+            }
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'restock_requests' },
+            (payload) => {
+              const row = payload.new as Record<string, unknown> | null;
+              if (!row || !row.id) return;
+              const mapped = mapRestockRequestRow(row);
+              setRestockRequests((prev) => {
+                const merged = mergeIncomingRestockRequests(prev, [mapped], 100);
+                persistRestockRequests(merged);
+                return merged;
+              });
+            }
+          )
+          .subscribe();
+      } catch {
+        // Realtime WebSocket optional; polling fallback still delivers cross-device updates
+      }
+
+      pollTimer = window.setInterval(() => {
+        void runCrossDevicePoll();
+      }, 15_000);
+    }
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void runCrossDevicePoll();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
     return () => {
+      cancelled = true;
       unsubscribe();
       window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (realtimeChannel && supabase) {
+        void supabase.removeChannel(realtimeChannel);
+      }
     };
-  }, []);
+  }, [persistOpsNotifications, persistRestockRequests]);
 
   const addVendor = useCallback(
     (input: Omit<VendorRecord, 'id' | 'created_at'>): VendorRecord => {
@@ -1278,7 +1394,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateRestockRequestStatus = useCallback(
-    (requestId: string, status: RestockRequestStatus, handledByName: string) => {
+    (
+      requestId: string,
+      status: RestockRequestStatus,
+      handledByName: string,
+      handledByRole: UserRole = 'owner'
+    ) => {
       const target = restockRequests.find((r) => r.id === requestId);
       setRestockRequests((prev) => {
         const next = prev.map((r) =>
@@ -1304,6 +1425,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           targetPage: 'pos',
           targetRoles: ['cashier', 'manager', 'owner'],
           senderName: handledByName,
+          senderRole: handledByRole,
           restockRequestId: requestId,
         });
       }
@@ -2570,12 +2692,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               { name: 'Makanan', icon_name: 'utensils', sort_order: 3 },
               { name: 'Snack', icon_name: 'cookie', sort_order: 4 },
             ];
-            const { data: catRows, error: catErr } = await supabase
-              .from('categories')
-              .upsert(defaultCats, { onConflict: 'name' })
-              .select('*');
-            if (!catErr && Array.isArray(catRows) && catRows.length > 0) {
-              const mappedCats: Category[] = catRows.map((row) => ({
+            const { data: existingCats } = await supabase.from('categories').select('*');
+            const existingList = Array.isArray(existingCats) ? existingCats : [];
+            const existingNames = new Set(
+              existingList.map((r) => String(r.name ?? '').trim().toLowerCase())
+            );
+            const missingCats = defaultCats.filter(
+              (c) => !existingNames.has(c.name.trim().toLowerCase())
+            );
+            let finalCatRows = existingList;
+            if (missingCats.length > 0) {
+              const { data: insertedCats } = await supabase
+                .from('categories')
+                .insert(missingCats)
+                .select('*');
+              if (Array.isArray(insertedCats)) {
+                finalCatRows = [...existingList, ...insertedCats];
+              }
+            }
+            if (finalCatRows.length > 0) {
+              const mappedCats: Category[] = finalCatRows.map((row) => ({
                 id: String(row.id),
                 name: String(row.name),
                 icon_name: (row.icon_name as Category['icon_name']) || 'coffee',
@@ -4328,16 +4464,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       } = await supabase.auth.getSession();
       if (!session && !getAppSessionToken()) return;
 
-      const [hydrated, empRpcRes, empTableRes] = await Promise.all([
+      const [hydrated, empRpcRes] = await Promise.all([
         hydrateAllTablesFromSupabase(INITIAL_SETTINGS),
         supabase.rpc('get_all_employees_for_owner').then(
           (res) => res,
           () => ({ data: null, error: { message: 'RPC unavailable' } })
         ),
-        supabase
-          .from('employees')
-          .select(EMPLOYEE_SAFE_COLUMNS)
-          .order('created_at', { ascending: true }),
       ]);
 
       if (hydrated) {
@@ -4402,16 +4534,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // Extract employees from SECURITY DEFINER RPC first (works for both Google OAuth & Username sessions),
-      // falling back to direct table select.
+      // Extract employees from SECURITY DEFINER RPC first (works for both Google OAuth & Username sessions).
+      // Only fall back to direct table select when RPC returned no data AND a Supabase Auth session exists,
+      // preventing unnecessary HTTP 401 console errors on strict RLS / username sessions.
       let remoteEmployeeRows: Array<Record<string, unknown>> | null = null;
+      let empFallbackError: string | null = null;
       const rpcPayload = empRpcRes?.data as
         | { ok?: boolean; employees?: Array<Record<string, unknown>> }
         | null;
       if (!empRpcRes?.error && rpcPayload?.ok && Array.isArray(rpcPayload.employees)) {
         remoteEmployeeRows = rpcPayload.employees;
-      } else if (!empTableRes.error && Array.isArray(empTableRes.data) && empTableRes.data.length > 0) {
-        remoteEmployeeRows = empTableRes.data as Array<Record<string, unknown>>;
+      } else if (session) {
+        const empTableRes = await supabase
+          .from('employees')
+          .select(EMPLOYEE_SAFE_COLUMNS)
+          .order('created_at', { ascending: true });
+        if (!empTableRes.error && Array.isArray(empTableRes.data) && empTableRes.data.length > 0) {
+          remoteEmployeeRows = empTableRes.data as Array<Record<string, unknown>>;
+        } else if (empTableRes.error) {
+          empFallbackError = empTableRes.error.message;
+        }
       }
 
       if (remoteEmployeeRows && remoteEmployeeRows.length > 0) {
@@ -4460,13 +4602,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
         setEmployeesSyncStatus('synced');
         setEmployeesSyncError(null);
-      } else {
-        // Direct select returned 0 rows (commonly because RLS policy was still `TO authenticated` during a Username session)
+      } else if (empFallbackError) {
         setEmployeesSyncStatus('error');
-        setEmployeesSyncError(
-          empTableRes.error?.message ||
-            'Daftar karyawan belum tersinkron dari tabel Supabase employees. Jalankan ulang file SQL supabase/schema_google_oauth_employees.sql terbaru di Supabase SQL Editor.'
-        );
+        setEmployeesSyncError(empFallbackError);
       }
     } catch {
       // Keep local state intact if remote tables are not yet created
@@ -5256,6 +5394,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       submitRestockRequest,
       updateRestockRequestStatus,
       sendOperationalMessage,
+      isLocallyDispatchedNotification,
       markNotificationRead,
       markAllNotificationsRead,
       addVoucher,
@@ -5363,6 +5502,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       submitRestockRequest,
       updateRestockRequestStatus,
       sendOperationalMessage,
+      isLocallyDispatchedNotification,
       markNotificationRead,
       markAllNotificationsRead,
       addVoucher,

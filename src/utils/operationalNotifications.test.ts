@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { AppNotification } from '../types';
+import type { AppNotification, RestockRequestRecord } from '../types';
 import {
   buildVendorOrderMessage,
   buildVendorWhatsAppUrl,
   countUnreadForRole,
   isNotificationVisibleForRole,
+  mergeIncomingOperationalNotifications,
+  mergeIncomingRestockRequests,
   normalizeVendorWhatsAppPhone,
+  shouldAlertDeviceForNotification,
 } from './operationalNotifications';
 
 const sampleNotifs: AppNotification[] = [
@@ -50,6 +53,182 @@ test('isNotificationVisibleForRole and countUnreadForRole enforce strict role ta
 
   assert.equal(countUnreadForRole(sampleNotifs, 'owner'), 1);
   assert.equal(countUnreadForRole(sampleNotifs, 'cashier'), 1);
+});
+
+test('shouldAlertDeviceForNotification delivers Kasir restock request to Owner & Manager without self-buzzing Kasir', () => {
+  const restockNotif: AppNotification = {
+    id: 'uuid-req-notif-1',
+    type: 'restock_request',
+    title: 'Permintaan Restock (Mendesak)',
+    message: 'Kasir Rina mengajukan pembelian Susu Fresh Milk sejumlah 5000 ml.',
+    targetPage: 'purchasing',
+    targetRoles: ['owner', 'manager'],
+    senderName: 'Kasir Rina',
+    senderRole: 'cashier',
+    timestamp: '15:30',
+    createdAt: '2026-12-01T08:30:00.000Z',
+    unread: true,
+  };
+
+  assert.equal(
+    shouldAlertDeviceForNotification({
+      notification: restockNotif,
+      activeUserRole: 'owner',
+      activeUserName: 'Neny Andrika',
+      seenIds: new Set(),
+    }),
+    true
+  );
+
+  assert.equal(
+    shouldAlertDeviceForNotification({
+      notification: restockNotif,
+      activeUserRole: 'manager',
+      activeUserName: 'Manager Shift',
+      seenIds: new Set(),
+    }),
+    true
+  );
+
+  assert.equal(
+    shouldAlertDeviceForNotification({
+      notification: restockNotif,
+      activeUserRole: 'cashier',
+      activeUserName: 'Kasir Rina',
+      seenIds: new Set(),
+    }),
+    false
+  );
+});
+
+test('shouldAlertDeviceForNotification delivers Owner message & restock update to Kasir while suppressing Owner self-alert', () => {
+  const ownerUpdateNotif: AppNotification = {
+    id: 'uuid-owner-update-1',
+    type: 'purchase',
+    title: 'Update Restock: Susu Fresh Milk',
+    message: 'Permintaan restock Susu Fresh Milk sedang diproses oleh Neny Andrika.',
+    targetPage: 'pos',
+    targetRoles: ['cashier', 'manager', 'owner'],
+    senderName: 'Neny Andrika',
+    senderRole: 'owner',
+    timestamp: '15:35',
+    createdAt: '2026-12-01T08:35:00.000Z',
+    unread: true,
+  };
+
+  // Kasir device MUST ring/alert
+  assert.equal(
+    shouldAlertDeviceForNotification({
+      notification: ownerUpdateNotif,
+      activeUserRole: 'cashier',
+      activeUserName: 'Kasir Rina',
+      seenIds: new Set(),
+    }),
+    true
+  );
+
+  // Owner device (same sender) MUST NOT self-alert
+  assert.equal(
+    shouldAlertDeviceForNotification({
+      notification: ownerUpdateNotif,
+      activeUserRole: 'owner',
+      activeUserName: 'Neny Andrika',
+      seenIds: new Set(),
+    }),
+    false
+  );
+
+  // Locally dispatched notification ID is also suppressed
+  assert.equal(
+    shouldAlertDeviceForNotification({
+      notification: ownerUpdateNotif,
+      activeUserRole: 'manager',
+      activeUserName: 'Budi',
+      seenIds: new Set(),
+      locallyDispatchedIds: new Set(['uuid-owner-update-1']),
+    }),
+    false
+  );
+});
+
+test('mergeIncomingOperationalNotifications deduplicates optimistic local IDs with persisted Supabase UUIDs', () => {
+  const optimistic: AppNotification = {
+    id: 'ops-notif-1764578000000-abcd',
+    type: 'restock_request',
+    title: 'Permintaan Restock (Mendesak)',
+    message: 'Kasir mengajukan Susu Fresh Milk 3000 ml.',
+    targetPage: 'purchasing',
+    targetRoles: ['owner', 'manager'],
+    senderName: 'Kasir',
+    senderRole: 'cashier',
+    timestamp: '15:40',
+    createdAt: '2026-12-01T08:40:00.000Z',
+    unread: true,
+  };
+
+  const persistedFromRealtime: AppNotification = {
+    ...optimistic,
+    id: '550e8400-e29b-41d4-a716-446655440000',
+    createdAt: '2026-12-01T08:40:02.000Z',
+  };
+
+  const brandNewFromOtherDevice: AppNotification = {
+    id: '550e8400-e29b-41d4-a716-446655440001',
+    type: 'owner_message',
+    title: 'Pesan dari Owner',
+    message: 'Susu segera dikirim kurir jam 4 sore.',
+    targetPage: 'pos',
+    targetRoles: ['cashier'],
+    senderName: 'Owner',
+    senderRole: 'owner',
+    timestamp: '15:41',
+    createdAt: '2026-12-01T08:41:00.000Z',
+    unread: true,
+  };
+
+  const { merged, newlyAdded } = mergeIncomingOperationalNotifications(
+    [optimistic],
+    [persistedFromRealtime, brandNewFromOtherDevice]
+  );
+
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].id, '550e8400-e29b-41d4-a716-446655440001');
+  assert.equal(merged[1].id, '550e8400-e29b-41d4-a716-446655440000');
+  assert.equal(newlyAdded.length, 1);
+  assert.equal(newlyAdded[0].id, '550e8400-e29b-41d4-a716-446655440001');
+});
+
+test('mergeIncomingRestockRequests reconciles optimistic requests and applies status updates', () => {
+  const localReq: RestockRequestRecord = {
+    id: 'req-1764578000000-xyz',
+    inventory_item_id: 'inv-1',
+    item_name: 'Susu Fresh Milk',
+    unit: 'ml',
+    current_stock: 500,
+    requested_quantity: 5000,
+    urgency: 'urgent',
+    requested_by_id: 'emp-1',
+    requested_by_name: 'Kasir Rina',
+    requested_by_role: 'cashier',
+    status: 'pending',
+    created_at: '2026-12-01T08:40:00.000Z',
+    updated_at: '2026-12-01T08:40:00.000Z',
+  };
+
+  const remoteUpdated: RestockRequestRecord = {
+    ...localReq,
+    id: '660e8400-e29b-41d4-a716-446655440000',
+    status: 'ordered',
+    handled_by_name: 'Neny Andrika',
+    created_at: '2026-12-01T08:40:01.000Z',
+    updated_at: '2026-12-01T08:42:00.000Z',
+  };
+
+  const merged = mergeIncomingRestockRequests([localReq], [remoteUpdated]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, '660e8400-e29b-41d4-a716-446655440000');
+  assert.equal(merged[0].status, 'ordered');
+  assert.equal(merged[0].handled_by_name, 'Neny Andrika');
 });
 
 test('normalizeVendorWhatsAppPhone converts Indonesian formats to 62xxx', () => {

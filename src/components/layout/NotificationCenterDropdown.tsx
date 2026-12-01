@@ -100,12 +100,14 @@ export function NotificationCenterDropdown({
   const handleEnablePush = async () => {
     const next = await requestBrowserNotificationPermission();
     setPermission(next);
+    window.dispatchEvent(new Event('brewflow:notification-permission-changed'));
     if (next === 'granted') {
       await showDevicePushNotification({
         title: 'BrewFlow POS — Notifikasi Aktif',
         body: 'Perangkat Anda kini menerima notifikasi stok, orderan masuk, restock, dan pesan operasional.',
         tag: 'brewflow-push-enabled',
         playSound: true,
+        fromUserGesture: true,
       });
       setActionFeedback('Notifikasi perangkat berhasil diaktifkan.');
     } else if (next === 'denied') {
@@ -257,6 +259,7 @@ export function NotificationCenterDropdown({
                   body: 'Notifikasi perangkat berfungsi dengan baik untuk operasional kedai.',
                   tag: `test-${Date.now()}`,
                   playSound: true,
+                  fromUserGesture: true,
                 })
               }
               className="shrink-0 rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1A2E26] hover:border-[#109A58] hover:text-[#109A58]"
@@ -410,7 +413,12 @@ export function NotificationCenterDropdown({
                         <button
                           type="button"
                           onClick={() => {
-                            updateRestockRequestStatus(linkedReq.id, 'ordered', user.full_name);
+                            updateRestockRequestStatus(
+                              linkedReq.id,
+                              'ordered',
+                              user.full_name,
+                              user.role
+                            );
                             markNotificationRead(notif.id);
                           }}
                           className="inline-flex items-center gap-1 rounded-lg border border-[#109A58]/35 bg-[#E6F5EE] px-2.5 py-1 text-[11px] font-semibold text-[#109A58] hover:bg-[#109A58] hover:text-white"

@@ -786,8 +786,27 @@ export async function persistStoreSettingsToSupabase(
   }
 }
 
+let opnameSchedulesFetchMode: 'ordered' | 'unordered' | 'disabled' = 'ordered';
+
+function mapOpnameScheduleRows(rows: Array<Record<string, unknown>>): StockOpnameSchedule[] {
+  return rows.map((row) => ({
+    id: String(row.id),
+    title: String(row.title),
+    frequency: row.frequency as StockOpnameSchedule['frequency'],
+    execution_time: String(row.execution_time || '21:00').slice(0, 5),
+    day_of_week: row.day_of_week != null ? Number(row.day_of_week) : undefined,
+    day_of_month: row.day_of_month != null ? Number(row.day_of_month) : undefined,
+    target_category: row.target_category as StockOpnameSchedule['target_category'],
+    is_active: Boolean(row.is_active),
+    is_due_now: Boolean(row.is_due_now),
+    last_completed_at: row.last_completed_at ? String(row.last_completed_at) : undefined,
+  }));
+}
+
 /**
  * Fetches active Stock Opname schedules from Supabase `stock_opname_schedules`.
+ * Automatically falls back to unordered select if an older schema lacks `created_at`,
+ * and stops polling if the table is not deployed yet (eliminating repeated HTTP 400 logs).
  */
 export async function fetchActiveOpnameSchedulesFromSupabase(
   enableSupabaseSync = false
@@ -795,27 +814,54 @@ export async function fetchActiveOpnameSchedulesFromSupabase(
   if (!enableSupabaseSync || !isSupabaseConfigured || !supabase) {
     return null;
   }
+  if (opnameSchedulesFetchMode === 'disabled') {
+    return null;
+  }
 
   try {
-    const { data, error } = await supabase
-      .from('stock_opname_schedules')
-      .select('*')
-      .order('created_at', { ascending: false });
+    if (opnameSchedulesFetchMode === 'ordered') {
+      const { data, error } = await supabase
+        .from('stock_opname_schedules')
+        .select('*')
+        .order('created_at', { ascending: false });
 
-    if (error || !data) return null;
+      if (!error && data) {
+        return mapOpnameScheduleRows(data as Array<Record<string, unknown>>);
+      }
 
-    return data.map((row) => ({
-      id: String(row.id),
-      title: String(row.title),
-      frequency: row.frequency,
-      execution_time: String(row.execution_time).slice(0, 5),
-      day_of_week: row.day_of_week ?? undefined,
-      day_of_month: row.day_of_month ?? undefined,
-      target_category: row.target_category,
-      is_active: Boolean(row.is_active),
-      is_due_now: Boolean(row.is_due_now),
-      last_completed_at: row.last_completed_at ?? undefined,
-    }));
+      const msg = (error?.message || '').toLowerCase();
+      const code = String(error?.code || '');
+      if (
+        code === '42703' ||
+        msg.includes('created_at') ||
+        msg.includes('column')
+      ) {
+        opnameSchedulesFetchMode = 'unordered';
+      } else if (
+        code === '42P01' ||
+        code === 'PGRST205' ||
+        msg.includes('could not find the table') ||
+        msg.includes('does not exist')
+      ) {
+        opnameSchedulesFetchMode = 'disabled';
+        return null;
+      } else {
+        // Fallback once to unordered to handle generic 400 PostgREST order errors
+        opnameSchedulesFetchMode = 'unordered';
+      }
+    }
+
+    if (opnameSchedulesFetchMode === 'unordered') {
+      const { data, error } = await supabase.from('stock_opname_schedules').select('*');
+      if (!error && data) {
+        return mapOpnameScheduleRows(data as Array<Record<string, unknown>>);
+      }
+      // Persistent failure (e.g. missing table or schema mismatch) — stop spamming every 60s
+      opnameSchedulesFetchMode = 'disabled';
+      return null;
+    }
+
+    return null;
   } catch {
     return null;
   }

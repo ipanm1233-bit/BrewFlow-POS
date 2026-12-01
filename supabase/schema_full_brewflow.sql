@@ -1121,6 +1121,33 @@ CREATE TABLE IF NOT EXISTS public.operational_notifications (
   unread boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.operational_notifications ADD COLUMN IF NOT EXISTS target_page text DEFAULT 'dashboard';
+ALTER TABLE public.operational_notifications ADD COLUMN IF NOT EXISTS target_roles jsonb NOT NULL DEFAULT '["owner","manager","cashier"]'::jsonb;
+ALTER TABLE public.operational_notifications ADD COLUMN IF NOT EXISTS sender_name text DEFAULT 'BrewFlow System';
+ALTER TABLE public.operational_notifications ADD COLUMN IF NOT EXISTS sender_role text DEFAULT 'owner';
+ALTER TABLE public.operational_notifications ADD COLUMN IF NOT EXISTS restock_request_id text;
+ALTER TABLE public.operational_notifications ADD COLUMN IF NOT EXISTS unread boolean NOT NULL DEFAULT true;
+ALTER TABLE public.operational_notifications ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE public.stock_opname_schedules ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+
+-- Aktifkan Supabase Realtime untuk notifikasi & pengajuan restock lintas perangkat (Kasir <-> Owner)
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'operational_notifications'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.operational_notifications;
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'restock_requests'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.restock_requests;
+    END IF;
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS public.whatsapp_logs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

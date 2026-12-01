@@ -20,15 +20,19 @@ function buildCorsHeaders(req: Request): Record<string, string> {
 
   const isLocalDev =
     requestOrigin === 'http://localhost:3000' || requestOrigin === 'http://127.0.0.1:3000';
+  const isVercelPreview = /^https:\/\/brewflow-pos(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(
+    requestOrigin.replace(/\/+$/, '')
+  );
   const isAllowed =
     Boolean(requestOrigin) &&
-    (isLocalDev || configuredOrigins.includes(requestOrigin.replace(/\/+$/, '')));
+    (isLocalDev || isVercelPreview || configuredOrigins.includes(requestOrigin.replace(/\/+$/, '')));
 
   return {
     'Access-Control-Allow-Origin': isAllowed ? requestOrigin : configuredOrigins[0] || 'https://brewflow-pos.vercel.app',
     Vary: 'Origin',
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Max-Age': '86400',
   };
 }
 

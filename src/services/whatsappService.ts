@@ -25,6 +25,61 @@ export interface SendWhatsAppParams {
   data?: Record<string, unknown>;
   customMessage?: string;
   enableSupabaseSync?: boolean;
+  isManualTest?: boolean;
+}
+
+const WHATSAPP_EDGE_UNAVAILABLE_KEY = 'brewflow_wa_edge_unavailable_v1';
+let edgeFunctionUnavailableReason: string | null = null;
+
+export function isWhatsAppEdgeFunctionUnavailable(): boolean {
+  if (edgeFunctionUnavailableReason) return true;
+  if (typeof window !== 'undefined') {
+    try {
+      const cached = window.sessionStorage.getItem(WHATSAPP_EDGE_UNAVAILABLE_KEY);
+      if (cached) {
+        edgeFunctionUnavailableReason = cached;
+        return true;
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }
+  return false;
+}
+
+export function markWhatsAppEdgeFunctionUnavailable(reason: string): void {
+  edgeFunctionUnavailableReason = reason;
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(WHATSAPP_EDGE_UNAVAILABLE_KEY, reason);
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }
+}
+
+export function resetWhatsAppEdgeFunctionCircuit(): void {
+  edgeFunctionUnavailableReason = null;
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.removeItem(WHATSAPP_EDGE_UNAVAILABLE_KEY);
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }
+}
+
+export function isEdgeFunctionTransportFailure(errorMessage: string): boolean {
+  const lower = errorMessage.toLowerCase();
+  return (
+    lower.includes('failed to send a request to the edge function') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('cors') ||
+    lower.includes('err_failed') ||
+    lower.includes('networkerror') ||
+    lower.includes('404') ||
+    lower.includes('not found')
+  );
 }
 
 function summarizePreview(params: SendWhatsAppParams): string {
@@ -117,7 +172,8 @@ export function evaluateWhatsAppGatewayResponse(
 
 /**
  * Triggers the Supabase Edge Function `send-whatsapp` when connected to live Supabase.
- * Falls back cleanly to a local log entry when Edge Function sync is not active.
+ * Falls back cleanly to a local log entry when Edge Function sync is not active or undeployed,
+ * preventing repeated CORS/preflight console errors during automatic background alerts.
  */
 export async function dispatchWhatsAppNotification(
   params: SendWhatsAppParams
@@ -128,6 +184,7 @@ export async function dispatchWhatsAppNotification(
 
   const nowIso = new Date().toISOString();
   const preview = summarizePreview(params);
+  const isManual = Boolean(params.isManualTest || params.eventType === 'test_message');
 
   if (normalizedTargets.length === 0) {
     return {
@@ -154,6 +211,23 @@ export async function dispatchWhatsAppNotification(
     };
   }
 
+  if (isManual) {
+    resetWhatsAppEdgeFunctionCircuit();
+  } else if (isWhatsAppEdgeFunctionUnavailable()) {
+    return {
+      id: `wa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      event_type: params.eventType,
+      targets: normalizedTargets,
+      preview,
+      mode: 'local',
+      status: 'failed',
+      error:
+        edgeFunctionUnavailableReason ||
+        'Edge Function send-whatsapp belum aktif di Supabase. Gunakan tombol Tes WhatsApp di Pengaturan setelah deploy.',
+      sent_at: nowIso,
+    };
+  }
+
   try {
     const { data, error } = await supabase.functions.invoke('send-whatsapp', {
       body: {
@@ -166,6 +240,12 @@ export async function dispatchWhatsAppNotification(
     });
 
     if (error) {
+      const msg = error.message || 'Gagal memanggil Edge Function send-whatsapp.';
+      if (isEdgeFunctionTransportFailure(msg)) {
+        markWhatsAppEdgeFunctionUnavailable(
+          'Edge Function send-whatsapp belum dideploy di proyek Supabase.'
+        );
+      }
       return {
         id: `wa-${Date.now()}`,
         event_type: params.eventType,
@@ -173,11 +253,12 @@ export async function dispatchWhatsAppNotification(
         preview,
         mode: 'edge_function',
         status: 'failed',
-        error: error.message,
+        error: msg,
         sent_at: nowIso,
       };
     }
 
+    resetWhatsAppEdgeFunctionCircuit();
     const evalResult = evaluateWhatsAppGatewayResponse(true, data);
     return {
       id: `wa-${Date.now()}`,
@@ -190,6 +271,13 @@ export async function dispatchWhatsAppNotification(
       sent_at: nowIso,
     };
   } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : 'Gagal memanggil Edge Function send-whatsapp.';
+    if (isEdgeFunctionTransportFailure(msg)) {
+      markWhatsAppEdgeFunctionUnavailable(
+        'Edge Function send-whatsapp belum dideploy di proyek Supabase.'
+      );
+    }
     return {
       id: `wa-${Date.now()}`,
       event_type: params.eventType,
@@ -197,7 +285,7 @@ export async function dispatchWhatsAppNotification(
       preview,
       mode: 'edge_function',
       status: 'failed',
-      error: err instanceof Error ? err.message : 'Gagal memanggil Edge Function send-whatsapp.',
+      error: msg,
       sent_at: nowIso,
     };
   }
