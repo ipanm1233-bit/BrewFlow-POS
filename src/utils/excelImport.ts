@@ -1,6 +1,10 @@
 import type {
   ExpenseCategoryId,
+  ExpenseFundingSource,
+  ExpensePayeeType,
   ExpensePaymentMethod,
+  ExpensePaymentStatus,
+  ExpensePaymentTerm,
   FinanceIncomeCategoryId,
   FinanceIncomeRecord,
   InventoryItem,
@@ -20,6 +24,7 @@ import {
   getInventoryTypeForExpenseCategory,
   isInventoryLinkedExpenseCategory,
 } from './expenseCategories';
+import { EXPENSE_FUNDING_SOURCES, parseExpenseFundingSource } from './expenseTempo';
 import type { ExcelExportPayload } from './excelExport';
 import { FINANCE_INCOME_CATEGORIES } from './financeAnalytics';
 import { excelSerialToDateString, type ParsedWorkbook, type ParsedWorksheet } from './ooxmlReader';
@@ -286,7 +291,12 @@ function parseExpenseCategory(raw: string): ExpenseCategoryId {
     }
   }
 
-  if (clean.includes('bahan baku') || clean.includes('kopi') || clean.includes('susu') || clean.includes('raw')) {
+  if (
+    clean.includes('bahan baku') ||
+    clean.includes('kopi') ||
+    clean.includes('susu') ||
+    /\braw\b/.test(clean)
+  ) {
     return 'pembelian_bahan_baku';
   }
   if (clean.includes('kemasan') || clean.includes('cup') || clean.includes('packaging') || clean.includes('perlengkapan')) {
@@ -351,6 +361,110 @@ function parseIncomeCategory(raw: string): FinanceIncomeCategoryId {
     return 'sewa_tempat_kolaborasi';
   }
   return 'pendapatan_lainnya';
+}
+
+export function parseImportedPayeeType(raw: string): ExpensePayeeType {
+  const clean = normalizeKey(raw);
+  if (!clean) return 'supplier';
+  if (
+    clean === 'individual' ||
+    clean.includes('perorangan') ||
+    clean.includes('individu') ||
+    clean.includes('pribadi') ||
+    clean.includes('personal') ||
+    clean.includes('karyawan') ||
+    clean.includes('orang')
+  ) {
+    return 'individual';
+  }
+  return 'supplier';
+}
+
+export function parseImportedPaymentTerm(raw: string): ExpensePaymentTerm {
+  const clean = normalizeKey(raw);
+  if (!clean) return 'cash_immediate';
+  if (
+    clean === 'tempo' ||
+    clean.includes('tempo') ||
+    clean.includes('hutang') ||
+    clean.includes('utang') ||
+    clean.includes('kredit') ||
+    clean.includes('termin') ||
+    clean.includes('cicil')
+  ) {
+    return 'tempo';
+  }
+  return 'cash_immediate';
+}
+
+export function parseImportedPaymentStatus(raw: string): ExpensePaymentStatus | undefined {
+  const clean = normalizeKey(raw);
+  if (!clean || clean === '-') return undefined;
+  if (
+    clean === 'unpaid' ||
+    clean.includes('belum') ||
+    clean.includes('unpaid') ||
+    clean.includes('hutang') ||
+    clean.includes('utang') ||
+    clean.includes('pending') ||
+    clean.includes('menunggu') ||
+    clean.includes('tunggak')
+  ) {
+    return 'unpaid';
+  }
+  if (
+    clean === 'paid' ||
+    clean.includes('sudah') ||
+    clean.includes('lunas') ||
+    clean.includes('terbayar') ||
+    clean.includes('dibayar') ||
+    clean.includes('paid') ||
+    clean.includes('selesai') ||
+    clean.includes('done')
+  ) {
+    return 'paid';
+  }
+  return undefined;
+}
+
+export function parseImportedFundingSource(raw: string): ExpenseFundingSource {
+  const exact = parseExpenseFundingSource(raw);
+  if (exact) return exact;
+
+  const clean = normalizeKey(raw);
+  if (!clean || clean === '-') return 'kas_cafe';
+
+  for (const src of EXPENSE_FUNDING_SOURCES) {
+    if (normalizeKey(src.id) === clean || normalizeKey(src.label) === clean) {
+      return src.id;
+    }
+  }
+
+  if (
+    clean.includes('talang') ||
+    clean.includes('reimburse') ||
+    clean.includes('rembes') ||
+    clean.includes('ditalangi')
+  ) {
+    return 'dana_talang';
+  }
+  if (
+    clean.includes('owner') ||
+    clean.includes('partner') ||
+    clean.includes('pribadi') ||
+    clean.includes('pemilik')
+  ) {
+    return 'owner_lain';
+  }
+  if (
+    clean.includes('keuntungan') ||
+    clean.includes('untung') ||
+    clean.includes('profit') ||
+    clean.includes('laba')
+  ) {
+    return 'keuntungan_cafe';
+  }
+  return 'kas_cafe';
 }
 
 function sanitizeFilePrefix(shopName?: string): string {
@@ -527,6 +641,7 @@ export function buildFinanceImportTemplatePayload(shopName?: string): ExcelExpor
       Tanggal: '2026-11-01',
       'No. Invoice': 'INV-MIG-001',
       'Kategori Pengeluaran': 'Pembelian Bahan Baku',
+      'Pihak Penerima': 'Supplier / Vendor',
       'Supplier / Penerima': 'Kopi Nusantara Roastery',
       'Nama Item / Keterangan': 'Biji Kopi House Blend Arabica',
       Qty: 2000,
@@ -539,13 +654,20 @@ export function buildFinanceImportTemplatePayload(shopName?: string): ExcelExpor
       'Biaya Layanan': 0,
       Channel: 'Offline',
       'Nama Marketplace': '',
+      'Sistem Pembayaran': 'Langsung Lunas',
+      'Status Pembayaran': 'Sudah Dibayar',
+      'Sumber Pembayaran': 'Kas Cafe',
+      'Dibayarkan Oleh': 'Neny Andrika',
+      'Jatuh Tempo': '',
+      'Tanggal Pelunasan': '2026-11-01',
       'Metode Pembayaran': 'Transfer Bank',
-      Catatan: 'Migrasi pembelian bahan baku awal bulan',
+      Catatan: 'Migrasi pembelian bahan baku awal bulan dari Kas Cafe',
     },
     {
       Tanggal: '2026-11-02',
       'No. Invoice': 'INV-MIG-002',
       'Kategori Pengeluaran': 'Kemasan & Perlengkapan',
+      'Pihak Penerima': 'Supplier / Vendor',
       'Supplier / Penerima': 'Toko Packaging Jaya (Shopee)',
       'Nama Item / Keterangan': 'Cup Plastik 16oz + Tutup',
       Qty: 500,
@@ -558,13 +680,20 @@ export function buildFinanceImportTemplatePayload(shopName?: string): ExcelExpor
       'Biaya Layanan': 2000,
       Channel: 'Marketplace',
       'Nama Marketplace': 'Shopee',
+      'Sistem Pembayaran': 'Langsung Lunas',
+      'Status Pembayaran': 'Sudah Dibayar',
+      'Sumber Pembayaran': 'Dana Talang',
+      'Dibayarkan Oleh': 'Pak Budi (Owner)',
+      'Jatuh Tempo': '',
+      'Tanggal Pelunasan': '2026-11-02',
       'Metode Pembayaran': 'QRIS',
-      Catatan: 'Contoh pembelian via marketplace dengan diskon & ongkir',
+      Catatan: 'Contoh pembelian marketplace ditalangi terlebih dahulu (Dana Talang)',
     },
     {
       Tanggal: '2026-11-05',
       'No. Invoice': 'EXP-MIG-003',
       'Kategori Pengeluaran': 'Listrik, Air & Internet',
+      'Pihak Penerima': 'Supplier / Vendor',
       'Supplier / Penerima': 'PLN & Biznet Fiber',
       'Nama Item / Keterangan': 'Tagihan Listrik & WiFi Kedai Bulan Nov',
       Qty: 1,
@@ -577,8 +706,40 @@ export function buildFinanceImportTemplatePayload(shopName?: string): ExcelExpor
       'Biaya Layanan': 0,
       Channel: 'Offline',
       'Nama Marketplace': '',
+      'Sistem Pembayaran': 'Langsung Lunas',
+      'Status Pembayaran': 'Sudah Dibayar',
+      'Sumber Pembayaran': 'Keuntungan Cafe',
+      'Dibayarkan Oleh': 'Neny Andrika',
+      'Jatuh Tempo': '',
+      'Tanggal Pelunasan': '2026-11-05',
       'Metode Pembayaran': 'Transfer Bank',
-      Catatan: 'Biaya operasional rutin',
+      Catatan: 'Biaya operasional rutin dibayar dari Keuntungan Cafe',
+    },
+    {
+      Tanggal: '2026-11-08',
+      'No. Invoice': 'EXP-MIG-004',
+      'Kategori Pengeluaran': 'Perawatan Mesin',
+      'Pihak Penerima': 'Perorangan',
+      'Supplier / Penerima': 'Pak Hendra (Teknisi Mesin Espresso)',
+      'Nama Item / Keterangan': 'Servis Rutin & Ganti Gasket Grouphead',
+      Qty: 1,
+      Satuan: 'paket',
+      'Harga Satuan': 650000,
+      'Total Biaya': 650000,
+      'Diskon Item': 0,
+      'Voucher Marketplace': 0,
+      Ongkir: 0,
+      'Biaya Layanan': 0,
+      Channel: 'Offline',
+      'Nama Marketplace': '',
+      'Sistem Pembayaran': 'Tempo',
+      'Status Pembayaran': 'Belum Dibayar',
+      'Sumber Pembayaran': 'Owner Lain',
+      'Dibayarkan Oleh': 'Partner Owner',
+      'Jatuh Tempo': '2026-11-22',
+      'Tanggal Pelunasan': '',
+      'Metode Pembayaran': 'Transfer Bank',
+      Catatan: 'Contoh tagihan tempo perorangan belum dibayar',
     },
   ];
 
@@ -621,11 +782,50 @@ export function buildFinanceImportTemplatePayload(shopName?: string): ExcelExpor
     },
     {
       Sheet: 'Pengeluaran_Pembelian',
+      Kolom: 'Pihak Penerima',
+      Wajib: 'Opsional',
+      Nilai_Didukung: 'Supplier / Vendor | Perorangan',
+      Keterangan: 'Menandai apakah pengeluaran dibayarkan ke supplier/toko atau ke perorangan. Default: Supplier / Vendor.',
+    },
+    {
+      Sheet: 'Pengeluaran_Pembelian',
       Kolom: 'Qty, Harga Satuan, Total Biaya',
       Wajib: 'Ya',
       Nilai_Didukung: 'Angka positif (Rp)',
       Keterangan:
         'Boleh isi Qty + Harga Satuan, atau langsung isi Total Biaya (sistem otomatis menghitung harga satuan jika dikosongkan).',
+    },
+    {
+      Sheet: 'Pengeluaran_Pembelian',
+      Kolom: 'Sistem Pembayaran & Jatuh Tempo',
+      Wajib: 'Opsional',
+      Nilai_Didukung: 'Sistem: Langsung Lunas | Tempo · Jatuh Tempo: YYYY-MM-DD (opsional)',
+      Keterangan:
+        'Gunakan "Tempo" untuk pengeluaran bertempo/hutang dan isi kolom "Jatuh Tempo" (misal 2026-11-22). Jika kosong, default: Langsung Lunas.',
+    },
+    {
+      Sheet: 'Pengeluaran_Pembelian',
+      Kolom: 'Status Pembayaran',
+      Wajib: 'Opsional',
+      Nilai_Didukung: 'Sudah Dibayar | Belum Dibayar (juga mendukung: Lunas | Belum Lunas)',
+      Keterangan:
+        'Menandai apakah transaksi sudah dibayarkan atau masih belum dibayar. Jika kosong: Tempo tanpa Tanggal Pelunasan otomatis Belum Dibayar, selain itu Sudah Dibayar.',
+    },
+    {
+      Sheet: 'Pengeluaran_Pembelian',
+      Kolom: 'Sumber Pembayaran',
+      Wajib: 'Opsional',
+      Nilai_Didukung: EXPENSE_FUNDING_SOURCES.map((s) => s.label).join(' | '),
+      Keterangan:
+        'Sumber dana pembayaran: Kas Cafe, Dana Talang, Owner Lain, atau Keuntungan Cafe. Default: Kas Cafe jika dikosongkan.',
+    },
+    {
+      Sheet: 'Pengeluaran_Pembelian',
+      Kolom: 'Dibayarkan Oleh & Tanggal Pelunasan',
+      Wajib: 'Opsional',
+      Nilai_Didukung: 'Dibayarkan Oleh: Nama orang/owner/kasir · Tanggal Pelunasan: YYYY-MM-DD',
+      Keterangan:
+        'Nama pihak yang membayarkan atau menalangi pengeluaran (misal: Neny Andrika, Pak Budi). Jika kosong saat Sudah Dibayar, otomatis memakai nama akun pengimport.',
     },
     {
       Sheet: 'Pengeluaran_Pembelian',
@@ -663,7 +863,7 @@ export function buildFinanceImportTemplatePayload(shopName?: string): ExcelExpor
     fileName: `Template_Import_Keuangan_${prefix}.xlsx`,
     recordCount: expenseSampleRows.length + incomeSampleRows.length,
     summaryText:
-      'Template Excel migrasi keuangan (3 sheet: Pengeluaran_Pembelian, Pemasukan_Non_Penjualan, Panduan_Pengisian).',
+      'Template Excel migrasi keuangan terbaru (Status Pembayaran, Sumber Pembayaran, Dibayarkan Oleh, Tempo, & Pemasukan).',
     sheets: [
       { name: 'Pengeluaran_Pembelian', rows: expenseSampleRows },
       { name: 'Pemasukan_Non_Penjualan', rows: incomeSampleRows },
@@ -957,7 +1157,9 @@ function classifyFinanceSheet(sheet: ParsedWorksheet): 'expense' | 'income' | 'i
     headerStr.includes('no invoice') ||
     headerStr.includes('supplier') ||
     headerStr.includes('kategori pengeluaran') ||
-    headerStr.includes('total biaya')
+    headerStr.includes('total biaya') ||
+    headerStr.includes('sumber pembayaran') ||
+    headerStr.includes('dibayarkan oleh')
   ) {
     return 'expense';
   }
@@ -1059,8 +1261,15 @@ export function parseFinanceWorkbook(
     invoiceNumber: string;
     purchaseDateIso: string;
     expenseCategory: ExpenseCategoryId;
+    payeeType: ExpensePayeeType;
     supplierName: string;
     paymentMethod: ExpensePaymentMethod;
+    paymentTerm: ExpensePaymentTerm;
+    paymentStatus: ExpensePaymentStatus;
+    paymentSource: ExpenseFundingSource;
+    paidByName?: string;
+    dueDateIso?: string;
+    paidAtIso?: string;
     channel: PurchaseChannel;
     marketplaceName?: string;
     voucherDiscount: number;
@@ -1080,22 +1289,43 @@ export function parseFinanceWorkbook(
     totalExpenseRows += sheet.rows.length;
     sheet.rows.forEach((row, idx) => {
       const v = row.values;
-      const rawDate = getField(v, ['Tanggal', 'Tanggal Pembelian', 'Date']);
+      const rawDate = getField(v, ['Tanggal', 'Tanggal & Jam', 'Tanggal Pembelian', 'Date']);
       const rawInvoice = getField(v, ['No. Invoice', 'No Invoice', 'Invoice', 'Nomor Invoice', 'Faktur']);
       const rawCategory = getField(v, ['Kategori Pengeluaran', 'Kategori', 'Category']);
+      const rawPayeeType = getField(v, ['Pihak Penerima', 'Tipe Pihak Penerima', 'Tipe Penerima', 'Payee Type']);
       const rawSupplier = getField(v, ['Supplier / Penerima', 'Supplier', 'Vendor', 'Penerima', 'Toko']);
-      const rawItemName = getField(v, ['Nama Item / Keterangan', 'Nama Item', 'Item', 'Keterangan', 'Deskripsi']);
+      const rawItemName = getField(v, ['Nama Item / Keterangan', 'Nama Item / Deskripsi', 'Nama Item', 'Item', 'Keterangan', 'Deskripsi']);
       const rawQty = getField(v, ['Qty', 'Jumlah', 'Quantity']);
       const rawUnit = getField(v, ['Satuan', 'Unit']);
       const rawUnitPrice = getField(v, ['Harga Satuan', 'Harga Satuan (Rp)', 'Harga']);
-      const rawTotal = getField(v, ['Total Biaya', 'Total Biaya (Rp)', 'Total', 'Total (Rp)', 'Nominal', 'Subtotal']);
-      const rawItemDiscount = getField(v, ['Diskon Item', 'Diskon Produk', 'Diskon', 'Diskon (Rp)']);
-      const rawVoucher = getField(v, ['Voucher Marketplace', 'Voucher', 'Diskon Voucher']);
-      const rawShipping = getField(v, ['Ongkir', 'Ongkos Kirim', 'Biaya Kirim']);
-      const rawService = getField(v, ['Biaya Layanan', 'Admin', 'Biaya Admin']);
-      const rawChannel = getField(v, ['Channel', 'Kanal', 'Tipe Pembelian']);
+      const rawTotal = getField(v, [
+        'Total Biaya',
+        'Total Biaya (Rp)',
+        'Total Netto Dibayar (Rp)',
+        'Total',
+        'Total (Rp)',
+        'Nominal',
+        'Subtotal',
+      ]);
+      const rawItemDiscount = getField(v, ['Diskon Item', 'Diskon Produk', 'Diskon Produk (Rp)', 'Diskon', 'Diskon (Rp)']);
+      const rawVoucher = getField(v, ['Voucher Marketplace', 'Voucher Marketplace (Rp)', 'Voucher', 'Diskon Voucher']);
+      const rawShipping = getField(v, ['Ongkir', 'Ongkos Kirim', 'Ongkos Kirim (Rp)', 'Biaya Kirim']);
+      const rawService = getField(v, ['Biaya Layanan', 'Biaya Layanan (Rp)', 'Admin', 'Biaya Admin']);
+      const rawChannel = getField(v, ['Channel', 'Channel Pembelian', 'Kanal', 'Tipe Pembelian']);
       const rawMarketplace = getField(v, ['Nama Marketplace', 'Marketplace', 'Platform']);
-      const rawPayment = getField(v, ['Metode Pembayaran', 'Pembayaran', 'Payment']);
+      const rawPayment = getField(v, ['Metode Pembayaran', 'Metode Bayar', 'Pembayaran', 'Payment']);
+      const rawPaymentTerm = getField(v, ['Sistem Pembayaran', 'Tipe Pembayaran', 'Termin', 'Payment Term']);
+      const rawPaymentStatus = getField(v, ['Status Pembayaran', 'Status Bayar', 'Status', 'Payment Status']);
+      const rawPaymentSource = getField(v, [
+        'Sumber Pembayaran',
+        'Sumber Pembayaran / Dana',
+        'Sumber Dana',
+        'Funding Source',
+        'Payment Source',
+      ]);
+      const rawPaidBy = getField(v, ['Dibayarkan Oleh', 'Pembayar', 'Yang Membayar', 'Paid By']);
+      const rawDueDate = getField(v, ['Jatuh Tempo', 'Tanggal Jatuh Tempo', 'Due Date']);
+      const rawPaidAt = getField(v, ['Tanggal Pelunasan', 'Tanggal Bayar', 'Tanggal Dibayar', 'Paid At']);
       const rawNotes = getField(v, ['Catatan', 'Notes']);
 
       if (!rawDate && !rawSupplier && !rawItemName && !rawTotal) return;
@@ -1223,13 +1453,70 @@ export function parseFinanceWorkbook(
           ? 'marketplace'
           : 'offline';
 
+      const cleanDueRaw = rawDueDate && rawDueDate !== '-' ? rawDueDate : '';
+      let parsedDueDateIso: string | undefined;
+      if (cleanDueRaw) {
+        const dueIso = parseFlexibleDateToIso(cleanDueRaw);
+        if (!dueIso) {
+          issues.push({
+            sheetName: sheet.name,
+            rowNumber: row.rowNumber,
+            message: `Tanggal Jatuh Tempo "${cleanDueRaw}" tidak valid. Gunakan format YYYY-MM-DD atau DD/MM/YYYY.`,
+          });
+          return;
+        }
+        parsedDueDateIso = dueIso;
+      }
+
+      const cleanPaidAtRaw = rawPaidAt && rawPaidAt !== '-' ? rawPaidAt : '';
+      let parsedPaidAtIso: string | undefined;
+      if (cleanPaidAtRaw) {
+        const paidIso = parseFlexibleDateToIso(cleanPaidAtRaw);
+        if (!paidIso) {
+          issues.push({
+            sheetName: sheet.name,
+            rowNumber: row.rowNumber,
+            message: `Tanggal Pelunasan "${cleanPaidAtRaw}" tidak valid. Gunakan format YYYY-MM-DD atau DD/MM/YYYY.`,
+          });
+          return;
+        }
+        parsedPaidAtIso = paidIso;
+      }
+
+      const payeeType = parseImportedPayeeType(rawPayeeType);
+      const parsedTermRaw = parseImportedPaymentTerm(rawPaymentTerm);
+      const parsedStatusExplicit = parseImportedPaymentStatus(rawPaymentStatus);
+      const resolvedPaymentStatus: ExpensePaymentStatus =
+        parsedStatusExplicit ??
+        (parsedTermRaw === 'tempo' && !parsedPaidAtIso ? 'unpaid' : 'paid');
+      const resolvedPaymentTerm: ExpensePaymentTerm =
+        parsedTermRaw === 'tempo' || resolvedPaymentStatus === 'unpaid' || Boolean(parsedDueDateIso)
+          ? 'tempo'
+          : 'cash_immediate';
+      const resolvedPaymentSource = parseImportedFundingSource(rawPaymentSource);
+      const cleanPaidBy = rawPaidBy && rawPaidBy !== '-' ? rawPaidBy.trim() : '';
+      const resolvedPaidByName =
+        cleanPaidBy || (resolvedPaymentStatus === 'paid' ? options.defaultRecordedByName : undefined);
+      const resolvedPaidAtIso =
+        resolvedPaymentStatus === 'paid' ? parsedPaidAtIso ?? parsedDate : undefined;
+
       const existing = purchaseGroups.get(invKey);
       if (existing) {
         existing.items.push(purchaseItem);
         existing.grossSubtotal += grossLine;
         existing.totalItemDiscount += itemDiscount;
-        if (rawNotes && !existing.notesParts.includes(rawNotes)) {
+        if (rawNotes && rawNotes !== '-' && !existing.notesParts.includes(rawNotes)) {
           existing.notesParts.push(rawNotes);
+        }
+        if (!existing.paidByName && resolvedPaidByName) {
+          existing.paidByName = resolvedPaidByName;
+        }
+        if (!existing.dueDateIso && parsedDueDateIso) {
+          existing.dueDateIso = parsedDueDateIso;
+          existing.paymentTerm = 'tempo';
+        }
+        if (existing.paymentSource === 'kas_cafe' && rawPaymentSource) {
+          existing.paymentSource = resolvedPaymentSource;
         }
         return;
       }
@@ -1238,14 +1525,21 @@ export function parseFinanceWorkbook(
         invoiceNumber: invoiceNumber.trim(),
         purchaseDateIso: parsedDate,
         expenseCategory: rowExpenseCategory,
+        payeeType,
         supplierName: rawSupplier || 'Supplier Migrasi',
         paymentMethod: parseExpensePaymentMethod(rawPayment),
+        paymentTerm: resolvedPaymentTerm,
+        paymentStatus: resolvedPaymentStatus,
+        paymentSource: resolvedPaymentSource,
+        paidByName: resolvedPaidByName,
+        dueDateIso: parsedDueDateIso,
+        paidAtIso: resolvedPaidAtIso,
         channel,
         marketplaceName: channel === 'marketplace' ? rawMarketplace || 'Marketplace' : undefined,
         voucherDiscount: Math.max(0, Math.round(parseFlexibleNumber(rawVoucher))),
         shippingCost: Math.max(0, Math.round(parseFlexibleNumber(rawShipping))),
         serviceFee: Math.max(0, Math.round(parseFlexibleNumber(rawService))),
-        notesParts: rawNotes ? [rawNotes] : [],
+        notesParts: rawNotes && rawNotes !== '-' ? [rawNotes] : [],
         items: [purchaseItem],
         grossSubtotal: grossLine,
         totalItemDiscount: itemDiscount,
@@ -1266,9 +1560,17 @@ export function parseFinanceWorkbook(
       id: `imp-po-${Date.now()}-${pSeq}-${Math.random().toString(36).slice(2, 6)}`,
       expense_category: grp.expenseCategory,
       supplier_name: grp.supplierName,
+      payee_type: grp.payeeType,
       invoice_number: grp.invoiceNumber,
       total_cost: finalTotalCost,
       payment_method: grp.paymentMethod,
+      payment_term: grp.paymentTerm,
+      payment_status: grp.paymentStatus,
+      payment_source: grp.paymentSource,
+      due_date: grp.dueDateIso,
+      paid_at: grp.paidAtIso,
+      paid_by_name: grp.paidByName,
+      settlement_payment_method: grp.paymentStatus === 'paid' ? grp.paymentMethod : undefined,
       purchase_channel: grp.channel,
       marketplace_name: grp.marketplaceName,
       subtotal_before_discount: grp.grossSubtotal,

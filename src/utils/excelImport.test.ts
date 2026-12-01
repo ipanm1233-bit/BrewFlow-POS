@@ -12,6 +12,10 @@ import {
   parseFinanceWorkbook,
   parseFlexibleDateToIso,
   parseFlexibleNumber,
+  parseImportedFundingSource,
+  parseImportedPayeeType,
+  parseImportedPaymentStatus,
+  parseImportedPaymentTerm,
   parseOrdersWorkbook,
 } from './excelImport';
 
@@ -135,20 +139,51 @@ test('Finance import template round-trips BOTH Pengeluaran_Pembelian and Pemasuk
   });
 
   assert.equal(parsed.issues.length, 0);
-  assert.equal(parsed.purchases.length, 3);
+  assert.equal(parsed.purchases.length, 4);
   assert.equal(parsed.incomes.length, 2);
 
-  // Verify marketplace discounts, voucher, shipping, service fee on INV-MIG-002
+  // Verify INV-MIG-001 (Kas Cafe, Sudah Dibayar, Langsung Lunas, Supplier)
+  const p1 = parsed.purchases.find((p) => p.invoice_number === 'INV-MIG-001');
+  assert.ok(p1);
+  assert.equal(p1.payee_type, 'supplier');
+  assert.equal(p1.payment_term, 'cash_immediate');
+  assert.equal(p1.payment_status, 'paid');
+  assert.equal(p1.payment_source, 'kas_cafe');
+  assert.equal(p1.paid_by_name, 'Neny Andrika');
+
+  // Verify marketplace discounts, voucher, shipping, service fee & Dana Talang on INV-MIG-002
   const mpPurchase = parsed.purchases.find((p) => p.invoice_number === 'INV-MIG-002');
   assert.ok(mpPurchase);
   assert.equal(mpPurchase.purchase_channel, 'marketplace');
   assert.equal(mpPurchase.marketplace_name, 'Shopee');
+  assert.equal(mpPurchase.payment_source, 'dana_talang');
+  assert.equal(mpPurchase.payment_status, 'paid');
+  assert.equal(mpPurchase.paid_by_name, 'Pak Budi (Owner)');
   assert.equal(mpPurchase.total_item_discount, 25000);
   assert.equal(mpPurchase.marketplace_voucher_discount, 15000);
   assert.equal(mpPurchase.shipping_cost, 18000);
   assert.equal(mpPurchase.service_fee, 2000);
   // net line 450000 - voucher 15000 + ongkir 18000 + admin 2000 = 455000
   assert.equal(mpPurchase.total_cost, 455000);
+
+  // Verify EXP-MIG-003 (Keuntungan Cafe)
+  const p3 = parsed.purchases.find((p) => p.invoice_number === 'EXP-MIG-003');
+  assert.ok(p3);
+  assert.equal(p3.payment_source, 'keuntungan_cafe');
+  assert.equal(p3.payment_status, 'paid');
+
+  // Verify EXP-MIG-004 (Perorangan, Tempo, Belum Dibayar, Owner Lain, Jatuh Tempo, Perawatan Mesin)
+  const p4 = parsed.purchases.find((p) => p.invoice_number === 'EXP-MIG-004');
+  assert.ok(p4);
+  assert.equal(p4.expense_category, 'perawatan_mesin');
+  assert.equal(p4.items[0].inventory_item_id, null);
+  assert.equal(p4.payee_type, 'individual');
+  assert.equal(p4.payment_term, 'tempo');
+  assert.equal(p4.payment_status, 'unpaid');
+  assert.equal(p4.payment_source, 'owner_lain');
+  assert.equal(p4.paid_by_name, 'Partner Owner');
+  assert.ok(p4.due_date && p4.due_date.startsWith('2026-11-22'));
+  assert.equal(p4.paid_at, undefined);
 
   // Verify non-sales income categories and totals
   assert.equal(parsed.totalIncomeAmount, 17500000);
@@ -248,4 +283,90 @@ test('Finance import into empty inventory creates raw_material and packaging ite
   assert.equal(po1?.items[0].inventory_item_id, rawItem.id);
   assert.equal(po3?.items[0].inventory_item_id, rawItem.id);
   assert.equal(poListrik?.items[0].inventory_item_id, null);
+
+  // Legacy spreadsheet without new columns defaults cleanly to supplier / paid / kas_cafe
+  assert.equal(po1?.payee_type, 'supplier');
+  assert.equal(po1?.payment_term, 'cash_immediate');
+  assert.equal(po1?.payment_status, 'paid');
+  assert.equal(po1?.payment_source, 'kas_cafe');
+  assert.equal(po1?.paid_by_name, 'Owner BrewFlow');
+});
+
+test('Finance import parsers handle Indonesian/English funding source, status, payee, and tempo aliases accurately', () => {
+  assert.equal(parseImportedFundingSource('Dana Talang'), 'dana_talang');
+  assert.equal(parseImportedFundingSource('talangan pribadi'), 'dana_talang');
+  assert.equal(parseImportedFundingSource('reimburse kasir'), 'dana_talang');
+  assert.equal(parseImportedFundingSource('Owner Lain'), 'owner_lain');
+  assert.equal(parseImportedFundingSource('Dana Partner'), 'owner_lain');
+  assert.equal(parseImportedFundingSource('Keuntungan Caffee'), 'keuntungan_cafe');
+  assert.equal(parseImportedFundingSource('Profit / Laba Cafe'), 'keuntungan_cafe');
+  assert.equal(parseImportedFundingSource('Kas Caffee'), 'kas_cafe');
+  assert.equal(parseImportedFundingSource(''), 'kas_cafe');
+
+  assert.equal(parseImportedPaymentStatus('Sudah Dibayar'), 'paid');
+  assert.equal(parseImportedPaymentStatus('Lunas'), 'paid');
+  assert.equal(parseImportedPaymentStatus('Belum Dibayar'), 'unpaid');
+  assert.equal(parseImportedPaymentStatus('Belum Lunas'), 'unpaid');
+  assert.equal(parseImportedPaymentStatus(''), undefined);
+
+  assert.equal(parseImportedPayeeType('Perorangan'), 'individual');
+  assert.equal(parseImportedPayeeType('Supplier / Vendor'), 'supplier');
+  assert.equal(parseImportedPaymentTerm('Tempo (Hutang)'), 'tempo');
+  assert.equal(parseImportedPaymentTerm('Langsung Lunas'), 'cash_immediate');
+});
+
+test('Finance import validates invalid Jatuh Tempo date and infers unpaid status for Tempo without payment date', async () => {
+  const bytes = buildXlsxBytes([
+    {
+      name: 'Pengeluaran_Pembelian',
+      rows: [
+        {
+          Tanggal: '2026-11-10',
+          'No. Invoice': 'EXP-TEMPO-AUTO',
+          'Kategori Pengeluaran': 'Pembelian Bahan Baku',
+          'Supplier / Penerima': 'Supplier Susu Segar',
+          'Nama Item / Keterangan': 'Susu Fresh Milk 1L',
+          Qty: 10,
+          Satuan: 'liter',
+          'Total Biaya': 350000,
+          'Sistem Pembayaran': 'Tempo',
+          'Sumber Dana': 'Talangan',
+          'Dibayarkan Oleh': 'Pak Hendra',
+          'Jatuh Tempo': '2026-11-25',
+        },
+        {
+          Tanggal: '2026-11-11',
+          'No. Invoice': 'EXP-BAD-DUE',
+          'Kategori Pengeluaran': 'Biaya Lain-lain',
+          'Supplier / Penerima': 'Vendor AC',
+          'Nama Item / Keterangan': 'Cuci AC',
+          Qty: 1,
+          Satuan: 'unit',
+          'Total Biaya': 150000,
+          'Jatuh Tempo': 'bukan-tanggal',
+        },
+      ],
+    },
+  ]);
+
+  const workbook = await parseXlsxBytes(bytes);
+  const parsed = parseFinanceWorkbook(workbook, {
+    existingInvoiceNumbers: [],
+    existingIncomeRefs: [],
+    inventory: [],
+    defaultRecordedByName: 'Neny Andrika',
+  });
+
+  assert.equal(parsed.purchases.length, 1);
+  assert.equal(parsed.issues.length, 1);
+  assert.equal(parsed.issues[0].rowNumber, 3);
+  assert.match(parsed.issues[0].message, /Jatuh Tempo/i);
+
+  const po = parsed.purchases[0];
+  assert.equal(po.invoice_number, 'EXP-TEMPO-AUTO');
+  assert.equal(po.payment_term, 'tempo');
+  assert.equal(po.payment_status, 'unpaid');
+  assert.equal(po.payment_source, 'dana_talang');
+  assert.equal(po.paid_by_name, 'Pak Hendra');
+  assert.ok(po.due_date && po.due_date.startsWith('2026-11-25'));
 });

@@ -21,10 +21,25 @@ import {
   type OrdersImportParseResult,
 } from '../../utils/excelImport';
 import { getExpenseCategoryLabel } from '../../utils/expenseCategories';
+import {
+  calculateFundingSourceSummary,
+  getFundingSourceLabel,
+  getPaymentStatusLabel,
+  resolvePurchasePaymentSource,
+  resolvePurchasePaymentStatus,
+} from '../../utils/expenseTempo';
 import { getFinanceIncomeCategoryLabel } from '../../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { parseSpreadsheetFile } from '../../utils/ooxmlReader';
+import type { ExpenseFundingSource } from '../../types';
 import { ModalPortal } from './ModalPortal';
+
+const PREVIEW_FUNDING_BADGE_STYLES: Record<ExpenseFundingSource, string> = {
+  kas_cafe: 'border-[#E5E7EB] bg-[#F4F6F5] text-[#1A2E26]',
+  dana_talang: 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]',
+  owner_lain: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]',
+  keuntungan_cafe: 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]',
+};
 
 export interface ExcelImportModalProps {
   mode: 'orders' | 'finance';
@@ -300,7 +315,7 @@ export function ExcelImportModal({
                     <p className="mt-1 text-xs leading-relaxed text-[#6B7280]">
                       {mode === 'orders'
                         ? 'Template berisi 2 sheet: "Data_Pesanan" (lengkap dengan contoh pesanan multi-item) dan "Panduan_Pengisian" yang menjelaskan format setiap kolom.'
-                        : 'Template berisi 3 sheet: "Pengeluaran_Pembelian" (mendukung diskon & marketplace), "Pemasukan_Non_Penjualan" (modal/investor/lainnya), dan "Panduan_Pengisian".'}
+                        : 'Template berisi 3 sheet: "Pengeluaran_Pembelian" (sudah mencakup Status Pembayaran, Sumber Pembayaran, Dibayarkan Oleh, Tempo/Jatuh Tempo, & diskon marketplace), "Pemasukan_Non_Penjualan", dan "Panduan_Pengisian".'}
                     </p>
                   </div>
                   <button
@@ -595,45 +610,123 @@ export function ExcelImportModal({
                     </label>
                   )}
 
-                  {financePreview.purchases.length > 0 && (
-                    <div className="overflow-hidden rounded-xl border border-[#E5E7EB]">
-                      <div className="border-b border-[#E5E7EB] bg-[#F4F6F5] px-3.5 py-2 text-[11px] font-semibold text-[#1A2E26]">
-                        Pratinjau Pengeluaran &amp; Pembelian (
-                        {Math.min(5, financePreview.purchases.length)} dari{' '}
-                        {financePreview.purchases.length})
-                      </div>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                          <thead>
-                            <tr className="border-b border-[#E5E7EB] bg-[#FFFFFF] text-[11px] text-[#6B7280]">
-                              <th className="px-3 py-2 font-semibold">No. Invoice</th>
-                              <th className="px-3 py-2 font-semibold">Supplier · Kategori</th>
-                              <th className="px-3 py-2 text-right font-semibold">Total Netto</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-[#E5E7EB]">
-                            {financePreview.purchases.slice(0, 5).map((po) => (
-                              <tr key={po.id}>
-                                <td className="px-3 py-2 font-mono text-[11px] font-semibold text-[#1A2E26]">
-                                  {po.invoice_number}
-                                </td>
-                                <td className="px-3 py-2 text-[11px] text-[#1A2E26]">
-                                  <span className="font-medium">{po.supplier_name}</span>
-                                  <span className="text-[#6B7280]">
-                                    {' '}
-                                    · {getExpenseCategoryLabel(po.expense_category)}
+                  {financePreview.purchases.length > 0 && (() => {
+                    const sourceSummary = calculateFundingSourceSummary(financePreview.purchases);
+                    const activeSources = sourceSummary.ordered.filter((b) => b.count > 0);
+                    return (
+                      <>
+                        <div
+                          data-testid="finance-import-payment-summary"
+                          className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3 text-[11px]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-[#1A2E26]">
+                              Ringkasan Status &amp; Sumber Pembayaran
+                            </span>
+                            <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                              <span className="font-semibold text-[#109A58]">
+                                Sudah Dibayar: {sourceSummary.totalPaidCount}
+                              </span>
+                              <span className="text-[#D1D5DB]">·</span>
+                              <span
+                                className={
+                                  sourceSummary.totalUnpaidCount > 0
+                                    ? 'font-semibold text-[#B45309]'
+                                    : 'text-[#6B7280]'
+                                }
+                              >
+                                Belum Dibayar: {sourceSummary.totalUnpaidCount}
+                                {sourceSummary.totalUnpaidCount > 0
+                                  ? ` (${formatRupiah(sourceSummary.totalUnpaidAmount)})`
+                                  : ''}
+                              </span>
+                            </div>
+                          </div>
+                          {activeSources.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {activeSources.map((bucket) => (
+                                <span
+                                  key={bucket.source}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${PREVIEW_FUNDING_BADGE_STYLES[bucket.source]}`}
+                                >
+                                  <span>{bucket.label}:</span>
+                                  <span>
+                                    {bucket.count} trx ({formatRupiah(bucket.total)})
                                   </span>
-                                </td>
-                                <td className="px-3 py-2 text-right text-[11px] font-bold text-[#1A2E26] tabular-nums">
-                                  {formatRupiah(po.total_cost)}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="overflow-hidden rounded-xl border border-[#E5E7EB]">
+                          <div className="border-b border-[#E5E7EB] bg-[#F4F6F5] px-3.5 py-2 text-[11px] font-semibold text-[#1A2E26]">
+                            Pratinjau Pengeluaran &amp; Pembelian (
+                            {Math.min(5, financePreview.purchases.length)} dari{' '}
+                            {financePreview.purchases.length})
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs">
+                              <thead>
+                                <tr className="border-b border-[#E5E7EB] bg-[#FFFFFF] text-[11px] text-[#6B7280]">
+                                  <th className="px-3 py-2 font-semibold">No. Invoice</th>
+                                  <th className="px-3 py-2 font-semibold">Penerima · Kategori</th>
+                                  <th className="px-3 py-2 font-semibold">Status, Sumber &amp; Pembayar</th>
+                                  <th className="px-3 py-2 text-right font-semibold">Total Netto</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#E5E7EB]">
+                                {financePreview.purchases.slice(0, 5).map((po) => {
+                                  const status = resolvePurchasePaymentStatus(po);
+                                  const source = resolvePurchasePaymentSource(po);
+                                  const payer = po.paid_by_name?.trim();
+                                  return (
+                                    <tr key={po.id}>
+                                      <td className="px-3 py-2 font-mono text-[11px] font-semibold text-[#1A2E26] whitespace-nowrap">
+                                        {po.invoice_number}
+                                      </td>
+                                      <td className="px-3 py-2 text-[11px] text-[#1A2E26]">
+                                        <div className="font-medium">{po.supplier_name}</div>
+                                        <div className="text-[10px] text-[#6B7280]">
+                                          {getExpenseCategoryLabel(po.expense_category)}
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-2 text-[11px]">
+                                        <div className="flex flex-wrap items-center gap-1">
+                                          <span
+                                            className={`font-semibold ${
+                                              status === 'unpaid'
+                                                ? 'text-[#B45309]'
+                                                : 'text-[#109A58]'
+                                            }`}
+                                          >
+                                            {getPaymentStatusLabel(status)}
+                                          </span>
+                                          <span
+                                            className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${PREVIEW_FUNDING_BADGE_STYLES[source]}`}
+                                          >
+                                            {getFundingSourceLabel(source)}
+                                          </span>
+                                        </div>
+                                        {payer && (
+                                          <div className="mt-0.5 text-[10px] text-[#4B5563]">
+                                            Oleh: <strong className="text-[#1A2E26]">{payer}</strong>
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 text-right text-[11px] font-bold text-[#1A2E26] tabular-nums whitespace-nowrap">
+                                        {formatRupiah(po.total_cost)}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   {financePreview.incomes.length > 0 && (
                     <div className="overflow-hidden rounded-xl border border-[#E5E7EB]">
