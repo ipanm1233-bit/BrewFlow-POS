@@ -18,6 +18,10 @@ import {
   isNotificationVisibleForRole,
   shouldAlertDeviceForNotification,
 } from '../../utils/operationalNotifications';
+import {
+  DEFAULT_PERIODIC_RECAP_HOURS,
+  isPeriodicRecapDue,
+} from '../../utils/whatsappRecap';
 
 const PUSH_PROMPT_DISMISSED_KEY = 'brewflow_push_prompt_dismissed_v1';
 
@@ -41,11 +45,14 @@ export function NotificationWatcher() {
     isLocallyDispatchedNotification,
     refreshOpnameWatcher,
     sendWhatsAppMessage,
+    lastPeriodicRecapAt,
+    sendPeriodicRecapWhatsApp,
   } = useStore();
 
   const liveSupabaseEnabled = authMode === 'supabase';
   const notifiedScheduleIdsRef = useRef<Set<string>>(new Set());
   const notifiedLowStockSignatureRef = useRef<string>('');
+  const recapInFlightRef = useRef<boolean>(false);
   const seenNotificationIdsRef = useRef<Set<string> | null>(null);
   const lastUserKeyRef = useRef<string | null>(null);
   const [liveToast, setLiveToast] = useState<AppNotification | null>(null);
@@ -201,6 +208,52 @@ export function NotificationWatcher() {
     settings.whatsappManagerPhone,
     liveSupabaseEnabled,
     sendWhatsAppMessage,
+  ]);
+
+  // Automatic 5-hour periodic WhatsApp recap (orders & expenses) to Owner while app is open
+  useEffect(() => {
+    if (!user || user.role === 'cashier') return;
+    if (!settings.whatsappAutoPeriodicRecap) return;
+    if (!settings.whatsappOwnerPhone?.trim()) return;
+
+    const intervalHours = Math.max(
+      1,
+      Math.round(Number(settings.whatsappPeriodicRecapHours) || DEFAULT_PERIODIC_RECAP_HOURS)
+    );
+
+    const checkAndSendRecap = () => {
+      if (recapInFlightRef.current) return;
+      const isDue = isPeriodicRecapDue({
+        lastSentAtIso: lastPeriodicRecapAt,
+        intervalHours,
+      });
+      if (!isDue) return;
+
+      recapInFlightRef.current = true;
+      void sendPeriodicRecapWhatsApp({
+        enableSupabaseSync: liveSupabaseEnabled,
+        isManual: false,
+      }).finally(() => {
+        recapInFlightRef.current = false;
+      });
+    };
+
+    // Wait 15s after login/mount so initial Supabase hydration finishes before computing totals
+    const initialTimer = window.setTimeout(checkAndSendRecap, 15_000);
+    const pollId = window.setInterval(checkAndSendRecap, 60_000);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(pollId);
+    };
+  }, [
+    user,
+    lastPeriodicRecapAt,
+    liveSupabaseEnabled,
+    sendPeriodicRecapWhatsApp,
+    settings.whatsappAutoPeriodicRecap,
+    settings.whatsappOwnerPhone,
+    settings.whatsappPeriodicRecapHours,
   ]);
 
   const handleEnableDeviceNotifications = async () => {

@@ -37,6 +37,10 @@ const EVENT_TYPE_LABELS: Record<WhatsAppEventType, string> = {
   low_stock_alert: 'Alert Stok Menipis',
   pos_receipt: 'Struk Digital POS',
   opname_report: 'Laporan Opname Owner',
+  shift_started: 'Mulai Shift Kasir',
+  shift_ended: 'Akhiri Shift Kasir',
+  restock_request: 'Pengajuan Restock',
+  periodic_recap: 'Rekap 5 Jam (Pesanan & Pengeluaran)',
   test_message: 'Tes Koneksi',
 };
 
@@ -47,11 +51,13 @@ export function SettingsPage() {
     opnameSchedules,
     dueOpnameSchedules,
     whatsappLogs,
+    lastPeriodicRecapAt,
     updateSettings,
     addOpnameSchedule,
     toggleOpnameSchedule,
     deleteOpnameSchedule,
     sendWhatsAppMessage,
+    sendPeriodicRecapWhatsApp,
   } = useStore();
   const liveSupabaseEnabled = authMode === 'supabase';
 
@@ -108,8 +114,18 @@ export function SettingsPage() {
   const [waOwner, setWaOwner] = useState(settings.whatsappOwnerPhone ?? '');
   const [waManager, setWaManager] = useState(settings.whatsappManagerPhone ?? '');
   const [sendingTestWa, setSendingTestWa] = useState(false);
+  const [sendingRecapWa, setSendingRecapWa] = useState(false);
 
   const [savedToast, setSavedToast] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (settings.whatsappOwnerPhone) {
+      setWaOwner((prev) => prev || settings.whatsappOwnerPhone);
+    }
+    if (settings.whatsappManagerPhone) {
+      setWaManager((prev) => prev || settings.whatsappManagerPhone);
+    }
+  }, [settings.whatsappOwnerPhone, settings.whatsappManagerPhone]);
 
   // RBAC: Manager can access 'store'; only Owner can access 'schedule' and 'whatsapp'
   const effectiveTab =
@@ -1089,23 +1105,133 @@ export function SettingsPage() {
                 />
                 <span>Kirim struk digital &amp; ringkasan poin member setelah pembayaran POS</span>
               </label>
+
+              <label className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  data-testid="wa-toggle-shift-alert"
+                  checked={settings.whatsappAutoShiftAlert}
+                  onChange={(e) =>
+                    void updateSettings(
+                      { whatsappAutoShiftAlert: e.target.checked },
+                      liveSupabaseEnabled
+                    )
+                  }
+                  className="h-4 w-4 accent-[#109A58]"
+                />
+                <span>
+                  Kirim notifikasi WhatsApp ke Owner saat kasir klik <strong>Mulai Shift</strong>{' '}
+                  atau <strong>Akhiri Shift</strong>
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  data-testid="wa-toggle-restock-request"
+                  checked={settings.whatsappAutoRestockRequest}
+                  onChange={(e) =>
+                    void updateSettings(
+                      { whatsappAutoRestockRequest: e.target.checked },
+                      liveSupabaseEnabled
+                    )
+                  }
+                  className="h-4 w-4 accent-[#109A58]"
+                />
+                <span>
+                  Kirim notifikasi WhatsApp ke Owner &amp; Manager saat kasir{' '}
+                  <strong>Ajukan Restock Bahan Baku</strong>
+                </span>
+              </label>
+
+              <div className="space-y-1">
+                <label className="flex items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    data-testid="wa-toggle-periodic-recap"
+                    checked={settings.whatsappAutoPeriodicRecap}
+                    onChange={(e) =>
+                      void updateSettings(
+                        {
+                          whatsappAutoPeriodicRecap: e.target.checked,
+                          whatsappPeriodicRecapHours: settings.whatsappPeriodicRecapHours || 5,
+                        },
+                        liveSupabaseEnabled
+                      )
+                    }
+                    className="h-4 w-4 accent-[#109A58]"
+                  />
+                  <span>
+                    Kirim <strong>Rekap Pesanan &amp; Pengeluaran otomatis setiap 5 jam sekali</strong>{' '}
+                    ke WhatsApp Owner
+                  </span>
+                </label>
+                <p
+                  data-testid="wa-periodic-recap-note"
+                  className="pl-6 text-[11px] leading-relaxed text-[#6B7280]"
+                >
+                  {lastPeriodicRecapAt
+                    ? `Rekap terakhir dikirim: ${formatDateTime(lastPeriodicRecapAt)}. `
+                    : 'Belum ada rekap 5 jam yang dikirim. '}
+                  Otomatis berjalan setiap 5 jam saat aplikasi terbuka; untuk pengiriman 24/7 walau
+                  browser ditutup, jadwalkan Cron ke Edge Function{' '}
+                  <code className="font-mono text-[#1A2E26]">send-periodic-recap</code>.
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                data-testid="wa-send-recap-now-btn"
+                disabled={sendingRecapWa || !waOwner.trim()}
+                onClick={async () => {
+                  setSendingRecapWa(true);
+                  try {
+                    const cleanOwner = waOwner.trim();
+                    if (cleanOwner && cleanOwner !== settings.whatsappOwnerPhone) {
+                      await updateSettings({ whatsappOwnerPhone: cleanOwner }, liveSupabaseEnabled);
+                    }
+                    const log = await sendPeriodicRecapWhatsApp({
+                      enableSupabaseSync: liveSupabaseEnabled,
+                      isManual: true,
+                    });
+                    if (log?.status === 'sent') {
+                      notifySaved(
+                        log.mode === 'edge_function'
+                          ? `Rekap 5 jam berhasil dikirim live ke WhatsApp Owner (${log.targets.join(', ')}).`
+                          : `Rekap 5 jam tercatat pada log lokal (${log.targets.join(', ')}).`
+                      );
+                    } else if (log) {
+                      notifySaved(
+                        `Gagal mengirim rekap 5 jam: ${log.error ?? 'Periksa konfigurasi.'}`
+                      );
+                    } else {
+                      notifySaved('Isi dan simpan nomor WhatsApp Owner terlebih dahulu.');
+                    }
+                  } finally {
+                    setSendingRecapWa(false);
+                  }
+                }}
+                className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#109A58] bg-white px-3.5 text-xs font-semibold text-[#109A58] hover:bg-[#E6F5EE] disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5 shrink-0" />
+                <span>{sendingRecapWa ? 'Mengirim Rekap...' : 'Kirim Rekap 5 Jam'}</span>
+              </button>
               <button
                 type="button"
                 disabled={sendingTestWa}
                 onClick={() => void handleSendTestWhatsApp()}
-                className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#E6F5EE] px-5 text-xs font-semibold text-[#109A58] hover:bg-[#D5EFE2] disabled:opacity-50"
+                className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#E6F5EE] px-4 text-xs font-semibold text-[#109A58] hover:bg-[#D5EFE2] disabled:opacity-50"
               >
-                <Send className="h-3.5 w-3.5" />
+                <Send className="h-3.5 w-3.5 shrink-0" />
                 <span>{sendingTestWa ? 'Mengirim...' : 'Kirim Pesan Test'}</span>
               </button>
               <button
                 type="submit"
-                className="h-10 rounded-full bg-[#109A58] px-6 text-xs font-semibold text-white hover:bg-[#0D8A4E]"
+                className="h-10 whitespace-nowrap rounded-full bg-[#109A58] px-5 text-xs font-semibold text-white hover:bg-[#0D8A4E]"
               >
-                Simpan Konfigurasi WhatsApp
+                Simpan Konfigurasi
               </button>
             </div>
           </form>
@@ -1163,28 +1289,21 @@ export function SettingsPage() {
             <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#1A2E26]">
                 <Terminal className="h-4 w-4 text-[#109A58]" />
-                <span>Deploy Edge Function (WhatsApp &amp; Cron Opname)</span>
+                <span>Deploy Edge Function (WhatsApp, Rekap 5 Jam &amp; Cron Opname)</span>
               </div>
               <p className="text-[11px] text-[#6B7280]">
                 Fungsi siap di{' '}
-                <code className="font-mono text-[#1A2E26]">
-                  supabase/functions/send-whatsapp
-                </code>{' '}
-                &amp;{' '}
-                <code className="font-mono text-[#1A2E26]">
-                  send-opname-reminder
-                </code>
-                . Jalankan via Supabase CLI:
+                <code className="font-mono text-[#1A2E26]">send-whatsapp</code>,{' '}
+                <code className="font-mono text-[#1A2E26]">send-periodic-recap</code>, &amp;{' '}
+                <code className="font-mono text-[#1A2E26]">send-opname-reminder</code>. Jalankan via
+                Supabase CLI atau deploy lewat Editor Supabase:
               </p>
               <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-xl bg-[#1A2E26] p-3 font-mono text-[11px] leading-relaxed text-[#E6F5EE]">
-{`supabase secrets set WHATSAPP_GATEWAY_PROVIDER=${waProvider} \\
-  WHATSAPP_GATEWAY_URL=${waUrl || 'https://api.fonnte.com/send'} \\
-  WHATSAPP_API_TOKEN=TOKEN_GATEWAY_ANDA \\
-  CRON_SECRET=SECRET_CRON_ANDA
+{`npx supabase secrets set WHATSAPP_GATEWAY_PROVIDER=${waProvider} WHATSAPP_GATEWAY_URL=${waUrl || 'https://api.fonnte.com/send'} WHATSAPP_API_TOKEN=TOKEN_GATEWAY_ANDA CRON_SECRET=SECRET_CRON_ANDA
 
-supabase functions deploy send-whatsapp
-supabase functions deploy send-opname-reminder \\
-  --no-verify-jwt`}
+npx supabase functions deploy send-whatsapp --no-verify-jwt
+npx supabase functions deploy send-periodic-recap --no-verify-jwt
+npx supabase functions deploy send-opname-reminder --no-verify-jwt`}
               </pre>
             </div>
           </div>

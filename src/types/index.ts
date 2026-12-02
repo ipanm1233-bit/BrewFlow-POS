@@ -347,6 +347,10 @@ export type WhatsAppEventType =
   | 'low_stock_alert'
   | 'pos_receipt'
   | 'opname_report'
+  | 'shift_started'
+  | 'shift_ended'
+  | 'restock_request'
+  | 'periodic_recap'
   | 'test_message';
 
 export interface WhatsAppLogEntry {
@@ -456,6 +460,10 @@ export interface StoreSettings {
   whatsappAutoReceipt: boolean;
   whatsappAutoOpnameReminder: boolean;
   whatsappAutoLowStock: boolean;
+  whatsappAutoShiftAlert: boolean;
+  whatsappAutoRestockRequest: boolean;
+  whatsappAutoPeriodicRecap: boolean;
+  whatsappPeriodicRecapHours: number;
   // Owner Login Confirmation Email Alert
   ownerLoginAlertEmail: string;
 }

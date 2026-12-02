@@ -186,14 +186,23 @@ import {
 import {
   buildLowStockPayload,
   buildOpnameReportPayload,
+  buildPeriodicRecapPayload,
   buildPosReceiptPayload,
+  buildRestockRequestPayload,
+  buildShiftEndedPayload,
+  buildShiftStartedPayload,
   dispatchWhatsAppNotification,
 } from '../services/whatsappService';
 import {
   broadcastOperationalEvent,
   subscribeOperationalBroadcast,
 } from '../services/pwaNotificationService';
-import { EMPLOYEE_SAFE_COLUMNS, getAppSessionToken, supabase } from '../lib/supabase';
+import {
+  EMPLOYEE_SAFE_COLUMNS,
+  getAppSessionToken,
+  isSupabaseConfigured,
+  supabase,
+} from '../lib/supabase';
 import {
   canCancelOrders,
   canDeleteFinanceRecords,
@@ -243,6 +252,11 @@ import {
   getPettyCashCategoryLabel,
   getWeekBounds,
 } from '../utils/pettyCash';
+import {
+  DEFAULT_PERIODIC_RECAP_HOURS,
+  LAST_PERIODIC_RECAP_STORAGE_KEY,
+  computePeriodicRecapSnapshot,
+} from '../utils/whatsappRecap';
 import { formatRupiah } from '../utils/format';
 
 export type { StoreSettings };
@@ -321,6 +335,7 @@ interface SendWhatsAppActionInput {
   data?: Record<string, unknown>;
   customMessage?: string;
   enableSupabaseSync?: boolean;
+  isManualTest?: boolean;
 }
 
 interface StoreContextValue {
@@ -408,6 +423,11 @@ interface StoreContextValue {
   refreshAllFromSupabase: () => Promise<void>;
   refreshOpnameWatcher: (enableSupabaseSync?: boolean) => Promise<void>;
   sendWhatsAppMessage: (input: SendWhatsAppActionInput) => Promise<WhatsAppLogEntry>;
+  lastPeriodicRecapAt: string | null;
+  sendPeriodicRecapWhatsApp: (options?: {
+    enableSupabaseSync?: boolean;
+    isManual?: boolean;
+  }) => Promise<WhatsAppLogEntry | null>;
   createOrder: (input: CreateOrderInput) => Promise<CreateOrderResult>;
   startCashierShift: (input: {
     cashierId: string;
@@ -757,6 +777,10 @@ export const INITIAL_SETTINGS: StoreSettings = {
   whatsappAutoReceipt: false,
   whatsappAutoOpnameReminder: false,
   whatsappAutoLowStock: false,
+  whatsappAutoShiftAlert: true,
+  whatsappAutoRestockRequest: true,
+  whatsappAutoPeriodicRecap: true,
+  whatsappPeriodicRecapHours: DEFAULT_PERIODIC_RECAP_HOURS,
   // Owner Login Confirmation Email Alert
   ownerLoginAlertEmail: DEFAULT_OWNER_ALERT_EMAIL,
 };
@@ -1577,9 +1601,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         restockRequestId: created.id,
       });
 
+      if (settings.whatsappAutoRestockRequest) {
+        const liveSync = Boolean(isSupabaseConfigured && supabase);
+        const waTargets = [settings.whatsappOwnerPhone, settings.whatsappManagerPhone].filter(
+          (phone) => Boolean(phone && phone.trim())
+        );
+        if (waTargets.length > 0 || liveSync) {
+          void dispatchWhatsAppNotification({
+            eventType: 'restock_request',
+            targets: waTargets,
+            shopName: settings.shopName,
+            data: buildRestockRequestPayload(created),
+            enableSupabaseSync: liveSync,
+          }).then((log) => {
+            setWhatsappLogs((prev) => [log, ...prev].slice(0, 50));
+            void insertWhatsAppLogToSupabase(log);
+          });
+        }
+      }
+
       return created;
     },
-    [inventory, persistRestockRequests, pushOperationalNotification]
+    [
+      inventory,
+      persistRestockRequests,
+      pushOperationalNotification,
+      settings.shopName,
+      settings.whatsappAutoRestockRequest,
+      settings.whatsappManagerPhone,
+      settings.whatsappOwnerPhone,
+    ]
   );
 
   const updateRestockRequestStatus = useCallback(
@@ -1733,6 +1784,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return [...customNotifications, ...autoItems];
   }, [customNotifications, dueOpnameSchedules, lowStockItems, readAutoNotifIds]);
 
+  const [lastPeriodicRecapAt, setLastPeriodicRecapAt] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem(LAST_PERIODIC_RECAP_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
+
   const sendWhatsAppMessage = useCallback(
     async (input: SendWhatsAppActionInput): Promise<WhatsAppLogEntry> => {
       const log = await dispatchWhatsAppNotification({
@@ -1742,12 +1801,62 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         data: input.data,
         customMessage: input.customMessage,
         enableSupabaseSync: input.enableSupabaseSync ?? false,
+        isManualTest: input.isManualTest ?? false,
       });
       setWhatsappLogs((prev) => [log, ...prev].slice(0, 50));
       void insertWhatsAppLogToSupabase(log);
       return log;
     },
     [settings.shopName]
+  );
+
+  const sendPeriodicRecapWhatsApp = useCallback(
+    async (options?: {
+      enableSupabaseSync?: boolean;
+      isManual?: boolean;
+    }): Promise<WhatsAppLogEntry | null> => {
+      const ownerPhone = settings.whatsappOwnerPhone?.trim();
+      if (!ownerPhone) return null;
+
+      const intervalHours = Math.max(
+        1,
+        Math.round(Number(settings.whatsappPeriodicRecapHours) || DEFAULT_PERIODIC_RECAP_HOURS)
+      );
+      const snapshot = computePeriodicRecapSnapshot({
+        orders,
+        purchases,
+        pettyCashTransactions,
+        financeIncomes,
+        now: new Date(),
+        intervalHours,
+      });
+
+      const log = await sendWhatsAppMessage({
+        eventType: 'periodic_recap',
+        targets: [ownerPhone],
+        data: buildPeriodicRecapPayload(snapshot),
+        enableSupabaseSync: options?.enableSupabaseSync ?? Boolean(isSupabaseConfigured && supabase),
+        isManualTest: Boolean(options?.isManual),
+      });
+
+      const sentAtIso = log.sent_at || new Date().toISOString();
+      setLastPeriodicRecapAt(sentAtIso);
+      try {
+        window.localStorage.setItem(LAST_PERIODIC_RECAP_STORAGE_KEY, sentAtIso);
+      } catch {
+        // Ignore storage errors
+      }
+      return log;
+    },
+    [
+      financeIncomes,
+      orders,
+      pettyCashTransactions,
+      purchases,
+      sendWhatsAppMessage,
+      settings.whatsappOwnerPhone,
+      settings.whatsappPeriodicRecapHours,
+    ]
   );
 
   const syncOfflineQueueNow = useCallback(async (): Promise<{
@@ -5609,9 +5718,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistCashierShifts(next);
         return next;
       });
+
+      if (settings.whatsappAutoShiftAlert) {
+        const liveSync = Boolean(isSupabaseConfigured && supabase);
+        const ownerPhone = settings.whatsappOwnerPhone?.trim();
+        if (ownerPhone || liveSync) {
+          void sendWhatsAppMessage({
+            eventType: 'shift_started',
+            targets: ownerPhone ? [ownerPhone] : [],
+            data: buildShiftStartedPayload(created),
+            enableSupabaseSync: liveSync,
+          });
+        }
+      }
+
       return created;
     },
-    [cashierShifts, persistCashierShifts]
+    [
+      cashierShifts,
+      persistCashierShifts,
+      sendWhatsAppMessage,
+      settings.whatsappAutoShiftAlert,
+      settings.whatsappOwnerPhone,
+    ]
   );
 
   const closeCashierShift = useCallback(
@@ -5695,9 +5824,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         senderRole: closedShift.cashier_role,
       });
 
+      if (settings.whatsappAutoShiftAlert) {
+        const liveSync = Boolean(isSupabaseConfigured && supabase);
+        const ownerPhone = settings.whatsappOwnerPhone?.trim();
+        if (ownerPhone || liveSync) {
+          void sendWhatsAppMessage({
+            eventType: 'shift_ended',
+            targets: ownerPhone ? [ownerPhone] : [],
+            data: buildShiftEndedPayload(closedShift),
+            enableSupabaseSync: liveSync,
+          });
+        }
+      }
+
       return { ok: true, shift: closedShift };
     },
-    [cashierShifts, orders, purchases, financeIncomes, persistCashierShifts, pushOperationalNotification]
+    [
+      cashierShifts,
+      orders,
+      purchases,
+      financeIncomes,
+      persistCashierShifts,
+      pushOperationalNotification,
+      sendWhatsAppMessage,
+      settings.whatsappAutoShiftAlert,
+      settings.whatsappOwnerPhone,
+    ]
   );
 
   const setWeeklyPettyCashBudget = useCallback(
@@ -5916,6 +6068,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       refreshAllFromSupabase,
       refreshOpnameWatcher,
       sendWhatsAppMessage,
+      lastPeriodicRecapAt,
+      sendPeriodicRecapWhatsApp,
       createOrder,
       startCashierShift,
       closeCashierShift,
@@ -6034,6 +6188,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       refreshAllFromSupabase,
       refreshOpnameWatcher,
       sendWhatsAppMessage,
+      lastPeriodicRecapAt,
+      sendPeriodicRecapWhatsApp,
       createOrder,
       startCashierShift,
       closeCashierShift,

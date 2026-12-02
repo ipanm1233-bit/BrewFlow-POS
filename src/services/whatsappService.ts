@@ -1,14 +1,18 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
+  CashierShiftRecord,
   InventoryItem,
   OrderRecord,
+  RestockRequestRecord,
   StockOpnameDetailItem,
   StockOpnameSchedule,
   WhatsAppEventType,
   WhatsAppLogEntry,
 } from '../types';
-import { formatRupiah } from '../utils/format';
+import { getCashReconciliationLabel } from '../utils/cashierShift';
+import { formatDateTime, formatRupiah } from '../utils/format';
 import { getCategoryTargetLabel, getFrequencyDescription } from '../utils/opnameScheduler';
+import type { PeriodicRecapSnapshot } from '../utils/whatsappRecap';
 
 export function normalizeWhatsAppPhone(raw: string): string {
   const digits = raw.replace(/\D/g, '');
@@ -96,6 +100,14 @@ function summarizePreview(params: SendWhatsAppParams): string {
       return `Struk Digital ${String(d.orderNumber ?? '-')} · Total ${formatRupiah(Number(d.totalAmount ?? 0))}`;
     case 'opname_report':
       return `Laporan Opname "${String(d.scheduleTitle ?? '-')}" · ${Number(d.discrepancyCount ?? 0)} item berselisih`;
+    case 'shift_started':
+      return `Mulai Shift ${String(d.shiftNumber ?? '-')} · ${String(d.cashierName ?? 'Kasir')} (${String(d.shiftLabel ?? '-')}) · Modal ${formatRupiah(Number(d.openingCash ?? 0))}`;
+    case 'shift_ended':
+      return `Akhiri Shift ${String(d.shiftNumber ?? '-')} · ${String(d.cashierName ?? 'Kasir')} · Penjualan ${formatRupiah(Number(d.shiftTotalSales ?? 0))} (${Number(d.shiftOrderCount ?? 0)} trx)`;
+    case 'restock_request':
+      return `Pengajuan Restock (${d.urgency === 'urgent' ? 'Mendesak' : 'Normal'}): ${String(d.itemName ?? '-')} · ${Number(d.requestedQuantity ?? 0)} ${String(d.unit ?? '')} oleh ${String(d.requestedByName ?? 'Kasir')}`;
+    case 'periodic_recap':
+      return `Rekap ${Number(d.intervalHours ?? 5)} Jam (${String(d.windowLabel ?? '-')}): ${Number(d.windowOrderCount ?? 0)} pesanan (${formatRupiah(Number(d.windowTotalSales ?? 0))}) · Pengeluaran ${formatRupiah(Number(d.windowTotalExpenses ?? 0))}`;
     case 'test_message':
     default:
       return `Tes koneksi WhatsApp Gateway (${params.shopName})`;
@@ -185,8 +197,18 @@ export async function dispatchWhatsAppNotification(
   const nowIso = new Date().toISOString();
   const preview = summarizePreview(params);
   const isManual = Boolean(params.isManualTest || params.eventType === 'test_message');
+  const serverResolvableEvents: WhatsAppEventType[] = [
+    'shift_started',
+    'shift_ended',
+    'restock_request',
+    'low_stock_alert',
+    'periodic_recap',
+  ];
+  const canUseServerTargets =
+    Boolean(params.enableSupabaseSync && isSupabaseConfigured && supabase) &&
+    serverResolvableEvents.includes(params.eventType);
 
-  if (normalizedTargets.length === 0) {
+  if (normalizedTargets.length === 0 && !canUseServerTargets) {
     return {
       id: `wa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       event_type: params.eventType,
@@ -228,6 +250,8 @@ export async function dispatchWhatsAppNotification(
     };
   }
 
+  const logTargets = normalizedTargets.length > 0 ? normalizedTargets : ['Owner (server)'];
+
   try {
     const { data, error } = await supabase.functions.invoke('send-whatsapp', {
       body: {
@@ -249,7 +273,7 @@ export async function dispatchWhatsAppNotification(
       return {
         id: `wa-${Date.now()}`,
         event_type: params.eventType,
-        targets: normalizedTargets,
+        targets: logTargets,
         preview,
         mode: 'edge_function',
         status: 'failed',
@@ -263,7 +287,7 @@ export async function dispatchWhatsAppNotification(
     return {
       id: `wa-${Date.now()}`,
       event_type: params.eventType,
-      targets: normalizedTargets,
+      targets: logTargets,
       preview,
       mode: 'edge_function',
       status: evalResult.ok ? 'sent' : 'failed',
@@ -281,7 +305,7 @@ export async function dispatchWhatsAppNotification(
     return {
       id: `wa-${Date.now()}`,
       event_type: params.eventType,
-      targets: normalizedTargets,
+      targets: logTargets,
       preview,
       mode: 'edge_function',
       status: 'failed',
@@ -366,5 +390,89 @@ export function buildOpnameReportPayload(params: {
         unit: d.unit,
         reason: d.reason,
       })),
+  };
+}
+
+export function buildShiftStartedPayload(shift: CashierShiftRecord) {
+  return {
+    shiftNumber: shift.shift_number,
+    cashierName: shift.cashier_name,
+    shiftLabel: shift.shift_label,
+    startedAt: formatDateTime(shift.started_at),
+    openingCash: shift.opening_cash,
+    notes: shift.notes ?? '',
+  };
+}
+
+export function buildShiftEndedPayload(shift: CashierShiftRecord) {
+  const s = shift.summary;
+  const reconLabel = getCashReconciliationLabel(
+    shift.cash_reconciliation_status,
+    shift.cash_discrepancy
+  );
+  return {
+    shiftNumber: shift.shift_number,
+    cashierName: shift.cashier_name,
+    shiftLabel: shift.shift_label,
+    startedAt: formatDateTime(shift.started_at),
+    endedAt: formatDateTime(shift.ended_at ?? new Date().toISOString()),
+    openingCash: shift.opening_cash,
+    shiftOrderCount: s?.shiftOrderCount ?? 0,
+    shiftItemsSold: s?.shiftItemsSold ?? 0,
+    shiftTotalSales: s?.shiftTotalSales ?? 0,
+    shiftCashSales: s?.shiftCashSales ?? 0,
+    shiftQrisSales: s?.shiftQrisSales ?? 0,
+    shiftDebitSales: s?.shiftDebitSales ?? 0,
+    expectedCashTotal: shift.expected_cash_total,
+    countedCashTotal: shift.counted_cash_total ?? null,
+    cashDiscrepancy: shift.cash_discrepancy ?? 0,
+    reconciliationLabel: reconLabel,
+    dailyOrderCount: s?.dailyOrderCount ?? 0,
+    dailyTotalSales: s?.dailyTotalSales ?? 0,
+    dailyTotalExpenses: s?.dailyTotalExpenses ?? 0,
+    dailyNetCashFlow: s?.dailyNetCashFlow ?? 0,
+    notes: shift.notes ?? '',
+  };
+}
+
+export function buildRestockRequestPayload(request: RestockRequestRecord) {
+  return {
+    requestId: request.id,
+    itemName: request.item_name,
+    unit: request.unit,
+    currentStock: request.current_stock,
+    requestedQuantity: request.requested_quantity,
+    urgency: request.urgency,
+    requestedByName: request.requested_by_name,
+    requestedAt: formatDateTime(request.created_at),
+    notes: request.notes ?? '',
+  };
+}
+
+export function buildPeriodicRecapPayload(snapshot: PeriodicRecapSnapshot) {
+  return {
+    intervalHours: snapshot.intervalHours,
+    windowLabel: snapshot.windowLabel,
+    windowOrderCount: snapshot.windowOrderCount,
+    windowCancelledCount: snapshot.windowCancelledCount,
+    windowItemsSold: snapshot.windowItemsSold,
+    windowTotalSales: snapshot.windowTotalSales,
+    windowCashSales: snapshot.windowCashSales,
+    windowQrisSales: snapshot.windowQrisSales,
+    windowDebitSales: snapshot.windowDebitSales,
+    windowPurchaseCount: snapshot.windowPurchaseCount,
+    windowPurchaseTotal: snapshot.windowPurchaseTotal,
+    windowUnpaidPurchaseTotal: snapshot.windowUnpaidPurchaseTotal,
+    windowPettyCashCount: snapshot.windowPettyCashCount,
+    windowPettyCashTotal: snapshot.windowPettyCashTotal,
+    windowTotalExpenses: snapshot.windowTotalExpenses,
+    windowNonSalesIncome: snapshot.windowNonSalesIncome,
+    windowNetCashFlow: snapshot.windowNetCashFlow,
+    topMenus: snapshot.topMenus,
+    todayDateKey: snapshot.todayDateKey,
+    todayOrderCount: snapshot.todayOrderCount,
+    todayTotalSales: snapshot.todayTotalSales,
+    todayTotalExpenses: snapshot.todayTotalExpenses,
+    todayNetCashFlow: snapshot.todayNetCashFlow,
   };
 }

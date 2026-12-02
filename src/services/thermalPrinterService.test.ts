@@ -41,6 +41,10 @@ const SAMPLE_SETTINGS: StoreSettings = {
   whatsappAutoReceipt: true,
   whatsappAutoOpnameReminder: true,
   whatsappAutoLowStock: true,
+  whatsappAutoShiftAlert: true,
+  whatsappAutoRestockRequest: true,
+  whatsappAutoPeriodicRecap: true,
+  whatsappPeriodicRecapHours: 5,
   ownerLoginAlertEmail: 'parisramaproject@gmail.com',
 };
 
