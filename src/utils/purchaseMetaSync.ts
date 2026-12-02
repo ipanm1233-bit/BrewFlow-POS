@@ -1,0 +1,322 @@
+import type {
+  ExpenseCategoryId,
+  ExpenseFundingSource,
+  ExpensePayeeType,
+  ExpensePaymentMethod,
+  ExpensePaymentStatus,
+  ExpensePaymentTerm,
+  PurchaseItemRecord,
+  PurchaseRecord,
+} from '../types';
+import { parseExpenseFundingSource } from './expenseTempo';
+
+const BFMETA_MARKER = '[BFMETA:';
+
+export interface EmbeddedPurchaseMeta {
+  payee_type?: ExpensePayeeType;
+  payment_source?: ExpenseFundingSource;
+  payment_term?: ExpensePaymentTerm;
+  payment_status?: ExpensePaymentStatus;
+  due_date?: string;
+  paid_at?: string;
+  paid_by_name?: string;
+  settlement_payment_method?: ExpensePaymentMethod;
+  settlement_notes?: string;
+}
+
+export interface StoredPurchaseMetaEntry
+  extends Partial<
+    Pick<
+      PurchaseRecord,
+      | 'purchase_channel'
+      | 'marketplace_name'
+      | 'subtotal_before_discount'
+      | 'total_item_discount'
+      | 'marketplace_voucher_discount'
+      | 'shipping_cost'
+      | 'service_fee'
+      | 'total_cost'
+      | 'items'
+      | 'payee_type'
+      | 'payment_source'
+      | 'payment_term'
+      | 'payment_status'
+      | 'due_date'
+      | 'paid_at'
+      | 'paid_by_name'
+      | 'settlement_payment_method'
+      | 'settlement_notes'
+    >
+  > {
+  /** True when the last Supabase write had to fall back because dedicated columns were missing */
+  fallback_only?: boolean;
+}
+
+/**
+ * Strips any hidden `[BFMETA:{...}]` metadata suffix from user-visible notes
+ * and returns both the clean display notes and parsed metadata (if present).
+ */
+export function decodePurchaseNotesWithMeta(rawNotes: unknown): {
+  cleanNotes: string | undefined;
+  meta: EmbeddedPurchaseMeta | null;
+} {
+  if (typeof rawNotes !== 'string' || rawNotes.length === 0) {
+    return { cleanNotes: undefined, meta: null };
+  }
+
+  const markerIdx = rawNotes.lastIndexOf(BFMETA_MARKER);
+  if (markerIdx === -1) {
+    const trimmed = rawNotes.trim();
+    return { cleanNotes: trimmed || undefined, meta: null };
+  }
+
+  const closeIdx = rawNotes.lastIndexOf(']');
+  if (closeIdx <= markerIdx) {
+    const trimmed = rawNotes.trim();
+    return { cleanNotes: trimmed || undefined, meta: null };
+  }
+
+  const jsonStr = rawNotes.slice(markerIdx + BFMETA_MARKER.length, closeIdx);
+  const visiblePart = `${rawNotes.slice(0, markerIdx)}${rawNotes.slice(closeIdx + 1)}`.trim();
+
+  try {
+    const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') {
+      return { cleanNotes: visiblePart || undefined, meta: null };
+    }
+    const meta: EmbeddedPurchaseMeta = {};
+    if (parsed.pt === 'individual' || parsed.pt === 'supplier') {
+      meta.payee_type = parsed.pt;
+    }
+    if (typeof parsed.ps === 'string' && parsed.ps.trim()) {
+      meta.payment_source = parseExpenseFundingSource(parsed.ps);
+    }
+    if (parsed.tm === 'tempo' || parsed.tm === 'cash_immediate') {
+      meta.payment_term = parsed.tm;
+    }
+    if (parsed.st === 'unpaid' || parsed.st === 'paid') {
+      meta.payment_status = parsed.st;
+    }
+    if (typeof parsed.dd === 'string' && parsed.dd.trim()) {
+      meta.due_date = parsed.dd;
+    }
+    if (typeof parsed.pa === 'string' && parsed.pa.trim()) {
+      meta.paid_at = parsed.pa;
+    }
+    if (typeof parsed.pb === 'string' && parsed.pb.trim()) {
+      meta.paid_by_name = parsed.pb;
+    }
+    if (parsed.sm === 'cash' || parsed.sm === 'transfer' || parsed.sm === 'qris') {
+      meta.settlement_payment_method = parsed.sm;
+    }
+    if (typeof parsed.sn === 'string' && parsed.sn.trim()) {
+      meta.settlement_notes = parsed.sn;
+    }
+    return { cleanNotes: visiblePart || undefined, meta };
+  } catch {
+    return { cleanNotes: visiblePart || undefined, meta: null };
+  }
+}
+
+/**
+ * Strips any prior `[BFMETA:...]` marker so dedicated-column writes store clean notes.
+ */
+export function stripPurchaseNotesMeta(rawNotes?: string | null): string {
+  const { cleanNotes } = decodePurchaseNotesWithMeta(rawNotes);
+  return cleanNotes ?? '';
+}
+
+/**
+ * Encodes payment status, funding source, payer, and tempo metadata into the `notes`
+ * column when Supabase falls back to legacy core columns (missing newer columns).
+ */
+export function encodePurchaseNotesWithMeta(
+  purchase: Pick<
+    PurchaseRecord,
+    | 'notes'
+    | 'payee_type'
+    | 'payment_source'
+    | 'payment_term'
+    | 'payment_status'
+    | 'due_date'
+    | 'paid_at'
+    | 'paid_by_name'
+    | 'settlement_payment_method'
+    | 'settlement_notes'
+  >
+): string {
+  const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
+  const compact: Record<string, string> = {};
+  if (purchase.payee_type) compact.pt = purchase.payee_type;
+  if (purchase.payment_source) compact.ps = purchase.payment_source;
+  if (purchase.payment_term) compact.tm = purchase.payment_term;
+  if (purchase.payment_status) compact.st = purchase.payment_status;
+  if (purchase.due_date) compact.dd = purchase.due_date;
+  if (purchase.paid_at) compact.pa = purchase.paid_at;
+  if (purchase.paid_by_name?.trim()) compact.pb = purchase.paid_by_name.trim();
+  if (purchase.settlement_payment_method) compact.sm = purchase.settlement_payment_method;
+  if (purchase.settlement_notes?.trim()) compact.sn = purchase.settlement_notes.trim();
+
+  if (Object.keys(compact).length === 0) {
+    return cleanNotes;
+  }
+
+  const tag = `${BFMETA_MARKER}${JSON.stringify(compact)}]`;
+  return cleanNotes ? `${cleanNotes}\n${tag}` : tag;
+}
+
+/**
+ * Maps a raw Supabase `purchases` row into a `PurchaseRecord` WITHOUT fabricating
+ * `'paid'` / `'kas_cafe'` / `'cash_immediate'` / `'supplier'` when those DB columns
+ * are null/absent, and restores any `[BFMETA:...]` fallback metadata transparently.
+ */
+export function hydratePurchaseRowFromDb(
+  row: Record<string, unknown>,
+  items: PurchaseItemRecord[]
+): PurchaseRecord {
+  const { cleanNotes, meta: noteMeta } = decodePurchaseNotesWithMeta(row.notes);
+
+  const dbPayeeType: ExpensePayeeType | undefined =
+    row.payee_type === 'individual' || row.payee_type === 'supplier'
+      ? row.payee_type
+      : undefined;
+
+  const dbPaymentSource: ExpenseFundingSource | undefined =
+    typeof row.payment_source === 'string' && row.payment_source.trim() !== ''
+      ? parseExpenseFundingSource(row.payment_source)
+      : undefined;
+
+  const dbPaymentStatus: ExpensePaymentStatus | undefined =
+    row.payment_status === 'unpaid' || row.payment_status === 'paid'
+      ? row.payment_status
+      : undefined;
+
+  const dbDueDate =
+    typeof row.due_date === 'string' && row.due_date.trim() !== '' ? row.due_date : undefined;
+
+  const dbPaymentTerm: ExpensePaymentTerm | undefined =
+    row.payment_term === 'tempo' || row.payment_term === 'cash_immediate'
+      ? row.payment_term
+      : dbPaymentStatus === 'unpaid' || Boolean(dbDueDate)
+        ? 'tempo'
+        : undefined;
+
+  // When a fallback write embedded `[BFMETA:...]` into `notes`, it holds the authoritative
+  // user-chosen status/source/payer over any DB column default (such as `DEFAULT 'paid'`).
+  const effectiveStatus = noteMeta?.payment_status ?? dbPaymentStatus;
+  const effectiveDueDate = noteMeta?.due_date ?? dbDueDate;
+  const effectiveTerm =
+    noteMeta?.payment_term ??
+    dbPaymentTerm ??
+    (effectiveStatus === 'unpaid' || Boolean(effectiveDueDate) ? 'tempo' : undefined);
+  const effectiveSource = noteMeta?.payment_source ?? dbPaymentSource;
+  const effectivePayeeType = noteMeta?.payee_type ?? dbPayeeType;
+  const effectivePaidAt =
+    effectiveStatus === 'unpaid'
+      ? undefined
+      : noteMeta?.paid_at ??
+        (typeof row.paid_at === 'string' && row.paid_at.trim() !== '' ? row.paid_at : undefined);
+  const effectivePaidBy =
+    noteMeta?.paid_by_name ??
+    (typeof row.paid_by_name === 'string' && row.paid_by_name.trim() !== ''
+      ? row.paid_by_name
+      : undefined);
+  const effectiveSettlementMethod =
+    effectiveStatus === 'unpaid'
+      ? undefined
+      : noteMeta?.settlement_payment_method ??
+        (row.settlement_payment_method === 'cash' ||
+        row.settlement_payment_method === 'transfer' ||
+        row.settlement_payment_method === 'qris'
+          ? row.settlement_payment_method
+          : undefined);
+  const effectiveSettlementNotes =
+    effectiveStatus === 'unpaid'
+      ? undefined
+      : noteMeta?.settlement_notes ??
+        (typeof row.settlement_notes === 'string' && row.settlement_notes.trim() !== ''
+          ? row.settlement_notes
+          : undefined);
+
+  return {
+    id: String(row.id),
+    expense_category: (row.expense_category as ExpenseCategoryId) || 'pembelian_bahan_baku',
+    supplier_name: String(row.supplier_name || ''),
+    payee_type: effectivePayeeType,
+    invoice_number: String(row.invoice_number || ''),
+    total_cost: Number(row.total_cost) || 0,
+    payment_method: (row.payment_method as ExpensePaymentMethod) || 'transfer',
+    payment_source: effectiveSource,
+    payment_term: effectiveTerm,
+    payment_status: effectiveStatus,
+    due_date: effectiveDueDate,
+    paid_at: effectivePaidAt,
+    paid_by_name: effectivePaidBy,
+    settlement_payment_method: effectiveSettlementMethod,
+    settlement_notes: effectiveSettlementNotes,
+    notes: cleanNotes,
+    purchased_by_name: String(row.purchased_by_name || 'Staff'),
+    purchase_date: String(row.purchase_date || new Date().toISOString()),
+    items,
+  };
+}
+
+/**
+ * Merges a hydrated `PurchaseRecord` with locally cached metadata (`brewflow_purchase_meta_v1`).
+ * Never lets a missing DB column or legacy fallback default overwrite a saved `'unpaid'` status.
+ */
+export function mergePurchaseWithLocalMeta(
+  p: PurchaseRecord,
+  entry?: StoredPurchaseMetaEntry
+): PurchaseRecord {
+  if (!entry) return p;
+
+  const preferLocalMeta = Boolean(entry.fallback_only);
+  const paymentStatus = preferLocalMeta
+    ? entry.payment_status ?? p.payment_status
+    : p.payment_status ?? entry.payment_status;
+
+  return {
+    ...p,
+    purchase_channel: entry.purchase_channel ?? p.purchase_channel,
+    marketplace_name: entry.marketplace_name ?? p.marketplace_name,
+    subtotal_before_discount: entry.subtotal_before_discount ?? p.subtotal_before_discount,
+    total_item_discount: entry.total_item_discount ?? p.total_item_discount,
+    marketplace_voucher_discount:
+      entry.marketplace_voucher_discount ?? p.marketplace_voucher_discount,
+    shipping_cost: entry.shipping_cost ?? p.shipping_cost,
+    service_fee: entry.service_fee ?? p.service_fee,
+    total_cost: entry.total_cost ?? p.total_cost,
+    items: entry.items && entry.items.length > 0 ? entry.items : p.items,
+    payee_type: preferLocalMeta ? entry.payee_type ?? p.payee_type : p.payee_type ?? entry.payee_type,
+    payment_source: preferLocalMeta
+      ? entry.payment_source ?? p.payment_source
+      : p.payment_source ?? entry.payment_source,
+    payment_term: preferLocalMeta
+      ? entry.payment_term ?? p.payment_term
+      : p.payment_term ?? entry.payment_term,
+    payment_status: paymentStatus,
+    due_date: preferLocalMeta ? entry.due_date ?? p.due_date : p.due_date ?? entry.due_date,
+    paid_at:
+      paymentStatus === 'unpaid'
+        ? undefined
+        : preferLocalMeta
+          ? entry.paid_at ?? p.paid_at
+          : p.paid_at ?? entry.paid_at,
+    paid_by_name: preferLocalMeta
+      ? entry.paid_by_name ?? p.paid_by_name
+      : p.paid_by_name ?? entry.paid_by_name,
+    settlement_payment_method:
+      paymentStatus === 'unpaid'
+        ? undefined
+        : preferLocalMeta
+          ? entry.settlement_payment_method ?? p.settlement_payment_method
+          : p.settlement_payment_method ?? entry.settlement_payment_method,
+    settlement_notes:
+      paymentStatus === 'unpaid'
+        ? undefined
+        : preferLocalMeta
+          ? entry.settlement_notes ?? p.settlement_notes
+          : p.settlement_notes ?? entry.settlement_notes,
+  };
+}

@@ -8,6 +8,7 @@ export type PageId =
   | 'menu-hpp'
   | 'inventory'
   | 'purchasing'
+  | 'petty-cash'
   | 'vendors'
   | 'stock-opname'
   | 'membership'
@@ -581,6 +582,99 @@ export interface VoucherRecord {
   created_at: string;
 }
 
+export type CashierShiftStatus = 'open' | 'closed';
 
+export type CashReconciliationStatus = 'not_required' | 'matched' | 'over' | 'short';
 
+export interface CashDenominationCount {
+  denomination: number;
+  count: number;
+}
 
+export interface ShiftFinancialSnapshot {
+  /** Shift-scoped sales metrics (between started_at and ended_at) */
+  shiftOrderCount: number;
+  shiftItemsSold: number;
+  shiftGrossSubtotal: number;
+  shiftTotalDiscount: number;
+  shiftTotalTax: number;
+  shiftTotalSales: number;
+  shiftCashSales: number;
+  shiftCashOrderCount: number;
+  shiftQrisSales: number;
+  shiftQrisOrderCount: number;
+  shiftDebitSales: number;
+  shiftDebitOrderCount: number;
+  shiftCancelledCount: number;
+  /** Daily financial metrics (same local calendar day as shift end) */
+  dailyDateKey: string; // YYYY-MM-DD
+  dailyOrderCount: number;
+  dailyTotalSales: number;
+  dailyCashSales: number;
+  dailyQrisSales: number;
+  dailyDebitSales: number;
+  dailyNonSalesIncome: number;
+  dailyTotalExpenses: number;
+  dailyCashExpenses: number;
+  dailyNetCashFlow: number;
+}
+
+export interface CashierShiftRecord {
+  id: string;
+  shift_number: string;
+  status: CashierShiftStatus;
+  cashier_id: string;
+  cashier_name: string;
+  cashier_role: UserRole;
+  shift_label: string;
+  started_at: string;
+  ended_at?: string;
+  opening_cash: number;
+  has_cash_sales: boolean;
+  expected_cash_total: number;
+  counted_cash_total?: number;
+  cash_discrepancy?: number;
+  cash_reconciliation_status?: CashReconciliationStatus;
+  denominations?: CashDenominationCount[];
+  notes?: string;
+  summary?: ShiftFinancialSnapshot;
+}
+
+export type PettyCashCategoryId =
+  | 'es_batu_air'
+  | 'bahan_darurat'
+  | 'kebersihan_operasional'
+  | 'transport_parkir_kurir'
+  | 'utilitas_darurat'
+  | 'atk_perlengkapan'
+  | 'lainnya';
+
+export type PettyCashEntryType = 'expense' | 'topup';
+
+export interface PettyCashTransaction {
+  id: string;
+  reference_number: string;
+  entry_type: PettyCashEntryType;
+  category: PettyCashCategoryId;
+  title: string;
+  recipient?: string;
+  amount: number;
+  transaction_date: string; // ISO string
+  recorded_by_id: string;
+  recorded_by_name: string;
+  recorded_by_role: UserRole;
+  receipt_note?: string;
+  notes?: string;
+}
+
+export interface PettyCashWeeklyBudget {
+  week_start: string; // Monday YYYY-MM-DD
+  week_end: string; // Sunday YYYY-MM-DD
+  allocated_amount: number;
+  opening_balance: number;
+  set_by_id: string;
+  set_by_name: string;
+  set_by_role: UserRole;
+  notes?: string;
+  updated_at: string;
+}

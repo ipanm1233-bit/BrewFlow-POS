@@ -12,6 +12,7 @@ import { LoginPage } from './pages/LoginPage';
 import { MenuHPPPage } from './pages/MenuHPPPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { POSPage } from './pages/POSPage';
+import { PettyCashPage } from './pages/PettyCashPage';
 import { PurchasingPage } from './pages/PurchasingPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StockOpnamePage } from './pages/StockOpnamePage';
@@ -31,6 +32,7 @@ const VALID_PAGES: PageId[] = [
   'menu-hpp',
   'inventory',
   'purchasing',
+  'petty-cash',
   'vendors',
   'stock-opname',
   'membership',
@@ -191,6 +193,8 @@ function AuthenticatedApp() {
         return <InventoryPage searchQuery={searchQuery} />;
       case 'purchasing':
         return <PurchasingPage />;
+      case 'petty-cash':
+        return <PettyCashPage />;
       case 'vendors':
         return <VendorsPage searchQuery={searchQuery} onNavigate={handleSelectPage} />;
       case 'stock-opname':
@@ -235,7 +239,7 @@ function AuthenticatedApp() {
           role="status"
           aria-live="polite"
           data-testid="post-login-welcome-toast"
-          className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4 sm:bottom-auto sm:top-3"
+          className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-4 sm:bottom-auto sm:top-20"
         >
           <div
             className={`${

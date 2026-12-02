@@ -18,6 +18,8 @@ import type {
   AppNotification,
   AssetCondition,
   CartItem,
+  CashDenominationCount,
+  CashierShiftRecord,
   Category,
   Customer,
   EmployeeAllowanceLog,
@@ -49,6 +51,10 @@ import type {
   OrderType,
   PageId,
   PaymentMethod,
+  PettyCashCategoryId,
+  PettyCashEntryType,
+  PettyCashTransaction,
+  PettyCashWeeklyBudget,
   PurchaseChannel,
   PurchaseItemRecord,
   PurchaseRecord,
@@ -110,6 +116,10 @@ import {
   resolvePurchasePaymentStatus,
   resolvePurchasePaymentTerm,
 } from '../utils/expenseTempo';
+import {
+  mergePurchaseWithLocalMeta,
+  type StoredPurchaseMetaEntry,
+} from '../utils/purchaseMetaSync';
 import {
   applyPurchaseEditDeltaToInventory,
   buildIncomeEditSummary,
@@ -219,10 +229,28 @@ import {
   mergeIncomingRestockRequests,
 } from '../utils/operationalNotifications';
 import { evaluateVoucherOnCart, normalizeVoucherCode } from '../utils/vouchers';
+import {
+  computeShiftFinancialSnapshot,
+  evaluateCashReconciliation,
+  generateShiftNumber,
+  getCashReconciliationLabel,
+  getDefaultShiftLabel,
+} from '../utils/cashierShift';
+import {
+  DEFAULT_WEEKLY_PETTY_CASH_BUDGET,
+  calculateWeeklyPettyCashReport,
+  generatePettyCashRefNumber,
+  getPettyCashCategoryLabel,
+  getWeekBounds,
+} from '../utils/pettyCash';
+import { formatRupiah } from '../utils/format';
 
 export type { StoreSettings };
 
 const SETTINGS_STORAGE_KEY = 'brewflow_store_settings_v1';
+const CASHIER_SHIFTS_STORAGE_KEY = 'brewflow_cashier_shifts_v1';
+const PETTY_CASH_TX_STORAGE_KEY = 'brewflow_petty_cash_tx_v1';
+const PETTY_CASH_BUDGETS_STORAGE_KEY = 'brewflow_petty_cash_budgets_v1';
 const MEMBERSHIP_PROGRAM_STORAGE_KEY = 'brewflow_membership_program_v1';
 const STORE_VIDEOS_STORAGE_KEY = 'brewflow_tv_videos_v1';
 const EMPLOYEES_STORAGE_KEY = 'brewflow_employees_v1';
@@ -300,6 +328,10 @@ interface StoreContextValue {
   menus: MenuItem[];
   inventory: InventoryItem[];
   orders: OrderRecord[];
+  cashierShifts: CashierShiftRecord[];
+  activeCashierShift: CashierShiftRecord | null;
+  shiftModalMode: 'start' | 'end' | 'history' | null;
+  setShiftModalMode: (mode: 'start' | 'end' | 'history' | null) => void;
   customers: Customer[];
   membershipProgram: MembershipProgramConfig;
   redemptionLogs: MemberRedemptionLog[];
@@ -312,6 +344,9 @@ interface StoreContextValue {
   purchases: PurchaseRecord[];
   financeIncomes: FinanceIncomeRecord[];
   financeActivityLogs: FinanceActivityLogEntry[];
+  pettyCashTransactions: PettyCashTransaction[];
+  pettyCashWeeklyBudgets: PettyCashWeeklyBudget[];
+  defaultWeeklyPettyCashBudget: number;
   opnameSchedules: StockOpnameSchedule[];
   dueOpnameSchedules: StockOpnameSchedule[];
   opnameLogs: StockOpnameLog[];
@@ -374,6 +409,20 @@ interface StoreContextValue {
   refreshOpnameWatcher: (enableSupabaseSync?: boolean) => Promise<void>;
   sendWhatsAppMessage: (input: SendWhatsAppActionInput) => Promise<WhatsAppLogEntry>;
   createOrder: (input: CreateOrderInput) => Promise<CreateOrderResult>;
+  startCashierShift: (input: {
+    cashierId: string;
+    cashierName: string;
+    cashierRole: UserRole;
+    shiftLabel?: string;
+    openingCash: number;
+    notes?: string;
+  }) => CashierShiftRecord;
+  closeCashierShift: (input: {
+    shiftId: string;
+    countedCashTotal: number | null;
+    denominations?: CashDenominationCount[];
+    notes?: string;
+  }) => { ok: boolean; shift?: CashierShiftRecord; error?: string };
   deleteDraftOrder: (orderId: string) => void;
   cancelOrder: (input: {
     orderId: string;
@@ -643,6 +692,28 @@ interface StoreContextValue {
     employeeId: string,
     role: UserRole
   ) => Promise<{ ok: boolean; error?: string }>;
+  setWeeklyPettyCashBudget: (input: {
+    weekStart: string;
+    allocatedAmount: number;
+    openingBalance?: number;
+    notes?: string;
+    actor: FinanceAuditActor;
+  }) => { ok: boolean; budget?: PettyCashWeeklyBudget; error?: string };
+  addPettyCashTransaction: (input: {
+    entryType: PettyCashEntryType;
+    category: PettyCashCategoryId;
+    title: string;
+    recipient?: string;
+    amount: number;
+    transactionDate?: string;
+    receiptNote?: string;
+    notes?: string;
+    actor: FinanceAuditActor;
+  }) => { ok: boolean; transaction?: PettyCashTransaction; error?: string };
+  deletePettyCashTransaction: (input: {
+    transactionId: string;
+    actor: FinanceAuditActor;
+  }) => { ok: boolean; error?: string };
   updateSettings: (
     patch: Partial<StoreSettings>,
     enableSupabaseSync?: boolean
@@ -779,30 +850,7 @@ const FINANCE_INCOMES_STORAGE_KEY = 'brewflow_finance_incomes_v1';
 const FINANCE_ACTIVITY_LOGS_STORAGE_KEY = 'brewflow_finance_activity_logs_v1';
 
 type StoredBundleMeta = Record<string, { is_bundle: boolean; bundle_items: MenuBundleItem[] }>;
-type StoredPurchaseMeta = Record<
-  string,
-  Pick<
-    PurchaseRecord,
-    | 'purchase_channel'
-    | 'marketplace_name'
-    | 'subtotal_before_discount'
-    | 'total_item_discount'
-    | 'marketplace_voucher_discount'
-    | 'shipping_cost'
-    | 'service_fee'
-    | 'total_cost'
-    | 'items'
-    | 'payee_type'
-    | 'payment_source'
-    | 'payment_term'
-    | 'payment_status'
-    | 'due_date'
-    | 'paid_at'
-    | 'paid_by_name'
-    | 'settlement_payment_method'
-    | 'settlement_notes'
-  >
->;
+type StoredPurchaseMeta = Record<string, StoredPurchaseMetaEntry>;
 
 function loadBundleMetaMap(): StoredBundleMeta {
   try {
@@ -853,10 +901,13 @@ function loadPurchaseMetaMap(): StoredPurchaseMeta {
   }
 }
 
-function savePurchaseMetaEntry(record: PurchaseRecord) {
+function savePurchaseMetaEntry(
+  record: PurchaseRecord,
+  options?: { fallbackOnly?: boolean }
+) {
   try {
     const current = loadPurchaseMetaMap();
-    current[record.invoice_number] = {
+    const entry: StoredPurchaseMetaEntry = {
       purchase_channel: record.purchase_channel,
       marketplace_name: record.marketplace_name,
       subtotal_before_discount: record.subtotal_before_discount,
@@ -875,7 +926,14 @@ function savePurchaseMetaEntry(record: PurchaseRecord) {
       paid_by_name: record.paid_by_name,
       settlement_payment_method: record.settlement_payment_method,
       settlement_notes: record.settlement_notes,
+      fallback_only: options?.fallbackOnly,
     };
+    if (record.id) {
+      current[record.id] = entry;
+    }
+    if (record.invoice_number) {
+      current[record.invoice_number] = entry;
+    }
     window.localStorage.setItem(PURCHASE_META_STORAGE_KEY, JSON.stringify(current));
   } catch {
     // Ignore storage quota errors
@@ -885,30 +943,8 @@ function savePurchaseMetaEntry(record: PurchaseRecord) {
 function applyPurchaseMeta(list: PurchaseRecord[]): PurchaseRecord[] {
   const meta = loadPurchaseMetaMap();
   return list.map((p) => {
-    const entry = meta[p.invoice_number];
-    if (!entry) return p;
-    return {
-      ...p,
-      purchase_channel: entry.purchase_channel ?? p.purchase_channel,
-      marketplace_name: entry.marketplace_name ?? p.marketplace_name,
-      subtotal_before_discount: entry.subtotal_before_discount ?? p.subtotal_before_discount,
-      total_item_discount: entry.total_item_discount ?? p.total_item_discount,
-      marketplace_voucher_discount:
-        entry.marketplace_voucher_discount ?? p.marketplace_voucher_discount,
-      shipping_cost: entry.shipping_cost ?? p.shipping_cost,
-      service_fee: entry.service_fee ?? p.service_fee,
-      total_cost: entry.total_cost ?? p.total_cost,
-      items: entry.items && entry.items.length > 0 ? entry.items : p.items,
-      payee_type: p.payee_type ?? entry.payee_type,
-      payment_source: p.payment_source ?? entry.payment_source,
-      payment_term: p.payment_term ?? entry.payment_term,
-      payment_status: p.payment_status ?? entry.payment_status,
-      due_date: p.due_date ?? entry.due_date,
-      paid_at: p.paid_at ?? entry.paid_at,
-      paid_by_name: p.paid_by_name ?? entry.paid_by_name,
-      settlement_payment_method: p.settlement_payment_method ?? entry.settlement_payment_method,
-      settlement_notes: p.settlement_notes ?? entry.settlement_notes,
-    };
+    const entry = meta[p.id] ?? meta[p.invoice_number];
+    return mergePurchaseWithLocalMeta(p, entry);
   });
 }
 
@@ -991,6 +1027,111 @@ function loadInitialOpsNotifications(): AppNotification[] {
   }
 }
 
+function buildSeedPettyCashTransactions(): PettyCashTransaction[] {
+  const now = new Date();
+  const ymd = (daysAgo: number, hour: number) => {
+    const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, hour, 15, 0);
+    return dt.toISOString();
+  };
+  const dateTag = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  return [
+    {
+      id: 'pc-seed-1',
+      reference_number: `PC-${dateTag}-001`,
+      entry_type: 'expense',
+      category: 'es_batu_air',
+      title: 'Beli Es Batu Kristal 4 Bal & Air Galon',
+      recipient: 'Agen Es & Galon Sekitar',
+      amount: 65000,
+      transaction_date: ymd(0, 9),
+      recorded_by_id: 'cashier-seed',
+      recorded_by_name: 'Kasir Shift Pagi',
+      recorded_by_role: 'cashier',
+      receipt_note: 'Nota #ES-104',
+      notes: 'Kebutuhan operasional bar pagi',
+    },
+    {
+      id: 'pc-seed-2',
+      reference_number: `PC-${dateTag}-002`,
+      entry_type: 'expense',
+      category: 'kebersihan_operasional',
+      title: 'Tisu Meja, Plastik Sampah & Sabun Cuci',
+      recipient: 'Minimarket Terdekat',
+      amount: 42000,
+      transaction_date: ymd(0, 11),
+      recorded_by_id: 'cashier-seed',
+      recorded_by_name: 'Kasir Shift Pagi',
+      recorded_by_role: 'cashier',
+      receipt_note: 'Struk Minimarket',
+      notes: 'Stok kebersihan area kasir & bar',
+    },
+    {
+      id: 'pc-seed-3',
+      reference_number: `PC-${dateTag}-003`,
+      entry_type: 'expense',
+      category: 'transport_parkir_kurir',
+      title: 'Ongkir Kurir Instan & Parkir Belanja',
+      recipient: 'Kurir Instan',
+      amount: 28000,
+      transaction_date: ymd(0, 13),
+      recorded_by_id: 'cashier-seed',
+      recorded_by_name: 'Kasir Shift Pagi',
+      recorded_by_role: 'cashier',
+      notes: 'Pengambilan bahan darurat',
+    },
+  ];
+}
+
+function buildSeedPettyCashBudgets(): PettyCashWeeklyBudget[] {
+  const bounds = getWeekBounds(new Date());
+  return [
+    {
+      week_start: bounds.weekStart,
+      week_end: bounds.weekEnd,
+      allocated_amount: DEFAULT_WEEKLY_PETTY_CASH_BUDGET,
+      opening_balance: 0,
+      set_by_id: 'cashier-seed',
+      set_by_name: 'Kasir Shift Pagi',
+      set_by_role: 'cashier',
+      notes: 'Alokasi dana kas kecil mingguan operasional kedai',
+      updated_at: new Date().toISOString(),
+    },
+  ];
+}
+
+function loadInitialPettyCashTransactions(): PettyCashTransaction[] {
+  try {
+    const raw = window.localStorage.getItem(PETTY_CASH_TX_STORAGE_KEY);
+    if (raw === null) return buildSeedPettyCashTransactions();
+    const parsed = JSON.parse(raw) as PettyCashTransaction[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return buildSeedPettyCashTransactions();
+  }
+}
+
+function loadInitialPettyCashBudgets(): PettyCashWeeklyBudget[] {
+  try {
+    const raw = window.localStorage.getItem(PETTY_CASH_BUDGETS_STORAGE_KEY);
+    if (raw === null) return buildSeedPettyCashBudgets();
+    const parsed = JSON.parse(raw) as PettyCashWeeklyBudget[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return buildSeedPettyCashBudgets();
+  }
+}
+
+function loadInitialCashierShifts(): CashierShiftRecord[] {
+  try {
+    const raw = window.localStorage.getItem(CASHIER_SHIFTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as CashierShiftRecord[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 function formatShortTimeLabel(date: Date = new Date()): string {
   return new Intl.DateTimeFormat('id-ID', {
     hour: '2-digit',
@@ -1006,6 +1147,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [menus, setMenus] = useState<MenuItem[]>(() => applyBundleMetaToMenus(INITIAL_MENUS));
   const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
   const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
+  const [cashierShifts, setCashierShifts] = useState<CashierShiftRecord[]>(loadInitialCashierShifts);
+  const [shiftModalMode, setShiftModalMode] = useState<'start' | 'end' | 'history' | null>(null);
   const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
   const [membershipProgram, setMembershipProgram] = useState<MembershipProgramConfig>(
     loadInitialMembershipProgram
@@ -1030,6 +1173,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
   const [financeActivityLogs, setFinanceActivityLogs] = useState<FinanceActivityLogEntry[]>(
     loadInitialFinanceActivityLogs
+  );
+  const [pettyCashTransactions, setPettyCashTransactions] = useState<PettyCashTransaction[]>(
+    loadInitialPettyCashTransactions
+  );
+  const [pettyCashWeeklyBudgets, setPettyCashWeeklyBudgets] = useState<PettyCashWeeklyBudget[]>(
+    loadInitialPettyCashBudgets
   );
   const [opnameSchedules, setOpnameSchedules] =
     useState<StockOpnameSchedule[]>(INITIAL_OPNAME_SCHEDULES);
@@ -1085,6 +1234,35 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       // Ignore storage quota errors
     }
   }, []);
+
+  const persistCashierShifts = useCallback((next: CashierShiftRecord[]) => {
+    try {
+      window.localStorage.setItem(CASHIER_SHIFTS_STORAGE_KEY, JSON.stringify(next.slice(0, 120)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const persistPettyCashTransactions = useCallback((next: PettyCashTransaction[]) => {
+    try {
+      window.localStorage.setItem(PETTY_CASH_TX_STORAGE_KEY, JSON.stringify(next.slice(0, 500)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const persistPettyCashBudgets = useCallback((next: PettyCashWeeklyBudget[]) => {
+    try {
+      window.localStorage.setItem(PETTY_CASH_BUDGETS_STORAGE_KEY, JSON.stringify(next.slice(0, 104)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const activeCashierShift = useMemo(
+    () => cashierShifts.find((s) => s.status === 'open') ?? null,
+    [cashierShifts]
+  );
 
   const locallyDispatchedNotifIdsRef = useRef<Set<string>>(new Set());
 
@@ -3084,6 +3262,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const finalPurchase =
         syncStatus.synced && syncStatus.id ? { ...record, id: syncStatus.id } : record;
+      savePurchaseMetaEntry(finalPurchase, {
+        fallbackOnly: Boolean(syncStatus.usedCoreFallback || !syncStatus.synced),
+      });
       if (syncStatus.synced && syncStatus.id) {
         setPurchases((prev) =>
           prev.map((p) => (p.id === record.id ? { ...p, id: syncStatus.id! } : p))
@@ -3597,10 +3778,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (input.enableSupabaseSync) {
-        await updatePurchaseInSupabase({
+        const updateSync = await updatePurchaseInSupabase({
           purchase: updatedPurchase,
           updatedInventoryItems,
           enableSupabaseSync: true,
+        });
+        savePurchaseMetaEntry(updatedPurchase, {
+          fallbackOnly: Boolean(updateSync.usedCoreFallback || !updateSync.synced),
         });
       }
 
@@ -3683,7 +3867,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setPurchases((prev) => prev.map((p) => (p.id === existing.id ? updatedPurchase : p)));
 
       if (input.enableSupabaseSync) {
-        await updatePurchasePaymentStatusInSupabase(updatedPurchase, true);
+        const statusSync = await updatePurchasePaymentStatusInSupabase(updatedPurchase, true);
+        savePurchaseMetaEntry(updatedPurchase, {
+          fallbackOnly: Boolean(statusSync.usedCoreFallback || !statusSync.synced),
+        });
       }
 
       const prevStatusLabel = getPaymentStatusLabel(resolvePurchasePaymentStatus(existing));
@@ -4177,9 +4364,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (syncRes.synced && syncRes.id) {
             syncedPurchasesCount += 1;
             const syncedRec = { ...purchase, id: syncRes.id };
-            savePurchaseMetaEntry(syncedRec);
+            savePurchaseMetaEntry(syncedRec, {
+              fallbackOnly: Boolean(syncRes.usedCoreFallback),
+            });
             persistedPurchases.push(syncedRec);
           } else {
+            savePurchaseMetaEntry(purchase, { fallbackOnly: true });
             if (!syncRes.synced && syncRes.error && !firstSupabaseError) {
               firstSupabaseError = syncRes.error;
             }
@@ -5385,12 +5575,298 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [vouchers, persistVouchers]
   );
 
+  const startCashierShift = useCallback(
+    (input: {
+      cashierId: string;
+      cashierName: string;
+      cashierRole: UserRole;
+      shiftLabel?: string;
+      openingCash: number;
+      notes?: string;
+    }): CashierShiftRecord => {
+      const existingOpen = cashierShifts.find((s) => s.status === 'open');
+      if (existingOpen) {
+        return existingOpen;
+      }
+      const nowDate = new Date();
+      const openingCash = Math.max(0, Math.round(Number(input.openingCash) || 0));
+      const created: CashierShiftRecord = {
+        id: `shift-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        shift_number: generateShiftNumber(cashierShifts, nowDate),
+        cashier_id: input.cashierId,
+        cashier_name: input.cashierName.trim() || 'Kasir',
+        cashier_role: input.cashierRole,
+        shift_label: input.shiftLabel?.trim() || getDefaultShiftLabel(nowDate),
+        status: 'open',
+        started_at: nowDate.toISOString(),
+        opening_cash: openingCash,
+        has_cash_sales: false,
+        expected_cash_total: openingCash,
+        notes: input.notes?.trim() || undefined,
+      };
+      setCashierShifts((prev) => {
+        const next = [created, ...prev].slice(0, 120);
+        persistCashierShifts(next);
+        return next;
+      });
+      return created;
+    },
+    [cashierShifts, persistCashierShifts]
+  );
+
+  const closeCashierShift = useCallback(
+    (input: {
+      shiftId: string;
+      countedCashTotal: number | null;
+      denominations?: CashDenominationCount[];
+      notes?: string;
+    }): { ok: boolean; shift?: CashierShiftRecord; error?: string } => {
+      const target = cashierShifts.find((s) => s.id === input.shiftId);
+      if (!target) {
+        return { ok: false, error: 'Shift kasir tidak ditemukan.' };
+      }
+      if (target.status === 'closed') {
+        return { ok: true, shift: target };
+      }
+
+      const closedAt = new Date().toISOString();
+      const summary = computeShiftFinancialSnapshot({
+        shift: target,
+        orders,
+        purchases,
+        financeIncomes,
+        closedAt,
+      });
+
+      const reconciliation = evaluateCashReconciliation({
+        openingCash: target.opening_cash,
+        shiftCashSales: summary.shiftCashSales,
+        shiftCashOrderCount: summary.shiftCashOrderCount,
+        countedCashInput: input.countedCashTotal,
+      });
+
+      if (!reconciliation.isValidToClose) {
+        return {
+          ok: false,
+          error:
+            reconciliation.validationError ??
+            'Kasir wajib menghitung uang tunai fisik sebelum mengakhiri shift.',
+        };
+      }
+
+      const closedShift: CashierShiftRecord = {
+        ...target,
+        status: 'closed',
+        ended_at: closedAt,
+        has_cash_sales: reconciliation.requiresCashCount,
+        expected_cash_total: reconciliation.expectedCashTotal,
+        counted_cash_total: reconciliation.countedCashTotal ?? undefined,
+        cash_discrepancy: reconciliation.discrepancy ?? undefined,
+        cash_reconciliation_status: reconciliation.status,
+        denominations:
+          input.denominations && input.denominations.length > 0
+            ? input.denominations.filter((d) => d.count > 0)
+            : undefined,
+        notes: input.notes?.trim() || target.notes,
+        summary,
+      };
+
+      setCashierShifts((prev) => {
+        const next = prev.map((s) => (s.id === target.id ? closedShift : s));
+        persistCashierShifts(next);
+        return next;
+      });
+
+      const hasCashVariance =
+        reconciliation.status === 'short' || reconciliation.status === 'over';
+      const reconLabel = getCashReconciliationLabel(
+        reconciliation.status,
+        reconciliation.discrepancy ?? undefined
+      );
+      pushOperationalNotification({
+        title: hasCashVariance
+          ? `Tutup Shift ${closedShift.shift_number} · Selisih Kas Tunai`
+          : `Tutup Shift ${closedShift.shift_number} Selesai`,
+        message: `${closedShift.cashier_name} (${closedShift.shift_label}) menutup shift. Penjualan shift ${formatRupiah(summary.shiftTotalSales)} (${summary.shiftOrderCount} trx). Status Kas Tunai: ${reconLabel}.`,
+        type: hasCashVariance ? 'owner_message' : 'info',
+        targetPage: 'dashboard',
+        targetRoles: ['owner', 'manager'],
+        senderName: closedShift.cashier_name,
+        senderRole: closedShift.cashier_role,
+      });
+
+      return { ok: true, shift: closedShift };
+    },
+    [cashierShifts, orders, purchases, financeIncomes, persistCashierShifts, pushOperationalNotification]
+  );
+
+  const setWeeklyPettyCashBudget = useCallback(
+    (input: {
+      weekStart: string;
+      allocatedAmount: number;
+      openingBalance?: number;
+      notes?: string;
+      actor: FinanceAuditActor;
+    }): { ok: boolean; budget?: PettyCashWeeklyBudget; error?: string } => {
+      const amount = Math.round(Number(input.allocatedAmount) || 0);
+      const opening = Math.max(0, Math.round(Number(input.openingBalance) || 0));
+      if (amount < 0) {
+        return { ok: false, error: 'Nominal alokasi petty cash tidak boleh negatif.' };
+      }
+      const bounds = getWeekBounds(input.weekStart);
+      const budget: PettyCashWeeklyBudget = {
+        week_start: bounds.weekStart,
+        week_end: bounds.weekEnd,
+        allocated_amount: amount,
+        opening_balance: opening,
+        set_by_id: input.actor.id,
+        set_by_name: input.actor.name,
+        set_by_role: input.actor.role,
+        notes: input.notes?.trim() || undefined,
+        updated_at: new Date().toISOString(),
+      };
+
+      setPettyCashWeeklyBudgets((prev) => {
+        const filtered = prev.filter((b) => b.week_start !== bounds.weekStart);
+        const next = [budget, ...filtered].sort((a, b) => b.week_start.localeCompare(a.week_start));
+        persistPettyCashBudgets(next);
+        return next;
+      });
+
+      pushOperationalNotification({
+        title: `Petty Cash Mingguan Ditetapkan · ${bounds.shortLabel}`,
+        message: `${input.actor.name} menetapkan anggaran petty cash mingguan sebesar ${formatRupiah(amount)}${opening > 0 ? ` (saldo awal ${formatRupiah(opening)})` : ''}.`,
+        type: 'info',
+        targetPage: 'petty-cash',
+        targetRoles: ['owner', 'manager'],
+        senderName: input.actor.name,
+        senderRole: input.actor.role,
+      });
+
+      return { ok: true, budget };
+    },
+    [persistPettyCashBudgets, pushOperationalNotification]
+  );
+
+  const addPettyCashTransaction = useCallback(
+    (input: {
+      entryType: PettyCashEntryType;
+      category: PettyCashCategoryId;
+      title: string;
+      recipient?: string;
+      amount: number;
+      transactionDate?: string;
+      receiptNote?: string;
+      notes?: string;
+      actor: FinanceAuditActor;
+    }): { ok: boolean; transaction?: PettyCashTransaction; error?: string } => {
+      const cleanTitle = input.title.trim();
+      const amount = Math.round(Number(input.amount) || 0);
+      if (!cleanTitle) {
+        return { ok: false, error: 'Keperluan / deskripsi transaksi petty cash wajib diisi.' };
+      }
+      if (amount <= 0) {
+        return { ok: false, error: 'Nominal petty cash harus lebih dari Rp 0.' };
+      }
+
+      const txDate = input.transactionDate ? new Date(input.transactionDate) : new Date();
+      const safeDate = Number.isNaN(txDate.getTime()) ? new Date() : txDate;
+
+      const created: PettyCashTransaction = {
+        id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        reference_number: generatePettyCashRefNumber(pettyCashTransactions, safeDate),
+        entry_type: input.entryType,
+        category: input.entryType === 'topup' ? 'lainnya' : input.category,
+        title: cleanTitle,
+        recipient: input.recipient?.trim() || undefined,
+        amount,
+        transaction_date: safeDate.toISOString(),
+        recorded_by_id: input.actor.id,
+        recorded_by_name: input.actor.name,
+        recorded_by_role: input.actor.role,
+        receipt_note: input.receiptNote?.trim() || undefined,
+        notes: input.notes?.trim() || undefined,
+      };
+
+      const nextList = [created, ...pettyCashTransactions].sort(
+        (a, b) => new Date(b.transaction_date).getTime() - new Date(a.transaction_date).getTime()
+      );
+      setPettyCashTransactions(nextList);
+      persistPettyCashTransactions(nextList);
+
+      // Alert Owner & Manager if weekly petty cash reaches >= 85% or exceeds budget
+      if (created.entry_type === 'expense') {
+        const bounds = getWeekBounds(safeDate);
+        const weekStats = calculateWeeklyPettyCashReport({
+          weekStart: bounds.weekStart,
+          transactions: nextList,
+          weeklyBudgets: pettyCashWeeklyBudgets,
+          defaultWeeklyBudget: DEFAULT_WEEKLY_PETTY_CASH_BUDGET,
+        });
+        if (weekStats.isOverBudget || weekStats.usagePercent >= 85) {
+          pushOperationalNotification({
+            title: weekStats.isOverBudget
+              ? `Petty Cash Melebihi Batas Mingguan (${bounds.shortLabel})`
+              : `Penggunaan Petty Cash Mencapai ${weekStats.usagePercent}%`,
+            message: `${input.actor.name} mencatat ${getPettyCashCategoryLabel(created.category)} sebesar ${formatRupiah(amount)}. Total minggu ini ${formatRupiah(weekStats.totalExpense)} dari dana ${formatRupiah(weekStats.totalAvailableFunds)}.`,
+            type: weekStats.isOverBudget ? 'owner_message' : 'purchase',
+            targetPage: 'petty-cash',
+            targetRoles: ['owner', 'manager'],
+            senderName: input.actor.name,
+            senderRole: input.actor.role,
+          });
+        }
+      }
+
+      return { ok: true, transaction: created };
+    },
+    [
+      pettyCashTransactions,
+      pettyCashWeeklyBudgets,
+      persistPettyCashTransactions,
+      pushOperationalNotification,
+    ]
+  );
+
+  const deletePettyCashTransaction = useCallback(
+    (input: {
+      transactionId: string;
+      actor: FinanceAuditActor;
+    }): { ok: boolean; error?: string } => {
+      const target = pettyCashTransactions.find((tx) => tx.id === input.transactionId);
+      if (!target) {
+        return { ok: false, error: 'Transaksi petty cash tidak ditemukan.' };
+      }
+      if (
+        input.actor.role === 'cashier' &&
+        target.recorded_by_id !== input.actor.id &&
+        target.recorded_by_id !== 'cashier-seed'
+      ) {
+        return {
+          ok: false,
+          error: 'Kasir hanya dapat menghapus transaksi petty cash yang dicatat sendiri.',
+        };
+      }
+      setPettyCashTransactions((prev) => {
+        const next = prev.filter((tx) => tx.id !== input.transactionId);
+        persistPettyCashTransactions(next);
+        return next;
+      });
+      return { ok: true };
+    },
+    [pettyCashTransactions, persistPettyCashTransactions]
+  );
+
   const value = useMemo<StoreContextValue>(
     () => ({
       categories,
       menus,
       inventory,
       orders,
+      cashierShifts,
+      activeCashierShift,
+      shiftModalMode,
+      setShiftModalMode,
       customers,
       membershipProgram,
       redemptionLogs,
@@ -5403,6 +5879,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       purchases,
       financeIncomes,
       financeActivityLogs,
+      pettyCashTransactions,
+      pettyCashWeeklyBudgets,
+      defaultWeeklyPettyCashBudget: DEFAULT_WEEKLY_PETTY_CASH_BUDGET,
       opnameSchedules,
       dueOpnameSchedules,
       opnameLogs,
@@ -5438,6 +5917,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       refreshOpnameWatcher,
       sendWhatsAppMessage,
       createOrder,
+      startCashierShift,
+      closeCashierShift,
       deleteDraftOrder,
       cancelOrder,
       importOrdersBulk,
@@ -5493,6 +5974,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteEmployee,
       revokeAllEmployeeSessions,
       updateEmployeeRole,
+      setWeeklyPettyCashBudget,
+      addPettyCashTransaction,
+      deletePettyCashTransaction,
       updateSettings,
     }),
     [
@@ -5500,6 +5984,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       menus,
       inventory,
       orders,
+      cashierShifts,
+      activeCashierShift,
+      shiftModalMode,
       customers,
       membershipProgram,
       redemptionLogs,
@@ -5511,6 +5998,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       purchases,
       financeIncomes,
       financeActivityLogs,
+      pettyCashTransactions,
+      pettyCashWeeklyBudgets,
       opnameSchedules,
       dueOpnameSchedules,
       opnameLogs,
@@ -5546,6 +6035,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       refreshOpnameWatcher,
       sendWhatsAppMessage,
       createOrder,
+      startCashierShift,
+      closeCashierShift,
       deleteDraftOrder,
       cancelOrder,
       importOrdersBulk,
@@ -5601,6 +6092,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteEmployee,
       revokeAllEmployeeSessions,
       updateEmployeeRole,
+      setWeeklyPettyCashBudget,
+      addPettyCashTransaction,
+      deletePettyCashTransaction,
       updateSettings,
     ]
   );

@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  decodePurchaseNotesWithMeta,
+  encodePurchaseNotesWithMeta,
+  hydratePurchaseRowFromDb,
+  mergePurchaseWithLocalMeta,
+  stripPurchaseNotesMeta,
+} from './purchaseMetaSync';
+
+test('encodePurchaseNotesWithMeta and decodePurchaseNotesWithMeta round-trip unpaid status cleanly', () => {
+  const encoded = encodePurchaseNotesWithMeta({
+    notes: 'Beli susu untuk stok weekend',
+    payee_type: 'individual',
+    payment_source: 'dana_talang',
+    payment_term: 'tempo',
+    payment_status: 'unpaid',
+    due_date: '2026-12-15',
+    paid_by_name: 'Owner Budi',
+  });
+
+  assert.match(encoded, /^Beli susu untuk stok weekend\n\[BFMETA:/);
+
+  const decoded = decodePurchaseNotesWithMeta(encoded);
+  assert.equal(decoded.cleanNotes, 'Beli susu untuk stok weekend');
+  assert.equal(decoded.meta?.payment_status, 'unpaid');
+  assert.equal(decoded.meta?.payment_source, 'dana_talang');
+  assert.equal(decoded.meta?.payment_term, 'tempo');
+  assert.equal(decoded.meta?.payee_type, 'individual');
+  assert.equal(decoded.meta?.due_date, '2026-12-15');
+  assert.equal(decoded.meta?.paid_by_name, 'Owner Budi');
+  assert.equal(stripPurchaseNotesMeta(encoded), 'Beli susu untuk stok weekend');
+});
+
+test('hydratePurchaseRowFromDb does NOT fabricate paid status when DB columns are missing', () => {
+  const hydrated = hydratePurchaseRowFromDb(
+    {
+      id: 'po-1',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Supplier Kopi',
+      invoice_number: 'INV-100',
+      total_cost: 350000,
+      payment_method: 'transfer',
+      notes: 'Catatan biasa',
+      purchased_by_name: 'Neny',
+      purchase_date: '2026-12-01T10:00:00.000Z',
+    },
+    []
+  );
+
+  // Missing columns remain undefined so local metadata can safely restore unpaid status
+  assert.equal(hydrated.payment_status, undefined);
+  assert.equal(hydrated.payment_source, undefined);
+  assert.equal(hydrated.payment_term, undefined);
+  assert.equal(hydrated.payee_type, undefined);
+  assert.equal(hydrated.notes, 'Catatan biasa');
+
+  const merged = mergePurchaseWithLocalMeta(hydrated, {
+    payment_status: 'unpaid',
+    payment_source: 'dana_talang',
+    payment_term: 'tempo',
+    payee_type: 'individual',
+    paid_by_name: 'Neny',
+  });
+
+  assert.equal(merged.payment_status, 'unpaid');
+  assert.equal(merged.payment_source, 'dana_talang');
+  assert.equal(merged.payment_term, 'tempo');
+  assert.equal(merged.payee_type, 'individual');
+  assert.equal(merged.paid_by_name, 'Neny');
+});
+
+test('hydratePurchaseRowFromDb restores unpaid status from BFMETA even when DB column defaulted to paid', () => {
+  const encodedNotes = encodePurchaseNotesWithMeta({
+    notes: 'Tagihan listrik Desember',
+    payment_status: 'unpaid',
+    payment_source: 'owner_lain',
+    payment_term: 'tempo',
+    paid_by_name: 'Owner 2',
+  });
+
+  const hydrated = hydratePurchaseRowFromDb(
+    {
+      id: 'po-2',
+      expense_category: 'utilitas',
+      supplier_name: 'PLN',
+      invoice_number: 'INV-200',
+      total_cost: 900000,
+      payment_method: 'transfer',
+      // Simulates Postgres DEFAULT 'paid' / 'kas_cafe' when fallback insert omitted newer columns
+      payment_status: 'paid',
+      payment_source: 'kas_cafe',
+      notes: encodedNotes,
+      purchased_by_name: 'Admin',
+      purchase_date: '2026-12-01T10:00:00.000Z',
+    },
+    []
+  );
+
+  assert.equal(hydrated.payment_status, 'unpaid');
+  assert.equal(hydrated.payment_source, 'owner_lain');
+  assert.equal(hydrated.payment_term, 'tempo');
+  assert.equal(hydrated.paid_by_name, 'Owner 2');
+  assert.equal(hydrated.paid_at, undefined);
+  assert.equal(hydrated.notes, 'Tagihan listrik Desember');
+});
+
+test('mergePurchaseWithLocalMeta prefers local unpaid status when fallback_only is true', () => {
+  const dbRowWithDefault = hydratePurchaseRowFromDb(
+    {
+      id: 'po-3',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Roastery',
+      invoice_number: 'INV-300',
+      total_cost: 450000,
+      payment_method: 'transfer',
+      payment_status: 'paid',
+      payment_source: 'kas_cafe',
+      notes: '',
+      purchased_by_name: 'Admin',
+      purchase_date: '2026-12-01T10:00:00.000Z',
+    },
+    []
+  );
+
+  const merged = mergePurchaseWithLocalMeta(dbRowWithDefault, {
+    payment_status: 'unpaid',
+    payment_source: 'dana_talang',
+    payment_term: 'tempo',
+    fallback_only: true,
+  });
+
+  assert.equal(merged.payment_status, 'unpaid');
+  assert.equal(merged.payment_source, 'dana_talang');
+  assert.equal(merged.paid_at, undefined);
+});

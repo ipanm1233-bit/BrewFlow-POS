@@ -1,9 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { OrderRecord, StoreSettings } from '../types';
+import type { CashierShiftRecord, OrderRecord, StoreSettings } from '../types';
 import {
   buildEscPosRasterBitmapBytes,
   buildEscPosReceiptBytes,
+  buildEscPosShiftReportBytes,
 } from './thermalPrinterService';
 import { normalizeWhatsAppPhone } from './whatsappService';
 
@@ -159,6 +160,62 @@ describe('thermalPrinterService & whatsappService pure helpers', () => {
     });
     // GS v 0 command immediately follows ESC @ (2 bytes) + ESC a 1 (3 bytes)
     assert.deepEqual(Array.from(receiptBytes.slice(5, 9)), [0x1d, 0x76, 0x30, 0x00]);
+  });
+
+  it('encodes ESC/POS shift closing report with cash reconciliation and daily financial summary', () => {
+    const shift: CashierShiftRecord = {
+      id: 'shift-1',
+      shift_number: 'SHF-20261201-01',
+      cashier_id: 'u-1',
+      cashier_name: 'Nadia Putri',
+      cashier_role: 'cashier',
+      shift_label: 'Shift Pagi',
+      status: 'closed',
+      started_at: '2026-12-01T08:00:00.000Z',
+      ended_at: '2026-12-01T16:00:00.000Z',
+      opening_cash: 200000,
+      has_cash_sales: true,
+      expected_cash_total: 261600,
+      counted_cash_total: 256600,
+      cash_discrepancy: -5000,
+      cash_reconciliation_status: 'short',
+      notes: 'Uang koin kurang 5rb',
+      summary: {
+        shiftOrderCount: 2,
+        shiftItemsSold: 3,
+        shiftGrossSubtotal: 100000,
+        shiftTotalDiscount: 0,
+        shiftTotalTax: 10000,
+        shiftTotalSales: 110000,
+        shiftCashSales: 61600,
+        shiftCashOrderCount: 1,
+        shiftQrisSales: 48400,
+        shiftQrisOrderCount: 1,
+        shiftDebitSales: 0,
+        shiftDebitOrderCount: 0,
+        shiftCancelledCount: 0,
+        dailyDateKey: '2026-12-01',
+        dailyOrderCount: 2,
+        dailyTotalSales: 110000,
+        dailyCashSales: 61600,
+        dailyQrisSales: 48400,
+        dailyDebitSales: 0,
+        dailyNonSalesIncome: 25000,
+        dailyTotalExpenses: 40000,
+        dailyCashExpenses: 40000,
+        dailyNetCashFlow: 95000,
+      },
+    };
+
+    const bytes = buildEscPosShiftReportBytes(SAMPLE_SETTINGS, shift);
+    assert.equal(bytes[0], 0x1b);
+    assert.equal(bytes[1], 0x40);
+    const decoded = new TextDecoder().decode(bytes);
+    assert.match(decoded, /LAPORAN TUTUP SHIFT/);
+    assert.match(decoded, /SHF-20261201-01/);
+    assert.match(decoded, /REKONSILIASI KAS TUNAI/);
+    assert.match(decoded, /LAPORAN KEUANGAN HARIAN/);
+    assert.match(decoded, /ARUS KAS BERSIH/);
   });
 
   it('normalizes Indonesian phone numbers for WhatsApp gateway', () => {

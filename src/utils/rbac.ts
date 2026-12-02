@@ -48,6 +48,11 @@ export const NAV_ITEMS: NavItemConfig[] = [
     allowedRoles: ['owner', 'manager'],
   },
   {
+    id: 'petty-cash',
+    label: 'Petty Cash',
+    allowedRoles: ['owner', 'manager', 'cashier'],
+  },
+  {
     id: 'vendors',
     label: 'Vendor & Supplier',
     allowedRoles: ['owner', 'manager'],

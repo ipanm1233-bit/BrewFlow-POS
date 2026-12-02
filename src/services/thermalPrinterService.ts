@@ -1,4 +1,5 @@
-import type { OrderRecord, StoreSettings } from '../types';
+import type { CashierShiftRecord, OrderRecord, StoreSettings } from '../types';
+import { formatShiftDuration, getCashReconciliationLabel } from '../utils/cashierShift';
 import { formatDateTime, formatRupiah } from '../utils/format';
 
 // Common BLE GATT Service UUIDs used across Bluetooth thermal receipt printers
@@ -612,3 +613,205 @@ export async function printOrderReceipt(
     };
   }
 }
+
+/**
+ * Pure function: encodes a closed CashierShiftRecord (with daily financial summary & Tunai
+ * cash reconciliation) into universal ESC/POS binary commands for 58mm & 80mm thermal printers.
+ */
+export function buildEscPosShiftReportBytes(
+  settings: StoreSettings,
+  shift: CashierShiftRecord,
+  logoRasterBytes?: Uint8Array | null
+): Uint8Array {
+  const cols = settings.receiptPaperWidth === '80mm' ? 48 : 32;
+  const divider = '-'.repeat(cols);
+  const doubleDivider = '='.repeat(cols);
+  const encoder = new TextEncoder();
+  const chunks: number[] = [];
+
+  const pushBytes = (...bytes: number[]) => {
+    for (const b of bytes) chunks.push(b);
+  };
+  const pushTextLine = (line: string) => {
+    const encoded = encoder.encode(`${line}\n`);
+    for (const b of encoded) chunks.push(b);
+  };
+
+  const snap = shift.summary;
+
+  // Initialize printer
+  pushBytes(0x1b, 0x40);
+  // Header centered
+  pushBytes(0x1b, 0x61, 0x01);
+  if (settings.receiptShowLogo && logoRasterBytes && logoRasterBytes.length > 8) {
+    for (const b of logoRasterBytes) chunks.push(b);
+    pushTextLine('');
+  }
+  pushBytes(0x1b, 0x45, 0x01);
+  pushTextLine(settings.shopName.toUpperCase());
+  pushTextLine('LAPORAN TUTUP SHIFT');
+  pushBytes(0x1b, 0x45, 0x00);
+  if (settings.address) pushTextLine(settings.address);
+  pushTextLine(doubleDivider);
+
+  // Shift Metadata (Left aligned)
+  pushBytes(0x1b, 0x61, 0x00);
+  pushTextLine(padLine('No. Shift', shift.shift_number, cols));
+  pushTextLine(padLine('Kasir', shift.cashier_name, cols));
+  pushTextLine(padLine('Label', shift.shift_label, cols));
+  pushTextLine(padLine('Mulai', formatDateTime(shift.started_at), cols));
+  pushTextLine(padLine('Selesai', formatDateTime(shift.ended_at ?? new Date().toISOString()), cols));
+  pushTextLine(padLine('Durasi', formatShiftDuration(shift.started_at, shift.ended_at), cols));
+  pushTextLine(divider);
+
+  // Shift Sales Breakdown
+  pushBytes(0x1b, 0x45, 0x01);
+  pushTextLine('PENJUALAN SHIFT INI');
+  pushBytes(0x1b, 0x45, 0x00);
+  pushTextLine(padLine('Total Order', `${snap?.shiftOrderCount ?? 0} trx`, cols));
+  pushTextLine(padLine('Item Terjual', `${snap?.shiftItemsSold ?? 0} item`, cols));
+  if ((snap?.shiftCancelledCount ?? 0) > 0) {
+    pushTextLine(padLine('Order Dibatalkan', `${snap?.shiftCancelledCount ?? 0} trx`, cols));
+  }
+  pushTextLine(padLine('Subtotal Kotor', formatRupiah(snap?.shiftGrossSubtotal ?? 0), cols));
+  if ((snap?.shiftTotalDiscount ?? 0) > 0) {
+    pushTextLine(padLine('Total Diskon', `-${formatRupiah(snap?.shiftTotalDiscount ?? 0)}`, cols));
+  }
+  if ((snap?.shiftTotalTax ?? 0) > 0) {
+    pushTextLine(padLine('Total Pajak', formatRupiah(snap?.shiftTotalTax ?? 0), cols));
+  }
+  pushBytes(0x1b, 0x45, 0x01);
+  pushTextLine(padLine('TOTAL SHIFT', formatRupiah(snap?.shiftTotalSales ?? 0), cols));
+  pushBytes(0x1b, 0x45, 0x00);
+  pushTextLine(divider);
+
+  // Payment method breakdown
+  pushBytes(0x1b, 0x45, 0x01);
+  pushTextLine('METODE PEMBAYARAN SHIFT');
+  pushBytes(0x1b, 0x45, 0x00);
+  pushTextLine(
+    padLine(`Tunai (${snap?.shiftCashOrderCount ?? 0})`, formatRupiah(snap?.shiftCashSales ?? 0), cols)
+  );
+  pushTextLine(
+    padLine(`QRIS (${snap?.shiftQrisOrderCount ?? 0})`, formatRupiah(snap?.shiftQrisSales ?? 0), cols)
+  );
+  pushTextLine(
+    padLine(`Debit (${snap?.shiftDebitOrderCount ?? 0})`, formatRupiah(snap?.shiftDebitSales ?? 0), cols)
+  );
+  pushTextLine(divider);
+
+  // Cash Reconciliation
+  pushBytes(0x1b, 0x45, 0x01);
+  pushTextLine('REKONSILIASI KAS TUNAI');
+  pushBytes(0x1b, 0x45, 0x00);
+  pushTextLine(padLine('Modal Kas Awal', formatRupiah(shift.opening_cash), cols));
+  pushTextLine(padLine('Tunai Sistem', formatRupiah(snap?.shiftCashSales ?? 0), cols));
+  pushTextLine(padLine('Seharusnya', formatRupiah(shift.expected_cash_total), cols));
+  if (shift.counted_cash_total !== undefined) {
+    pushTextLine(padLine('Hitung Fisik', formatRupiah(shift.counted_cash_total), cols));
+  }
+  pushBytes(0x1b, 0x45, 0x01);
+  pushTextLine(
+    padLine(
+      'Selisih Kas',
+      getCashReconciliationLabel(shift.cash_reconciliation_status, shift.cash_discrepancy),
+      cols
+    )
+  );
+  pushBytes(0x1b, 0x45, 0x00);
+  pushTextLine(divider);
+
+  // Daily Financial Report
+  pushBytes(0x1b, 0x45, 0x01);
+  pushTextLine(`LAPORAN KEUANGAN HARIAN`);
+  pushBytes(0x1b, 0x45, 0x00);
+  if (snap?.dailyDateKey) {
+    pushTextLine(padLine('Tanggal', snap.dailyDateKey, cols));
+  }
+  pushTextLine(
+    padLine(`Penjualan (${snap?.dailyOrderCount ?? 0})`, formatRupiah(snap?.dailyTotalSales ?? 0), cols)
+  );
+  pushTextLine(padLine('  - Tunai Hari Ini', formatRupiah(snap?.dailyCashSales ?? 0), cols));
+  pushTextLine(padLine('  - QRIS Hari Ini', formatRupiah(snap?.dailyQrisSales ?? 0), cols));
+  pushTextLine(padLine('  - Debit Hari Ini', formatRupiah(snap?.dailyDebitSales ?? 0), cols));
+  pushTextLine(padLine('Pemasukan Lain', formatRupiah(snap?.dailyNonSalesIncome ?? 0), cols));
+  pushTextLine(padLine('Pengeluaran Hari Ini', `-${formatRupiah(snap?.dailyTotalExpenses ?? 0)}`, cols));
+  pushBytes(0x1b, 0x45, 0x01);
+  pushTextLine(padLine('ARUS KAS BERSIH', formatRupiah(snap?.dailyNetCashFlow ?? 0), cols));
+  pushBytes(0x1b, 0x45, 0x00);
+
+  if (shift.notes?.trim()) {
+    pushTextLine(divider);
+    pushTextLine(`Catatan: ${shift.notes.trim()}`);
+  }
+
+  pushTextLine(doubleDivider);
+  pushBytes(0x1b, 0x61, 0x01);
+  pushTextLine('Dicetak otomatis oleh sistem');
+  pushTextLine('');
+  pushTextLine('Kasir          Owner/Manager');
+  pushTextLine('');
+  pushTextLine('(_________)    (_________)');
+  pushTextLine('');
+  pushTextLine('');
+  pushTextLine('');
+
+  if (settings.printerAutoCut) {
+    pushBytes(0x1d, 0x56, 0x41, 0x10);
+  }
+
+  return new Uint8Array(chunks);
+}
+
+/**
+ * Unified shift report receipt printing entry point.
+ * Routes automatically to Bluetooth BLE, WiFi/LAN Network Bridge, USB Serial, or OS Browser Print.
+ */
+export async function printShiftReportReceipt(
+  settings: StoreSettings,
+  shift: CashierShiftRecord
+): Promise<PrinterActionResult> {
+  if (settings.printerConnectionType === 'browser') {
+    await waitForPrintAreaImages();
+    if (typeof window !== 'undefined' && typeof window.print === 'function') {
+      window.print();
+    }
+    return {
+      ok: true,
+      channel: 'browser',
+      message: `Struk laporan shift ${shift.shift_number} dikirim ke dialog cetak browser / driver thermal OS.`,
+    };
+  }
+
+  let logoRasterBytes: Uint8Array | null = null;
+  if (settings.receiptShowLogo && settings.shopLogoUrl) {
+    const maxPx = settings.receiptPaperWidth === '80mm' ? 240 : 168;
+    logoRasterBytes = await rasterizeLogoUrlForEscPos(settings.shopLogoUrl, maxPx);
+  }
+
+  const escposBytes = buildEscPosShiftReportBytes(settings, shift, logoRasterBytes);
+
+  try {
+    if (settings.printerConnectionType === 'bluetooth') {
+      await sendBytesOverBluetooth(escposBytes);
+    } else if (settings.printerConnectionType === 'usb_serial') {
+      await sendBytesOverSerial(escposBytes);
+    } else if (settings.printerConnectionType === 'network') {
+      await sendBytesOverNetwork(settings, escposBytes);
+    }
+
+    return {
+      ok: true,
+      channel: settings.printerConnectionType,
+      message: `Struk laporan shift ${shift.shift_number} berhasil dicetak (${escposBytes.length} byte ESC/POS).`,
+    };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Gagal mengirim laporan shift ke printer thermal.';
+    return {
+      ok: false,
+      channel: settings.printerConnectionType,
+      message: `${detail} Gunakan tombol Cetak Driver Browser di bawah sebagai cadangan.`,
+    };
+  }
+}
+

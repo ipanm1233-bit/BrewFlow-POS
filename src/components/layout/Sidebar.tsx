@@ -1,4 +1,5 @@
 import {
+  Banknote,
   Boxes,
   Calculator,
   ClipboardCheck,
@@ -38,6 +39,7 @@ const PAGE_ICONS: Record<PageId, React.ComponentType<{ className?: string }>> = 
   'menu-hpp': Calculator,
   inventory: Boxes,
   purchasing: Wallet,
+  'petty-cash': Banknote,
   vendors: Truck,
   'stock-opname': ClipboardCheck,
   membership: Users,

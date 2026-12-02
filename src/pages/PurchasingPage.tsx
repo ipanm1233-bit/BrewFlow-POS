@@ -7,6 +7,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  FileSpreadsheet,
   Filter,
   History,
   LayoutDashboard,
@@ -30,6 +31,7 @@ import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ExcelImportModal } from '../components/common/ExcelImportModal';
 import { ModalPortal } from '../components/common/ModalPortal';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
+import { OwnerMonthlyReportModal } from '../components/dashboard/OwnerMonthlyReportModal';
 import { FinanceActivityLogSection } from '../components/finance/FinanceActivityLogSection';
 import { FinanceDashboardSection } from '../components/finance/FinanceDashboardSection';
 import { EditPurchaseModal } from '../components/finance/FinanceEditModals';
@@ -398,6 +400,7 @@ export function PurchasingPage() {
   const [editingPurchase, setEditingPurchase] = useState<PurchaseRecord | null>(null);
   const [settlingPurchase, setSettlingPurchase] = useState<PurchaseRecord | null>(null);
   const [pendingDeletePurchase, setPendingDeletePurchase] = useState<PurchaseRecord | null>(null);
+  const [monthlyReportOpen, setMonthlyReportOpen] = useState(false);
 
   const handleCategoryChange = (nextCat: ExpenseCategoryId) => {
     setExpenseCategory(nextCat);
@@ -1035,6 +1038,17 @@ export function PurchasingPage() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          {user && canViewFinancialProfit(user.role) && (
+            <button
+              type="button"
+              data-testid="finance-open-monthly-report-btn"
+              onClick={() => setMonthlyReportOpen(true)}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#109A58] bg-white px-3.5 text-xs font-semibold text-[#109A58] transition-colors hover:bg-[#E6F5EE] whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              <span>Laporan Bulanan</span>
+            </button>
+          )}
           <ExcelImportModal
             mode="finance"
             testId="import-finance-excel"
@@ -1065,6 +1079,10 @@ export function PurchasingPage() {
           />
         </div>
       </div>
+
+      {monthlyReportOpen && user && canViewFinancialProfit(user.role) && (
+        <OwnerMonthlyReportModal onClose={() => setMonthlyReportOpen(false)} />
+      )}
 
       {unlinkedFinanceInventorySummary.unlinkedLinesCount > 0 &&
         (user?.role === 'owner' || user?.role === 'manager') && (

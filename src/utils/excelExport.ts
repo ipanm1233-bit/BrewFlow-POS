@@ -3,16 +3,20 @@ import type {
   Category,
   EmployeeAllowanceLog,
   ExpenseCategoryId,
+  ExpenseFundingSource,
   FinanceIncomeRecord,
   InventoryItem,
   MenuItem,
   OrderRecord,
   OrderStatus,
+  PettyCashTransaction,
+  PettyCashWeeklyBudget,
   PurchaseRecord,
   StockOpnameLog,
 } from '../types';
 import {
   getDefaultExpenseCategoryForInventory,
+  getExpenseCategory,
   getExpenseCategoryLabel,
   isInventoryLinkedExpenseCategory,
 } from './expenseCategories';
@@ -31,8 +35,15 @@ import {
 import { summarizeMonthlyEmployeeAllowances } from './employeeAllowance';
 import {
   calculateFinanceDashboardMetrics,
+  getFinanceIncomeCategory,
   getFinanceIncomeCategoryLabel,
 } from './financeAnalytics';
+import {
+  calculateMonthlyPettyCashSummary,
+  getPettyCashCategoryLabel,
+  type MonthlyPettyCashWeekSlice,
+  type PettyCashCategorySummary,
+} from './pettyCash';
 import { calculateMenuHpp } from './posCalculations';
 
 export type ExportPeriodPreset =
@@ -941,8 +952,25 @@ export function buildStockOpnameExcelData(params: {
 }
 
 // ============================================================================
-// 6. OWNER COMPREHENSIVE MONTHLY REPORT (KEUANGAN PENJUALAN + STOK COFFEE SHOP)
+// 6. OWNER COMPREHENSIVE MONTHLY REPORT (LABA RUGI, PETTY CASH, OPERASIONAL & STOK)
 // ============================================================================
+export interface MonthlyExpenseCategoryItem {
+  categoryId: ExpenseCategoryId;
+  label: string;
+  group: 'stock_asset' | 'operational';
+  total: number;
+  count: number;
+  sharePercent: number;
+}
+
+export interface MonthlyFundingSourceItem {
+  source: ExpenseFundingSource;
+  label: string;
+  total: number;
+  count: number;
+  unpaidTotal: number;
+}
+
 export interface MonthlyOwnerReportMetrics {
   yearMonth: string;
   monthLabel: string;
@@ -953,21 +981,53 @@ export interface MonthlyOwnerReportMetrics {
   voucherDiscounts: number;
   taxCollected: number;
   netSalesRevenue: number;
+  posSalesExTax: number;
+  nonSalesOperatingIncome: number;
+  capitalInjectionIncome: number;
+  nonSalesIncomeCount: number;
+  totalOperatingRevenue: number; // posSalesExTax + nonSalesOperatingIncome
+  totalCashInflow: number; // netSalesRevenue + nonSalesOperatingIncome + capitalInjectionIncome
   soldHppCost: number;
-  grossProfit: number;
+  foodCostPercent: number;
+  grossProfit: number; // posSalesExTax - soldHppCost
   grossMarginPercent: number;
   cashRevenue: number;
   qrisRevenue: number;
   debitRevenue: number;
   purchaseCount: number;
   totalPurchaseNet: number;
+  rawMaterialPurchaseNet: number;
+  packagingPurchaseNet: number;
+  assetPurchaseNet: number;
   stockPurchaseNet: number;
   operationalExpenseNet: number;
+  operationalExpenseBreakdown: MonthlyExpenseCategoryItem[];
+  stockExpenseBreakdown: MonthlyExpenseCategoryItem[];
+  fundingSourceBreakdown: MonthlyFundingSourceItem[];
+  unpaidExpenseTotal: number;
+  unpaidExpenseCount: number;
   totalMarketplaceDiscounts: number;
   totalShippingAndFees: number;
+  // Petty Cash (Kas Kecil yang ditentukan Kasir)
+  pettyCashAllocatedBudget: number;
+  pettyCashTopUp: number;
+  pettyCashExpenseTotal: number;
+  pettyCashExpenseCount: number;
+  pettyCashRemainingBalance: number;
+  pettyCashUsagePercent: number;
+  pettyCashWeeklyBreakdown: MonthlyPettyCashWeekSlice[];
+  pettyCashCategoryBreakdown: PettyCashCategorySummary[];
+  // Jatah Karyawan
   employeeAllowanceCount: number;
   employeeAllowanceHppCost: number;
-  estimatedNetCashFlow: number;
+  // Total Beban Operasional & Profitabilitas Store
+  totalOperatingExpensesAll: number; // operationalExpenseNet + pettyCashExpenseTotal + employeeAllowanceHppCost
+  operatingNetProfit: number; // totalOperatingRevenue - soldHppCost - totalOperatingExpensesAll
+  netProfitMarginPercent: number; // operatingNetProfit / totalOperatingRevenue * 100
+  // Arus Kas
+  totalCashOutflow: number; // totalPurchaseNet + pettyCashExpenseTotal
+  estimatedNetCashFlow: number; // totalCashInflow - totalCashOutflow
+  // Stok & Opname
   totalInventoryItems: number;
   lowStockCount: number;
   totalStockValuation: number;
@@ -1009,6 +1069,10 @@ export function buildMonthlyOwnerReportData(params: {
   menus: MenuItem[];
   inventory: InventoryItem[];
   purchases: PurchaseRecord[];
+  financeIncomes?: FinanceIncomeRecord[];
+  pettyCashTransactions?: PettyCashTransaction[];
+  pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
+  defaultWeeklyPettyCashBudget?: number;
   opnameLogs: StockOpnameLog[];
   employeeAllowances: EmployeeAllowanceLog[];
   shopName?: string;
@@ -1019,6 +1083,10 @@ export function buildMonthlyOwnerReportData(params: {
     menus,
     inventory,
     purchases,
+    financeIncomes = [],
+    pettyCashTransactions = [],
+    pettyCashWeeklyBudgets = [],
+    defaultWeeklyPettyCashBudget,
     opnameLogs,
     employeeAllowances,
     shopName,
@@ -1062,7 +1130,9 @@ export function buildMonthlyOwnerReportData(params: {
       } else {
         const foundMenu = menuById.get(item.menu_id);
         if (foundMenu) {
-          orderHpp += calculateMenuHpp(foundMenu.selling_price, foundMenu.recipes, inventory).totalHpp * item.quantity;
+          orderHpp +=
+            calculateMenuHpp(foundMenu.selling_price, foundMenu.recipes, inventory).totalHpp *
+            item.quantity;
         }
       }
     }
@@ -1080,31 +1150,85 @@ export function buildMonthlyOwnerReportData(params: {
       'Pajak (Rp)': order.tax_amount,
       'Total Netto (Rp)': order.total_amount,
       'Estimasi HPP (Rp)': orderHpp,
-      'Laba Kotor (Rp)': order.total_amount - orderHpp,
+      'Laba Kotor (Rp)': order.total_amount - order.tax_amount - orderHpp,
     });
   }
 
-  const grossProfit = netSalesRevenue - soldHppCost;
-  const grossMarginPercent = netSalesRevenue > 0 ? (grossProfit / netSalesRevenue) * 100 : 0;
+  // Non-sales incomes in month
+  const monthIncomes = financeIncomes.filter((inc) =>
+    isIsoDateInRange(inc.income_date, startDate, endDate)
+  );
+  let nonSalesOperatingIncome = 0;
+  let capitalInjectionIncome = 0;
+  for (const inc of monthIncomes) {
+    const amt = Math.max(0, Math.round(Number(inc.amount) || 0));
+    if (getFinanceIncomeCategory(inc.category).isCapitalInjection) {
+      capitalInjectionIncome += amt;
+    } else {
+      nonSalesOperatingIncome += amt;
+    }
+  }
 
-  // Purchases in month
+  const posSalesExTax = Math.max(0, netSalesRevenue - taxCollected);
+  const totalOperatingRevenue = posSalesExTax + nonSalesOperatingIncome;
+  const totalCashInflow = netSalesRevenue + nonSalesOperatingIncome + capitalInjectionIncome;
+
+  const grossProfit = Math.round(posSalesExTax - soldHppCost);
+  const grossMarginPercent =
+    posSalesExTax > 0 ? Number(((grossProfit / posSalesExTax) * 100).toFixed(1)) : 0;
+  const foodCostPercent =
+    posSalesExTax > 0 ? Number(((soldHppCost / posSalesExTax) * 100).toFixed(1)) : 0;
+
+  // Purchases & Operational Expenses in month
   const monthPurchases = purchases.filter((p) =>
     isIsoDateInRange(p.purchase_date, startDate, endDate)
   );
   let totalPurchaseNet = 0;
+  let rawMaterialPurchaseNet = 0;
+  let packagingPurchaseNet = 0;
+  let assetPurchaseNet = 0;
   let stockPurchaseNet = 0;
   let operationalExpenseNet = 0;
   let totalMarketplaceDiscounts = 0;
   let totalShippingAndFees = 0;
   const inboundByItem = new Map<string, number>();
+  const expenseCatMap = new Map<
+    ExpenseCategoryId,
+    { label: string; group: 'stock_asset' | 'operational'; total: number; count: number }
+  >();
 
   const purchaseRows: Array<Record<string, string | number>> = monthPurchases.map((po) => {
-    totalPurchaseNet += po.total_cost;
-    if (isInventoryLinkedExpenseCategory(po.expense_category)) {
-      stockPurchaseNet += po.total_cost;
+    const cost = Math.max(0, Math.round(Number(po.total_cost) || 0));
+    totalPurchaseNet += cost;
+    const catDef = getExpenseCategory(po.expense_category);
+    if (catDef.id === 'pembelian_bahan_baku') {
+      rawMaterialPurchaseNet += cost;
+      stockPurchaseNet += cost;
+    } else if (catDef.id === 'kemasan_perlengkapan') {
+      packagingPurchaseNet += cost;
+      stockPurchaseNet += cost;
+    } else if (catDef.id === 'pembelian_asset') {
+      assetPurchaseNet += cost;
+      stockPurchaseNet += cost;
+    } else if (isInventoryLinkedExpenseCategory(po.expense_category)) {
+      stockPurchaseNet += cost;
     } else {
-      operationalExpenseNet += po.total_cost;
+      operationalExpenseNet += cost;
     }
+
+    const prevCat = expenseCatMap.get(catDef.id);
+    if (prevCat) {
+      prevCat.total += cost;
+      prevCat.count += 1;
+    } else {
+      expenseCatMap.set(catDef.id, {
+        label: catDef.label,
+        group: catDef.group,
+        total: cost,
+        count: 1,
+      });
+    }
+
     const itemDisc = po.total_item_discount ?? 0;
     const mktVoucher = po.marketplace_voucher_discount ?? 0;
     const ship = po.shipping_cost ?? 0;
@@ -1121,6 +1245,9 @@ export function buildMonthlyOwnerReportData(params: {
       }
     }
 
+    const paymentStatus = resolvePurchasePaymentStatus(po);
+    const paymentSource = resolvePurchasePaymentSource(po);
+
     return {
       'Tanggal & Jam': formatDateTimeId(po.purchase_date),
       'No. Invoice': po.invoice_number,
@@ -1129,13 +1256,66 @@ export function buildMonthlyOwnerReportData(params: {
           ? `Marketplace (${po.marketplace_name || 'Online'})`
           : 'Offline',
       Kategori: getExpenseCategoryLabel(po.expense_category),
-      'Supplier / Toko': po.supplier_name,
-      'Subtotal Bruto (Rp)': po.subtotal_before_discount ?? po.total_cost,
+      Kelompok: catDef.group === 'stock_asset' ? 'Stok & Aset' : 'Operasional',
+      'Supplier / Penerima': po.supplier_name,
+      'Status Bayar': getPaymentStatusLabel(paymentStatus),
+      'Sumber Dana': getFundingSourceLabel(paymentSource),
+      'Dibayarkan Oleh':
+        po.paid_by_name?.trim() || (paymentStatus === 'paid' ? po.purchased_by_name : '-'),
+      'Subtotal Bruto (Rp)': po.subtotal_before_discount ?? cost,
       'Diskon Produk (Rp)': itemDisc,
       'Voucher Marketplace (Rp)': mktVoucher,
       'Ongkir + Biaya Layanan (Rp)': ship + fee,
-      'Total Netto (Rp)': po.total_cost,
+      'Total Netto (Rp)': cost,
     };
+  });
+
+  const operationalExpenseBreakdown: MonthlyExpenseCategoryItem[] = Array.from(
+    expenseCatMap.entries()
+  )
+    .filter(([, stat]) => stat.group === 'operational')
+    .map(([categoryId, stat]) => ({
+      categoryId,
+      label: stat.label,
+      group: stat.group,
+      total: stat.total,
+      count: stat.count,
+      sharePercent:
+        operationalExpenseNet > 0
+          ? Number(((stat.total / operationalExpenseNet) * 100).toFixed(1))
+          : 0,
+    }))
+    .sort((a, b) => b.total - a.total);
+
+  const stockExpenseBreakdown: MonthlyExpenseCategoryItem[] = Array.from(expenseCatMap.entries())
+    .filter(([, stat]) => stat.group === 'stock_asset')
+    .map(([categoryId, stat]) => ({
+      categoryId,
+      label: stat.label,
+      group: stat.group,
+      total: stat.total,
+      count: stat.count,
+      sharePercent:
+        stockPurchaseNet > 0 ? Number(((stat.total / stockPurchaseNet) * 100).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => b.total - a.total);
+
+  const tempoSummary = calculateTempoPayablesSummary(monthPurchases);
+  const fundingSummary = calculateFundingSourceSummary(monthPurchases);
+  const fundingSourceBreakdown: MonthlyFundingSourceItem[] = fundingSummary.ordered.map((b) => ({
+    source: b.source,
+    label: b.label,
+    total: b.total,
+    count: b.count,
+    unpaidTotal: b.unpaidTotal,
+  }));
+
+  // Petty Cash in month
+  const pettyCashSummary = calculateMonthlyPettyCashSummary({
+    yearMonth,
+    transactions: pettyCashTransactions,
+    weeklyBudgets: pettyCashWeeklyBudgets,
+    defaultWeeklyBudget: defaultWeeklyPettyCashBudget,
   });
 
   // Employee Meal & Drink Allowances in month
@@ -1154,6 +1334,21 @@ export function buildMonthlyOwnerReportData(params: {
       Catatan: log.notes || '-',
     })
   );
+
+  // Store Net Profit & Store Profit Margin
+  const totalOperatingExpensesAll =
+    operationalExpenseNet + pettyCashSummary.totalExpense + allowanceSummary.totalHppCost;
+  const operatingNetProfit = Math.round(
+    totalOperatingRevenue - soldHppCost - totalOperatingExpensesAll
+  );
+  const netProfitMarginPercent =
+    totalOperatingRevenue > 0
+      ? Number(((operatingNetProfit / totalOperatingRevenue) * 100).toFixed(1))
+      : 0;
+
+  // Cash Flow (including Petty Cash expenses)
+  const totalCashOutflow = totalPurchaseNet + pettyCashSummary.totalExpense;
+  const estimatedNetCashFlow = Math.round(totalCashInflow - totalCashOutflow);
 
   // Stock & Opname in month
   const monthOpname = opnameLogs.filter((log) =>
@@ -1203,8 +1398,6 @@ export function buildMonthlyOwnerReportData(params: {
     };
   });
 
-  const estimatedNetCashFlow = netSalesRevenue - totalPurchaseNet;
-
   const metrics: MonthlyOwnerReportMetrics = {
     yearMonth,
     monthLabel,
@@ -1215,20 +1408,47 @@ export function buildMonthlyOwnerReportData(params: {
     voucherDiscounts,
     taxCollected,
     netSalesRevenue,
+    posSalesExTax,
+    nonSalesOperatingIncome,
+    capitalInjectionIncome,
+    nonSalesIncomeCount: monthIncomes.length,
+    totalOperatingRevenue,
+    totalCashInflow,
     soldHppCost,
+    foodCostPercent,
     grossProfit,
-    grossMarginPercent: Number(grossMarginPercent.toFixed(1)),
+    grossMarginPercent,
     cashRevenue,
     qrisRevenue,
     debitRevenue,
     purchaseCount: monthPurchases.length,
     totalPurchaseNet,
+    rawMaterialPurchaseNet,
+    packagingPurchaseNet,
+    assetPurchaseNet,
     stockPurchaseNet,
     operationalExpenseNet,
+    operationalExpenseBreakdown,
+    stockExpenseBreakdown,
+    fundingSourceBreakdown,
+    unpaidExpenseTotal: tempoSummary.unpaidTotal,
+    unpaidExpenseCount: tempoSummary.unpaidCount,
     totalMarketplaceDiscounts,
     totalShippingAndFees,
+    pettyCashAllocatedBudget: pettyCashSummary.totalAllocatedBudget,
+    pettyCashTopUp: pettyCashSummary.totalTopUp,
+    pettyCashExpenseTotal: pettyCashSummary.totalExpense,
+    pettyCashExpenseCount: pettyCashSummary.expenseCount,
+    pettyCashRemainingBalance: pettyCashSummary.remainingBalance,
+    pettyCashUsagePercent: pettyCashSummary.usagePercent,
+    pettyCashWeeklyBreakdown: pettyCashSummary.weeklyBreakdown,
+    pettyCashCategoryBreakdown: pettyCashSummary.categoryBreakdown,
     employeeAllowanceCount: allowanceSummary.totalClaims,
     employeeAllowanceHppCost: allowanceSummary.totalHppCost,
+    totalOperatingExpensesAll,
+    operatingNetProfit,
+    netProfitMarginPercent,
+    totalCashOutflow,
     estimatedNetCashFlow,
     totalInventoryItems: inventory.length,
     lowStockCount,
@@ -1241,58 +1461,144 @@ export function buildMonthlyOwnerReportData(params: {
   const summaryRows: Array<Record<string, string | number>> = [
     { Bagian: 'IDENTITAS', Keterangan: 'Nama Coffee Shop', Nilai: shopName || 'BrewFlow Coffee' },
     { Bagian: 'IDENTITAS', Keterangan: 'Periode Laporan Bulanan', Nilai: monthLabel },
-    { Bagian: 'PENJUALAN', Keterangan: 'Transaksi Selesai', Nilai: completedOrders.length },
-    { Bagian: 'PENJUALAN', Keterangan: 'Transaksi Dibatalkan', Nilai: cancelledOrders.length },
-    { Bagian: 'PENJUALAN', Keterangan: 'Penjualan Kotor / Subtotal (Rp)', Nilai: grossSales },
-    { Bagian: 'PENJUALAN', Keterangan: 'Diskon Member (Rp)', Nilai: memberDiscounts },
-    { Bagian: 'PENJUALAN', Keterangan: 'Diskon Voucher Promo (Rp)', Nilai: voucherDiscounts },
-    { Bagian: 'PENJUALAN', Keterangan: 'Pajak Terkumpul (Rp)', Nilai: taxCollected },
-    { Bagian: 'PENJUALAN', Keterangan: 'Total Omzet Netto (Rp)', Nilai: netSalesRevenue },
-    { Bagian: 'PENJUALAN', Keterangan: 'Omzet Tunai (Rp)', Nilai: cashRevenue },
-    { Bagian: 'PENJUALAN', Keterangan: 'Omzet QRIS (Rp)', Nilai: qrisRevenue },
-    { Bagian: 'PENJUALAN', Keterangan: 'Omzet Kartu Debit (Rp)', Nilai: debitRevenue },
-    { Bagian: 'PROFITABILITAS', Keterangan: 'Total HPP Penjualan (Rp)', Nilai: soldHppCost },
-    { Bagian: 'PROFITABILITAS', Keterangan: 'Laba Kotor Penjualan (Rp)', Nilai: grossProfit },
-    {
-      Bagian: 'PROFITABILITAS',
-      Keterangan: 'Margin Kotor (%)',
-      Nilai: `${metrics.grossMarginPercent}%`,
-    },
-    {
-      Bagian: 'JATAH KARYAWAN',
-      Keterangan: 'Jumlah Klaim Jatah Makan & Minum',
-      Nilai: allowanceSummary.totalClaims,
-    },
-    {
-      Bagian: 'JATAH KARYAWAN',
-      Keterangan: 'Total Biaya HPP Jatah Karyawan (Rp)',
-      Nilai: allowanceSummary.totalHppCost,
-    },
-    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Jumlah Transaksi Pembelian', Nilai: monthPurchases.length },
-    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Belanja Bahan Baku, Kemasan & Aset (Rp)', Nilai: stockPurchaseNet },
-    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Pengeluaran Operasional Lainnya (Rp)', Nilai: operationalExpenseNet },
-    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Total Penghematan Diskon & Voucher Marketplace (Rp)', Nilai: totalMarketplaceDiscounts },
-    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Total Ongkir & Biaya Layanan Marketplace (Rp)', Nilai: totalShippingAndFees },
-    { Bagian: 'PEMBELIAN & BIAYA', Keterangan: 'Total Pengeluaran Netto (Rp)', Nilai: totalPurchaseNet },
-    { Bagian: 'ARUS KAS', Keterangan: 'Estimasi Arus Kas Bersih Bulanan (Omzet - Pengeluaran) (Rp)', Nilai: estimatedNetCashFlow },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Transaksi Selesai', Nilai: completedOrders.length },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Transaksi Dibatalkan', Nilai: cancelledOrders.length },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Penjualan Kotor / Subtotal (Rp)', Nilai: grossSales },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Diskon Member (Rp)', Nilai: memberDiscounts },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Diskon Voucher Promo (Rp)', Nilai: voucherDiscounts },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Pajak Terkumpul (Rp)', Nilai: taxCollected },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Omzet Penjualan Netto Termasuk Pajak (Rp)', Nilai: netSalesRevenue },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Pendapatan Penjualan Bersih Ex-Pajak (Rp)', Nilai: posSalesExTax },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Pemasukan Non-Penjualan Operasional (Rp)', Nilai: nonSalesOperatingIncome },
+    { Bagian: 'PENDAPATAN', Keterangan: 'TOTAL PENDAPATAN OPERASIONAL STORE (Rp)', Nilai: totalOperatingRevenue },
+    { Bagian: 'PENDAPATAN', Keterangan: 'Suntikan Modal / Investor (Non-P&L) (Rp)', Nilai: capitalInjectionIncome },
+    { Bagian: 'METODE BAYAR POS', Keterangan: 'Omzet Tunai (Rp)', Nilai: cashRevenue },
+    { Bagian: 'METODE BAYAR POS', Keterangan: 'Omzet QRIS (Rp)', Nilai: qrisRevenue },
+    { Bagian: 'METODE BAYAR POS', Keterangan: 'Omzet Kartu Debit (Rp)', Nilai: debitRevenue },
+    { Bagian: 'LABA KOTOR', Keterangan: 'Total HPP Penjualan Terjual (Rp)', Nilai: soldHppCost },
+    { Bagian: 'LABA KOTOR', Keterangan: 'Rasio Food/Beverage Cost (%)', Nilai: `${foodCostPercent}%` },
+    { Bagian: 'LABA KOTOR', Keterangan: 'Laba Kotor Penjualan (Rp)', Nilai: grossProfit },
+    { Bagian: 'LABA KOTOR', Keterangan: 'Margin Laba Kotor (%)', Nilai: `${grossMarginPercent}%` },
+    { Bagian: 'BEBAN OPERASIONAL', Keterangan: 'Pengeluaran Operasional Lainnya (Gaji, Sewa, Utilitas, dll.) (Rp)', Nilai: operationalExpenseNet },
+    ...operationalExpenseBreakdown.map((item) => ({
+      Bagian: 'BEBAN OPERASIONAL',
+      Keterangan: `  • ${item.label} (${item.count}x) (Rp)`,
+      Nilai: item.total,
+    })),
+    { Bagian: 'PETTY CASH', Keterangan: 'Total Alokasi Petty Cash Bulanan (Rp)', Nilai: pettyCashSummary.totalAllocatedBudget },
+    { Bagian: 'PETTY CASH', Keterangan: 'Total Top-Up Petty Cash (Rp)', Nilai: pettyCashSummary.totalTopUp },
+    { Bagian: 'PETTY CASH', Keterangan: 'Total Penggunaan Petty Cash Bulanan (Rp)', Nilai: pettyCashSummary.totalExpense },
+    { Bagian: 'PETTY CASH', Keterangan: 'Jumlah Transaksi Pengeluaran Petty Cash', Nilai: pettyCashSummary.expenseCount },
+    { Bagian: 'PETTY CASH', Keterangan: 'Sisa Saldo Petty Cash Bulanan (Rp)', Nilai: pettyCashSummary.remainingBalance },
+    { Bagian: 'JATAH KARYAWAN', Keterangan: 'Jumlah Klaim Jatah Makan & Minum', Nilai: allowanceSummary.totalClaims },
+    { Bagian: 'JATAH KARYAWAN', Keterangan: 'Total Beban HPP Jatah Karyawan (Rp)', Nilai: allowanceSummary.totalHppCost },
+    { Bagian: 'LABA BERSIH STORE', Keterangan: 'Total Seluruh Beban Operasional (Ops + Petty Cash + Jatah HPP) (Rp)', Nilai: totalOperatingExpensesAll },
+    { Bagian: 'LABA BERSIH STORE', Keterangan: 'LABA BERSIH OPERASIONAL STORE (NET PROFIT) (Rp)', Nilai: operatingNetProfit },
+    { Bagian: 'LABA BERSIH STORE', Keterangan: 'MARGIN KEUNTUNGAN BERSIH STORE (NET MARGIN) (%)', Nilai: `${netProfitMarginPercent}%` },
+    { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Jumlah Transaksi Pembelian & Pengeluaran', Nilai: monthPurchases.length },
+    { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Pembelian Bahan Baku (Rp)', Nilai: rawMaterialPurchaseNet },
+    { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Pembelian Kemasan & Perlengkapan (Rp)', Nilai: packagingPurchaseNet },
+    { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Pembelian Asset Coffee Shop (Rp)', Nilai: assetPurchaseNet },
+    { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Penghematan Diskon & Voucher Marketplace (Rp)', Nilai: totalMarketplaceDiscounts },
+    { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Ongkir & Biaya Layanan Marketplace (Rp)', Nilai: totalShippingAndFees },
+    { Bagian: 'BELANJA STOK & ASET', Keterangan: 'Pengeluaran Belum Dibayar / Tempo (Rp)', Nilai: tempoSummary.unpaidTotal },
+    ...fundingSourceBreakdown.map((f) => ({
+      Bagian: 'SUMBER DANA',
+      Keterangan: `${f.label} (${f.count} transaksi) (Rp)`,
+      Nilai: f.total,
+    })),
+    { Bagian: 'ARUS KAS', Keterangan: 'Total Kas Masuk Bulanan (Rp)', Nilai: totalCashInflow },
+    { Bagian: 'ARUS KAS', Keterangan: 'Total Kas Keluar Bulanan (Pembelian + Operasional + Petty Cash) (Rp)', Nilai: totalCashOutflow },
+    { Bagian: 'ARUS KAS', Keterangan: 'ARUS KAS BERSIH BULANAN (NET CASH FLOW) (Rp)', Nilai: estimatedNetCashFlow },
     { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Total SKU / Item Inventori', Nilai: inventory.length },
     { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Item Stok Menipis / Habis', Nilai: lowStockCount },
-    { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Total Valuasi Stok Saat Ini (Rp)', Nilai: totalStockValuation },
+    { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Total Valuasi Stok & Aset Saat Ini (Rp)', Nilai: totalStockValuation },
     { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Sesi Stock Opname Bulan Ini', Nilai: monthOpname.length },
     { Bagian: 'STOK COFFEE SHOP', Keterangan: 'Nilai Selisih Stock Opname (Rp)', Nilai: opnameVarianceValue },
+  ];
+
+  // Operational Expenses & Funding breakdown sheet
+  const operationalExpenseRows: Array<Record<string, string | number>> = [
+    ...operationalExpenseBreakdown.map((item) => ({
+      Kelompok: 'Beban Operasional',
+      Kategori: item.label,
+      'Jumlah Transaksi': item.count,
+      'Total Nominal (Rp)': item.total,
+      'Porsi (%)': `${item.sharePercent}%`,
+    })),
+    {
+      Kelompok: 'Petty Cash (Kas Kecil)',
+      Kategori: 'Penggunaan Petty Cash Bulanan',
+      'Jumlah Transaksi': pettyCashSummary.expenseCount,
+      'Total Nominal (Rp)': pettyCashSummary.totalExpense,
+      'Porsi (%)':
+        totalOperatingExpensesAll > 0
+          ? `${Number(((pettyCashSummary.totalExpense / totalOperatingExpensesAll) * 100).toFixed(1))}%`
+          : '0%',
+    },
+    {
+      Kelompok: 'Jatah Karyawan',
+      Kategori: 'Beban HPP Jatah Makan/Minum Karyawan',
+      'Jumlah Transaksi': allowanceSummary.totalClaims,
+      'Total Nominal (Rp)': allowanceSummary.totalHppCost,
+      'Porsi (%)':
+        totalOperatingExpensesAll > 0
+          ? `${Number(((allowanceSummary.totalHppCost / totalOperatingExpensesAll) * 100).toFixed(1))}%`
+          : '0%',
+    },
+    ...stockExpenseBreakdown.map((item) => ({
+      Kelompok: 'Belanja Stok & Aset',
+      Kategori: item.label,
+      'Jumlah Transaksi': item.count,
+      'Total Nominal (Rp)': item.total,
+      'Porsi (%)': `${item.sharePercent}%`,
+    })),
+  ];
+
+  // Monthly Petty Cash sheet (Weekly summary + transactions)
+  const pettyCashRows: Array<Record<string, string | number>> = [
+    ...pettyCashSummary.weeklyBreakdown.map((wk) => ({
+      Bagian: `Rekap Minggu ${wk.weekNumber}`,
+      'Tanggal / Periode': wk.periodLabel,
+      'No. Ref': '-',
+      Jenis: 'Rekap Mingguan',
+      Kategori: `Ditentukan oleh: ${wk.budgetSetByName}`,
+      'Deskripsi / Keperluan': `Alokasi Rp ${wk.allocatedBudget.toLocaleString('id-ID')} · Top-Up Rp ${wk.totalTopUp.toLocaleString('id-ID')} · Sisa Rp ${wk.remainingBalance.toLocaleString('id-ID')}`,
+      'Nominal (Rp)': wk.totalExpense,
+      'Kasir / Pencatat': wk.budgetSetByName,
+      Catatan: `${wk.expenseCount} pengeluaran (${wk.usagePercent}% terpakai)`,
+    })),
+    ...pettyCashSummary.transactions.map((tx) => ({
+      Bagian: 'Detail Transaksi',
+      'Tanggal / Periode': formatDateTimeId(tx.transaction_date),
+      'No. Ref': tx.reference_number,
+      Jenis: tx.entry_type === 'topup' ? 'Top-Up / Isi Ulang' : 'Pengeluaran Petty Cash',
+      Kategori:
+        tx.entry_type === 'topup' ? 'Isi Ulang Kas Kecil' : getPettyCashCategoryLabel(tx.category),
+      'Deskripsi / Keperluan': tx.recipient ? `${tx.title} (${tx.recipient})` : tx.title,
+      'Nominal (Rp)': tx.amount,
+      'Kasir / Pencatat': tx.recorded_by_name,
+      Catatan: tx.notes || tx.receipt_note || '-',
+    })),
   ];
 
   const payload: ExcelExportPayload = {
     fileName: `${sanitizeFilePrefix(shopName)}_Laporan_Bulanan_${yearMonth}.xlsx`,
     sheets: [
-      { name: 'Ringkasan Bulanan', rows: summaryRows },
+      { name: 'Ringkasan & Laba Rugi', rows: summaryRows },
+      { name: 'Pengeluaran Operasional', rows: operationalExpenseRows },
+      { name: 'Petty Cash Bulanan', rows: pettyCashRows },
       { name: 'Rincian Penjualan', rows: salesRows },
       { name: 'Rincian Pembelian', rows: purchaseRows },
       { name: 'Laporan Stok & Opname', rows: stockRows },
       { name: 'Jatah Karyawan', rows: allowanceRows },
     ],
-    recordCount: completedOrders.length + monthPurchases.length + inventory.length,
-    summaryText: `${completedOrders.length} penjualan · ${monthPurchases.length} pembelian · ${inventory.length} item stok · ${allowanceSummary.totalClaims} jatah karyawan`,
+    recordCount:
+      completedOrders.length +
+      monthPurchases.length +
+      pettyCashSummary.transactions.length +
+      inventory.length,
+    summaryText: `${completedOrders.length} penjualan · ${monthPurchases.length} pembelian/ops · ${pettyCashSummary.expenseCount} petty cash · margin bersih ${netProfitMarginPercent}%`,
   };
 
   return { metrics, payload };

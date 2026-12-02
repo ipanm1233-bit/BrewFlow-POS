@@ -11,6 +11,10 @@ import type {
   StoreSettings,
 } from '../types';
 import type { SupabaseSyncStatus } from './posService';
+import {
+  encodePurchaseNotesWithMeta,
+  stripPurchaseNotesMeta,
+} from '../utils/purchaseMetaSync';
 
 export type InventoryStockSeverity = 'asset' | 'critical' | 'low' | 'ok';
 
@@ -314,13 +318,15 @@ export async function persistPurchaseToSupabase(params: {
 
   try {
     const { purchase, purchasedById, updatedInventoryItems } = params;
+    const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
+    const notesWithMeta = encodePurchaseNotesWithMeta(purchase);
     const corePurchasePayload = {
       expense_category: purchase.expense_category,
       supplier_name: purchase.supplier_name,
       invoice_number: purchase.invoice_number,
       total_cost: purchase.total_cost,
       payment_method: purchase.payment_method ?? 'transfer',
-      notes: purchase.notes ?? '',
+      notes: notesWithMeta,
       purchased_by: isUuid(purchasedById) ? purchasedById : null,
       purchased_by_name: purchase.purchased_by_name,
       purchase_date: purchase.purchase_date,
@@ -338,9 +344,11 @@ export async function persistPurchaseToSupabase(params: {
     };
     const fullPurchasePayload = {
       ...tempoPurchasePayload,
+      notes: cleanNotes,
       payment_source: purchase.payment_source ?? 'kas_cafe',
     };
 
+    let usedCoreFallback = false;
     let { data: insertedPurchase, error: purchaseError } = await supabase
       .from('purchases')
       .insert(fullPurchasePayload)
@@ -348,6 +356,7 @@ export async function persistPurchaseToSupabase(params: {
       .single();
 
     if (purchaseError && isMissingColumnError(purchaseError.message)) {
+      usedCoreFallback = true;
       const tempoRes = await supabase
         .from('purchases')
         .insert(tempoPurchasePayload)
@@ -358,6 +367,7 @@ export async function persistPurchaseToSupabase(params: {
     }
 
     if (purchaseError && isMissingColumnError(purchaseError.message)) {
+      usedCoreFallback = true;
       const fallbackRes = await supabase
         .from('purchases')
         .insert(corePurchasePayload)
@@ -422,7 +432,12 @@ export async function persistPurchaseToSupabase(params: {
       };
     }
 
-    return { mode: 'supabase', synced: Boolean(persistedPurchaseId), id: persistedPurchaseId };
+    return {
+      mode: 'supabase',
+      synced: Boolean(persistedPurchaseId),
+      usedCoreFallback,
+      id: persistedPurchaseId,
+    };
   } catch (err) {
     return {
       mode: 'supabase',
@@ -447,14 +462,17 @@ export async function updatePurchaseInSupabase(params: {
 
   try {
     const { purchase, updatedInventoryItems } = params;
+    let usedCoreFallback = false;
     if (isUuid(purchase.id)) {
+      const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
+      const notesWithMeta = encodePurchaseNotesWithMeta(purchase);
       const coreHeaderPatch = {
         expense_category: purchase.expense_category,
         supplier_name: purchase.supplier_name,
         invoice_number: purchase.invoice_number,
         total_cost: purchase.total_cost,
         payment_method: purchase.payment_method ?? 'transfer',
-        notes: purchase.notes ?? '',
+        notes: notesWithMeta,
         purchase_date: purchase.purchase_date,
       };
       const tempoHeaderPatch = {
@@ -470,6 +488,7 @@ export async function updatePurchaseInSupabase(params: {
       };
       const fullHeaderPatch = {
         ...tempoHeaderPatch,
+        notes: cleanNotes,
         payment_source: purchase.payment_source ?? 'kas_cafe',
       };
 
@@ -479,6 +498,7 @@ export async function updatePurchaseInSupabase(params: {
         .eq('id', purchase.id);
 
       if (hdrError && isMissingColumnError(hdrError.message)) {
+        usedCoreFallback = true;
         const tempoRes = await supabase
           .from('purchases')
           .update(tempoHeaderPatch)
@@ -487,6 +507,7 @@ export async function updatePurchaseInSupabase(params: {
       }
 
       if (hdrError && isMissingColumnError(hdrError.message)) {
+        usedCoreFallback = true;
         const fallbackRes = await supabase
           .from('purchases')
           .update(coreHeaderPatch)
@@ -531,7 +552,7 @@ export async function updatePurchaseInSupabase(params: {
       );
     }
 
-    return { mode: 'supabase', synced: true, id: purchase.id };
+    return { mode: 'supabase', synced: true, usedCoreFallback, id: purchase.id };
   } catch (err) {
     return {
       mode: 'supabase',
@@ -543,7 +564,7 @@ export async function updatePurchaseInSupabase(params: {
 
 /**
  * Updates only the Tempo payment status & settlement fields on a purchase row in Supabase.
- * Automatically falls back to updating `payment_method` only if Tempo columns are not yet migrated.
+ * Automatically embeds metadata in `notes` if newer columns are not yet migrated.
  */
 export async function updatePurchasePaymentStatusInSupabase(
   purchase: PurchaseRecord,
@@ -557,6 +578,8 @@ export async function updatePurchasePaymentStatusInSupabase(
   }
 
   try {
+    const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
+    const notesWithMeta = encodePurchaseNotesWithMeta(purchase);
     const tempoPatch = {
       payment_term: purchase.payment_term ?? 'tempo',
       payment_status: purchase.payment_status ?? 'unpaid',
@@ -566,31 +589,39 @@ export async function updatePurchasePaymentStatusInSupabase(
       paid_by_name: purchase.paid_by_name ?? null,
       settlement_payment_method: purchase.settlement_payment_method ?? null,
       settlement_notes: purchase.settlement_notes ?? '',
+      notes: notesWithMeta,
     };
     const fullPatch = {
       ...tempoPatch,
+      notes: cleanNotes,
       payment_source: purchase.payment_source ?? 'kas_cafe',
     };
 
+    let usedCoreFallback = false;
     let { error } = await supabase.from('purchases').update(fullPatch).eq('id', purchase.id);
     if (error && isMissingColumnError(error.message)) {
+      usedCoreFallback = true;
       const tempoRes = await supabase.from('purchases').update(tempoPatch).eq('id', purchase.id);
       error = tempoRes.error;
     }
     if (error && isMissingColumnError(error.message)) {
+      usedCoreFallback = true;
       const { error: fallbackError } = await supabase
         .from('purchases')
-        .update({ payment_method: purchase.payment_method ?? 'transfer' })
+        .update({
+          payment_method: purchase.payment_method ?? 'transfer',
+          notes: notesWithMeta,
+        })
         .eq('id', purchase.id);
       if (fallbackError) {
         return { mode: 'supabase', synced: false, error: fallbackError.message };
       }
-      return { mode: 'supabase', synced: true, id: purchase.id };
+      return { mode: 'supabase', synced: true, usedCoreFallback: true, id: purchase.id };
     }
     if (error) {
       return { mode: 'supabase', synced: false, error: error.message };
     }
-    return { mode: 'supabase', synced: true, id: purchase.id };
+    return { mode: 'supabase', synced: true, usedCoreFallback, id: purchase.id };
   } catch (err) {
     return {
       mode: 'supabase',

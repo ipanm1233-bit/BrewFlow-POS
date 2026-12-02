@@ -134,6 +134,7 @@ export interface SupabaseSyncStatus {
   synced: boolean;
   idempotent?: boolean;
   queuedOffline?: boolean;
+  usedCoreFallback?: boolean;
   error?: string;
   id?: string;
   orderNumber?: string;

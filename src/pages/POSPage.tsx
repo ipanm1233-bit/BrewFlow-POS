@@ -14,6 +14,7 @@ import {
   Moon,
   PackagePlus,
   Pencil,
+  Play,
   Plus,
   ShoppingBag,
   Sun,
@@ -102,6 +103,8 @@ export function POSPage({ searchQuery }: POSPageProps) {
     inventory,
     customers,
     orders,
+    activeCashierShift,
+    setShiftModalMode,
     vouchers,
     employees,
     employeeAllowances,
@@ -294,6 +297,12 @@ export function POSPage({ searchQuery }: POSPageProps) {
   );
 
   const handleAddToCart = (menu: MenuItem) => {
+    if (!activeCashierShift) {
+      setShiftModalMode('start');
+      setFeedbackBanner('Mulai shift kasir terlebih dahulu sebelum mencatat penjualan.');
+      window.setTimeout(() => setFeedbackBanner(null), 4500);
+      return;
+    }
     const availability = evaluateMenuStockAvailability(menu, inventory, cart);
     if (availability.isOutOfStock) {
       setFeedbackBanner(
@@ -426,6 +435,10 @@ export function POSPage({ searchQuery }: POSPageProps) {
 
   const handleSaveDraft = async () => {
     if (!user || cart.length === 0) return;
+    if (!activeCashierShift) {
+      setShiftModalMode('start');
+      return;
+    }
     const result = await createOrder({
       items: cart,
       orderType,
@@ -493,6 +506,10 @@ export function POSPage({ searchQuery }: POSPageProps) {
 
   const handleClaimAllowanceOnly = async () => {
     if (!user || !selectedAllowanceEmployee || !allowanceEval) return;
+    if (!activeCashierShift) {
+      setShiftModalMode('start');
+      return;
+    }
     if (allowanceEval.coveredItems.length === 0) return;
 
     const empName = selectedAllowanceEmployee.full_name;
@@ -706,6 +723,30 @@ export function POSPage({ searchQuery }: POSPageProps) {
             </p>
           )}
         </header>
+
+        {!activeCashierShift && (
+          <div
+            data-testid="shift-required-banner"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E]"
+          >
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#D97706]" />
+              <p className="leading-relaxed">
+                <strong className="font-semibold text-[#78350F]">Shift belum dimulai.</strong> Klik{' '}
+                <strong>Mulai Shift</strong> di top bar untuk membuka laci kasir dan mulai mencatat
+                penjualan harian.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShiftModalMode('start')}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[#109A58] px-3.5 text-xs font-semibold text-white hover:bg-[#0D8A4E]"
+            >
+              <Play className="h-3 w-3 fill-current" />
+              <span>Mulai Shift Sekarang</span>
+            </button>
+          </div>
+        )}
 
         {/* Horizontal Category Strip */}
         <div className="mb-5">
@@ -1614,7 +1655,13 @@ export function POSPage({ searchQuery }: POSPageProps) {
                 type="button"
                 data-testid="pos-checkout-btn"
                 disabled={cart.length === 0}
-                onClick={() => setPaymentModalOpen(true)}
+                onClick={() => {
+                  if (!activeCashierShift) {
+                    setShiftModalMode('start');
+                    return;
+                  }
+                  setPaymentModalOpen(true);
+                }}
                 className={`flex h-11 w-full items-center justify-center rounded-full bg-[#109A58] text-sm font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:cursor-not-allowed disabled:opacity-50 md:h-12 ${
                   allowanceEval ? 'col-span-2 md:col-span-1' : ''
                 }`}

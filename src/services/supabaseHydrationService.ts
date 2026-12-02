@@ -38,7 +38,7 @@ import type {
   WhatsAppLogEntry,
 } from '../types';
 import type { SupabaseSyncStatus } from './posService';
-import { parseExpenseFundingSource } from '../utils/expenseTempo';
+import { hydratePurchaseRowFromDb } from '../utils/purchaseMetaSync';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -372,32 +372,12 @@ export async function hydrateAllTablesFromSupabase(
       }
     }
 
-    result.purchases = purchaseRes.value.data.map((row) => ({
-      id: String(row.id),
-      expense_category: (row.expense_category as ExpenseCategoryId) || 'pembelian_bahan_baku',
-      supplier_name: String(row.supplier_name || ''),
-      payee_type: row.payee_type === 'individual' ? 'individual' : 'supplier',
-      invoice_number: String(row.invoice_number || ''),
-      total_cost: Number(row.total_cost) || 0,
-      payment_method: (row.payment_method as ExpensePaymentMethod) || 'transfer',
-      payment_source: parseExpenseFundingSource(row.payment_source),
-      payment_term:
-        row.payment_term === 'tempo' || row.payment_status === 'unpaid' || Boolean(row.due_date)
-          ? 'tempo'
-          : 'cash_immediate',
-      payment_status: row.payment_status === 'unpaid' ? 'unpaid' : 'paid',
-      due_date: row.due_date ? String(row.due_date) : undefined,
-      paid_at: row.paid_at ? String(row.paid_at) : undefined,
-      paid_by_name: row.paid_by_name ? String(row.paid_by_name) : undefined,
-      settlement_payment_method: row.settlement_payment_method
-        ? (row.settlement_payment_method as ExpensePaymentMethod)
-        : undefined,
-      settlement_notes: row.settlement_notes ? String(row.settlement_notes) : undefined,
-      notes: row.notes ? String(row.notes) : undefined,
-      purchased_by_name: String(row.purchased_by_name || 'Staff'),
-      purchase_date: String(row.purchase_date || new Date().toISOString()),
-      items: itemsByPurchase.get(String(row.id)) ?? [],
-    }));
+    result.purchases = purchaseRes.value.data.map((row) =>
+      hydratePurchaseRowFromDb(
+        row as Record<string, unknown>,
+        itemsByPurchase.get(String(row.id)) ?? []
+      )
+    );
   }
 
   let scheduleTitleMap = new Map<string, string>();

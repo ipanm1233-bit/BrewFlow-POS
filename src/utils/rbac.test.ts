@@ -14,9 +14,10 @@ import {
   getVisibleNavItems,
 } from './rbac';
 
-test('owner has full access to all 13 pages and sensitive features', () => {
+test('owner has full access to all 14 pages and sensitive features', () => {
   const ownerNav = getVisibleNavItems('owner');
-  assert.equal(ownerNav.length, 13);
+  assert.equal(ownerNav.length, 14);
+  assert.equal(canAccessPage('owner', 'petty-cash'), true);
   assert.equal(canAccessPage('owner', 'employees'), true);
   assert.equal(canAccessPage('owner', 'menu-hpp'), true);
   assert.equal(canAccessPage('owner', 'vendors'), true);
@@ -59,10 +60,11 @@ test('manager can access vendors, tv-display, and manage vouchers but cannot see
   assert.equal(menuNav?.displayLabel, 'Menu');
 });
 
-test('cashier sees operational front-of-house pages and cannot access vendors, back-office pages, void orders, or edit/delete finance records', () => {
+test('cashier sees operational front-of-house pages including petty-cash and cannot access vendors, back-office pages, void orders, or edit/delete finance records', () => {
   const cashierNav = getVisibleNavItems('cashier');
   const ids = cashierNav.map((item) => item.id);
-  assert.deepEqual(ids, ['dashboard', 'pos', 'orders', 'vouchers', 'membership', 'tv-display']);
+  assert.deepEqual(ids, ['dashboard', 'pos', 'orders', 'vouchers', 'petty-cash', 'membership', 'tv-display']);
+  assert.equal(canAccessPage('cashier', 'petty-cash'), true);
   assert.equal(canAccessPage('cashier', 'tv-display'), true);
   assert.equal(canAccessPage('cashier', 'vouchers'), true);
   assert.equal(canManageVouchers('cashier'), false);

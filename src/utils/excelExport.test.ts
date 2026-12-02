@@ -162,7 +162,7 @@ test('buildInventoryExcelData, buildPurchasingExcelData, and buildStockOpnameExc
   assert.equal(opnameData.recordCount, INITIAL_OPNAME_LOGS.length);
 });
 
-test('buildMonthlyOwnerReportData produces 5-sheet monthly financial + stock report', () => {
+test('buildMonthlyOwnerReportData produces 7-sheet monthly financial + petty cash + P&L + stock report', () => {
   const now = new Date();
   const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const report = buildMonthlyOwnerReportData({
@@ -171,6 +171,33 @@ test('buildMonthlyOwnerReportData produces 5-sheet monthly financial + stock rep
     menus: INITIAL_MENUS,
     inventory: INITIAL_INVENTORY,
     purchases: INITIAL_PURCHASES,
+    financeIncomes: [
+      {
+        id: 'inc-test-1',
+        category: 'catering_event',
+        source_name: 'Coffee Cart Kantor',
+        reference_number: 'INC-TEST-01',
+        amount: 250_000,
+        payment_method: 'transfer',
+        recorded_by_name: 'Owner BrewFlow',
+        income_date: now.toISOString(),
+      },
+    ],
+    pettyCashTransactions: [
+      {
+        id: 'pc-test-1',
+        reference_number: 'PC-TEST-001',
+        entry_type: 'expense',
+        category: 'es_batu_air',
+        title: 'Es Batu Kristal',
+        amount: 60_000,
+        transaction_date: now.toISOString(),
+        recorded_by_id: 'cashier-1',
+        recorded_by_name: 'Kasir Shift Pagi',
+        recorded_by_role: 'cashier',
+      },
+    ],
+    pettyCashWeeklyBudgets: [],
     opnameLogs: INITIAL_OPNAME_LOGS,
     employeeAllowances: [
       {
@@ -191,9 +218,27 @@ test('buildMonthlyOwnerReportData produces 5-sheet monthly financial + stock rep
     shopName: 'BrewFlow Coffee',
   });
 
-  assert.equal(report.payload.sheets.length, 5);
+  assert.equal(report.payload.sheets.length, 7);
+  assert.equal(report.payload.sheets[0].name, 'Ringkasan & Laba Rugi');
+  assert.equal(report.payload.sheets[1].name, 'Pengeluaran Operasional');
+  assert.equal(report.payload.sheets[2].name, 'Petty Cash Bulanan');
   assert.equal(report.metrics.employeeAllowanceCount, 1);
   assert.equal(report.metrics.employeeAllowanceHppCost, 7500);
+  assert.equal(report.metrics.nonSalesOperatingIncome, 250_000);
+  assert.equal(report.metrics.pettyCashExpenseTotal, 60_000);
+  assert.equal(report.metrics.pettyCashExpenseCount, 1);
+  assert.equal(
+    report.metrics.totalOperatingExpensesAll,
+    report.metrics.operationalExpenseNet + 60_000 + 7500
+  );
+  assert.equal(
+    report.metrics.operatingNetProfit,
+    Math.round(
+      report.metrics.totalOperatingRevenue -
+        report.metrics.soldHppCost -
+        report.metrics.totalOperatingExpensesAll
+    )
+  );
   assert.equal(report.metrics.totalInventoryItems, INITIAL_INVENTORY.length);
   assert.ok(report.metrics.totalStockValuation > 0);
   assert.match(report.payload.fileName, /Laporan_Bulanan_/);
