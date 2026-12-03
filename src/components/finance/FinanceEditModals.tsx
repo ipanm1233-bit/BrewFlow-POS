@@ -68,6 +68,8 @@ interface EditablePurchaseLine {
   package_count?: number;
   package_size?: number;
   package_label?: string;
+  stock_unit?: string;
+  stock_conversion_factor?: number;
 }
 
 export interface EditPurchaseModalProps {
@@ -159,6 +161,8 @@ export function EditPurchaseModal({
       package_count: item.package_count,
       package_size: item.package_size,
       package_label: item.package_label,
+      stock_unit: item.stock_unit,
+      stock_conversion_factor: item.stock_conversion_factor,
     }))
   );
 
@@ -237,6 +241,18 @@ export function EditPurchaseModal({
       const clampedDisc = Math.min(itemDisc, grossLine);
       const netLine = Math.max(0, grossLine - clampedDisc);
       const effectiveUnitPrice = qty > 0 ? Math.round((netLine / qty) * 100) / 100 : unitPrice;
+      const convFactor =
+        typeof line.stock_conversion_factor === 'number' && line.stock_conversion_factor > 0
+          ? line.stock_conversion_factor
+          : undefined;
+      const convertedStockQty =
+        convFactor && line.stock_unit
+          ? Math.round(qty * convFactor * 100) / 100
+          : undefined;
+      const convertedStockUnitPrice =
+        convertedStockQty && convertedStockQty > 0
+          ? Math.round((netLine / convertedStockQty) * 100) / 100
+          : undefined;
       parsedItems.push({
         inventory_item_id: line.inventory_item_id,
         item_name: line.item_name.trim(),
@@ -249,6 +265,10 @@ export function EditPurchaseModal({
         package_count: line.package_count,
         package_size: line.package_size,
         package_label: line.package_label,
+        stock_unit: line.stock_unit,
+        stock_conversion_factor: convFactor,
+        stock_quantity: convertedStockQty,
+        stock_unit_price: convertedStockUnitPrice,
       });
     }
 

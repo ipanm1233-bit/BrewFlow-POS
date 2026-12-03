@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   decodePurchaseNotesWithMeta,
+  encodePurchaseNotesPreservingConversions,
   encodePurchaseNotesWithMeta,
   hydratePurchaseRowFromDb,
   mergePurchaseWithLocalMeta,
@@ -133,4 +134,81 @@ test('mergePurchaseWithLocalMeta prefers local unpaid status when fallback_only 
   assert.equal(merged.payment_status, 'unpaid');
   assert.equal(merged.payment_source, 'dana_talang');
   assert.equal(merged.paid_at, undefined);
+});
+
+test('encodePurchaseNotesPreservingConversions & hydratePurchaseRowFromDb round-trip item unit conversions without altering original qty or total_cost', () => {
+  const encodedNotes = encodePurchaseNotesPreservingConversions({
+    notes: 'Belanja mingguan susu & galon',
+    items: [
+      {
+        inventory_item_id: 'inv-susu',
+        item_name: 'Susu Fresh Milk',
+        unit: 'pcs',
+        quantity: 12,
+        unit_price: 20000,
+        stock_unit: 'ml',
+        stock_conversion_factor: 1000,
+        stock_quantity: 12000,
+        stock_unit_price: 20,
+      },
+      {
+        inventory_item_id: 'inv-galon',
+        item_name: 'Galon Air',
+        unit: 'pcs',
+        quantity: 2,
+        unit_price: 20000,
+        stock_unit: 'ml',
+        stock_conversion_factor: 19000,
+        stock_quantity: 38000,
+        stock_unit_price: 1.05,
+      },
+    ],
+  });
+
+  const hydrated = hydratePurchaseRowFromDb(
+    {
+      id: 'po-conv-1',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Agen Susu',
+      invoice_number: 'INV-CONV-1',
+      total_cost: 280000,
+      payment_method: 'transfer',
+      payment_status: 'paid',
+      notes: encodedNotes,
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-12-01T10:00:00.000Z',
+    },
+    [
+      {
+        inventory_item_id: 'inv-susu',
+        item_name: 'Susu Fresh Milk',
+        unit: 'pcs',
+        quantity: 12,
+        unit_price: 20000,
+      },
+      {
+        inventory_item_id: 'inv-galon',
+        item_name: 'Galon Air',
+        unit: 'pcs',
+        quantity: 2,
+        unit_price: 20000,
+      },
+    ]
+  );
+
+  assert.equal(hydrated.notes, 'Belanja mingguan susu & galon');
+  assert.equal(hydrated.total_cost, 280000);
+  assert.equal(hydrated.items[0].quantity, 12);
+  assert.equal(hydrated.items[0].unit, 'pcs');
+  assert.equal(hydrated.items[0].stock_unit, 'ml');
+  assert.equal(hydrated.items[0].stock_conversion_factor, 1000);
+  assert.equal(hydrated.items[0].stock_quantity, 12000);
+  assert.equal(hydrated.items[0].stock_unit_price, 20);
+
+  assert.equal(hydrated.items[1].quantity, 2);
+  assert.equal(hydrated.items[1].unit, 'pcs');
+  assert.equal(hydrated.items[1].stock_unit, 'ml');
+  assert.equal(hydrated.items[1].stock_conversion_factor, 19000);
+  assert.equal(hydrated.items[1].stock_quantity, 38000);
+  assert.equal(hydrated.items[1].stock_unit_price, 1.05);
 });

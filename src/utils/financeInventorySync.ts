@@ -9,6 +9,11 @@ import {
   getInventoryTypeForExpenseCategory,
   isInventoryLinkedExpenseCategory,
 } from './expenseCategories';
+import {
+  getEffectiveStockQuantity,
+  getEffectiveStockUnit,
+  getEffectiveStockUnitPrice,
+} from './purchaseUnitConversion';
 
 export interface UnlinkedInventoryPurchaseSummary {
   /** Number of purchase line items eligible for inventory that are not yet linked */
@@ -238,10 +243,11 @@ export function reconcilePurchasesToInventory(
 
       const cleanName = line.item_name.trim();
       const lowerName = cleanName.toLowerCase();
-      const qty = Math.max(0, Number(line.quantity) || 0);
-      const unitPrice = Math.max(0, Number(line.unit_price) || 0);
-      const cleanUnit =
-        line.unit?.trim() || (categoryType === 'raw_material' ? 'gr' : categoryType === 'asset' ? 'unit' : 'pcs');
+      const qty = Math.max(0, getEffectiveStockQuantity(line));
+      const unitPrice = Math.max(0, getEffectiveStockUnitPrice(line));
+      const fallbackUnit =
+        categoryType === 'raw_material' ? 'gr' : categoryType === 'asset' ? 'unit' : 'pcs';
+      const cleanUnit = getEffectiveStockUnit(line, fallbackUnit);
 
       let targetItem = inventoryByLowerName.get(lowerName);
 

@@ -140,6 +140,10 @@ import {
   validateRewardRedemption,
 } from '../utils/membershipProgram';
 import { calculateCartSummary, calculateOpnameVariance } from '../utils/posCalculations';
+import {
+  applyUnitConversionsToPurchasesAndInventory,
+  type PurchaseUnitConversionDecision,
+} from '../utils/purchaseUnitConversion';
 import { isOpnameScheduleDue } from '../utils/opnameScheduler';
 import { INITIAL_STORE_VIDEOS } from '../utils/tvDisplay';
 import {
@@ -627,6 +631,16 @@ interface StoreContextValue {
     actor: FinanceAuditActor;
     enableSupabaseSync?: boolean;
   }) => Promise<{ ok: boolean; purchase?: PurchaseRecord; error?: string }>;
+  applyPurchaseUnitConversions: (input: {
+    decisions: PurchaseUnitConversionDecision[];
+    enableSupabaseSync?: boolean;
+  }) => Promise<{
+    appliedLinesCount: number;
+    touchedPurchasesCount: number;
+    touchedInventoryCount: number;
+    syncedToSupabase: boolean;
+    supabaseError?: string;
+  }>;
   deletePurchase: (input: {
     purchaseId: string;
     actor: FinanceAuditActor;
@@ -4618,6 +4632,79 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [inventory, purchases]
   );
 
+  const applyPurchaseUnitConversions = useCallback(
+    async (input: {
+      decisions: PurchaseUnitConversionDecision[];
+      enableSupabaseSync?: boolean;
+    }) => {
+      const enableSync = input.enableSupabaseSync ?? false;
+      const nowIso = new Date().toISOString();
+      const result = applyUnitConversionsToPurchasesAndInventory(
+        purchases,
+        inventory,
+        input.decisions,
+        nowIso
+      );
+
+      if (result.appliedLinesCount === 0) {
+        return {
+          appliedLinesCount: 0,
+          touchedPurchasesCount: 0,
+          touchedInventoryCount: 0,
+          syncedToSupabase: true,
+        };
+      }
+
+      const touchedPurchaseSet = new Set(result.touchedPurchaseIds);
+      const touchedInventorySet = new Set(result.touchedInventoryIds);
+
+      for (const p of result.nextPurchases) {
+        if (touchedPurchaseSet.has(p.id)) {
+          savePurchaseMetaEntry(p);
+        }
+      }
+
+      setInventory(result.nextInventory);
+      setPurchases(result.nextPurchases);
+
+      let firstSupabaseError: string | undefined;
+      if (enableSync) {
+        const touchedInvItems = result.nextInventory.filter((inv) =>
+          touchedInventorySet.has(inv.id)
+        );
+        for (const inv of touchedInvItems) {
+          const invRes = await upsertInventoryItemToSupabase(inv, false, true);
+          if (!invRes.synced && invRes.error && !firstSupabaseError) {
+            firstSupabaseError = invRes.error;
+          }
+        }
+
+        const touchedPurchases = result.nextPurchases.filter((p) =>
+          touchedPurchaseSet.has(p.id)
+        );
+        for (const p of touchedPurchases) {
+          const purRes = await updatePurchaseInSupabase({
+            purchase: p,
+            updatedInventoryItems: [],
+            enableSupabaseSync: true,
+          });
+          if (!purRes.synced && purRes.error && !firstSupabaseError) {
+            firstSupabaseError = purRes.error;
+          }
+        }
+      }
+
+      return {
+        appliedLinesCount: result.appliedLinesCount,
+        touchedPurchasesCount: result.touchedPurchaseIds.length,
+        touchedInventoryCount: result.touchedInventoryIds.length,
+        syncedToSupabase: !enableSync || !firstSupabaseError,
+        supabaseError: firstSupabaseError,
+      };
+    },
+    [inventory, purchases]
+  );
+
   const submitStockOpname = useCallback(
     async (input: {
       scheduleId: string | null;
@@ -6109,6 +6196,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       createPurchase,
       updatePurchase,
       updatePurchasePaymentStatus,
+      applyPurchaseUnitConversions,
       deletePurchase,
       setEmployeeAllowanceQuota,
       recordEmployeeAllowance,
@@ -6229,6 +6317,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       createPurchase,
       updatePurchase,
       updatePurchasePaymentStatus,
+      applyPurchaseUnitConversions,
       deletePurchase,
       setEmployeeAllowanceQuota,
       recordEmployeeAllowance,

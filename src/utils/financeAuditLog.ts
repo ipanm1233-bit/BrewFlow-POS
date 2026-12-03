@@ -20,6 +20,7 @@ import {
 } from './expenseTempo';
 import { getFinanceIncomeCategoryLabel } from './financeAnalytics';
 import { formatRupiah } from './format';
+import { getEffectiveStockQuantity, getEffectiveStockUnitPrice } from './purchaseUnitConversion';
 
 /**
  * Pure helper: builds a concise Indonesian audit diff summary for an edited expense/purchase.
@@ -187,7 +188,7 @@ export function applyPurchaseEditDeltaToInventory(
     if (!item.inventory_item_id) continue;
     beforeQty.set(
       item.inventory_item_id,
-      Number(((beforeQty.get(item.inventory_item_id) ?? 0) + item.quantity).toFixed(2))
+      Number(((beforeQty.get(item.inventory_item_id) ?? 0) + getEffectiveStockQuantity(item)).toFixed(2))
     );
   }
 
@@ -196,8 +197,8 @@ export function applyPurchaseEditDeltaToInventory(
     if (!item.inventory_item_id) continue;
     const prev = afterQty.get(item.inventory_item_id);
     afterQty.set(item.inventory_item_id, {
-      qty: Number(((prev?.qty ?? 0) + item.quantity).toFixed(2)),
-      unitPrice: item.unit_price,
+      qty: Number(((prev?.qty ?? 0) + getEffectiveStockQuantity(item)).toFixed(2)),
+      unitPrice: getEffectiveStockUnitPrice(item),
     });
   }
 
@@ -243,7 +244,7 @@ export function reversePurchaseFromInventory(
     if (!item.inventory_item_id) continue;
     qtyByItemId.set(
       item.inventory_item_id,
-      Number(((qtyByItemId.get(item.inventory_item_id) ?? 0) + item.quantity).toFixed(2))
+      Number(((qtyByItemId.get(item.inventory_item_id) ?? 0) + getEffectiveStockQuantity(item)).toFixed(2))
     );
   }
 

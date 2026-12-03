@@ -16,6 +16,7 @@ import {
   Plus,
   ReceiptText,
   RefreshCw,
+  Scale,
   Search,
   ShoppingBag,
   ShoppingCart,
@@ -36,6 +37,7 @@ import { FinanceActivityLogSection } from '../components/finance/FinanceActivity
 import { FinanceDashboardSection } from '../components/finance/FinanceDashboardSection';
 import { EditPurchaseModal } from '../components/finance/FinanceEditModals';
 import { FinanceIncomeSection } from '../components/finance/FinanceIncomeSection';
+import { PurchaseUnitConversionModal } from '../components/finance/PurchaseUnitConversionModal';
 import { TempoSettlementModal } from '../components/finance/TempoSettlementModal';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
@@ -98,6 +100,11 @@ import {
   MARKETPLACE_PLATFORMS,
   toPurchaseItemRecords,
 } from '../utils/purchaseCalculations';
+import {
+  getSmartDefaultPackageSizeForItem,
+  hasPurchaseItemConversion,
+  scanPurchasesForUnitConversion,
+} from '../utils/purchaseUnitConversion';
 
 const OTHER_INVENTORY_VALUE = '__other__';
 
@@ -173,6 +180,7 @@ export function PurchasingPage() {
     createPurchase,
     updatePurchase,
     updatePurchasePaymentStatus,
+    applyPurchaseUnitConversions,
     deletePurchase,
     addFinanceIncome,
     updateFinanceIncome,
@@ -182,6 +190,11 @@ export function PurchasingPage() {
   } = useStore();
   const liveSupabaseEnabled = authMode === 'supabase';
   const [syncingFinanceToInventory, setSyncingFinanceToInventory] = useState(false);
+  const [unitConversionModalOpen, setUnitConversionModalOpen] = useState(false);
+  const unitConversionScan = useMemo(
+    () => scanPurchasesForUnitConversion(purchases, inventory, menus),
+    [purchases, inventory, menus]
+  );
   const isOwner = user ? canViewFinancialProfit(user.role) : false;
   const canEditFinance = user ? canEditFinanceRecords(user.role) : false;
   const auditActor: FinanceAuditActor = useMemo(
@@ -734,7 +747,9 @@ export function PurchasingPage() {
             };
           }
           const inv = inventoryById.get(value);
-          const pkgSize = getDefaultPackageSizeForUnit(inv?.unit ?? 'pcs');
+          const pkgSize = inv
+            ? getSmartDefaultPackageSizeForItem(inv.name, inv.unit)
+            : getDefaultPackageSizeForUnit('pcs');
           const pkgCount = Math.max(1, Number(line.package_count) || 1);
           return {
             ...line,
@@ -1038,6 +1053,26 @@ export function PurchasingPage() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          {(user?.role === 'owner' || user?.role === 'manager') && (
+            <button
+              type="button"
+              data-testid="finance-open-unit-conversion-btn"
+              onClick={() => setUnitConversionModalOpen(true)}
+              className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                unitConversionScan.pendingProposals.length > 0
+                  ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]'
+                  : 'border-[#E5E7EB] bg-white text-[#1A2E26] hover:border-[#109A58] hover:text-[#109A58]'
+              }`}
+            >
+              <Scale className="h-4 w-4" />
+              <span>Konversi Satuan HPP</span>
+              {unitConversionScan.pendingProposals.length > 0 && (
+                <span className="ml-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#F59E0B] px-1.5 text-[10px] font-bold text-white tabular-nums">
+                  {unitConversionScan.pendingProposals.length}
+                </span>
+              )}
+            </button>
+          )}
           {user && canViewFinancialProfit(user.role) && (
             <button
               type="button"
@@ -1134,6 +1169,38 @@ export function PurchasingPage() {
                   ? 'Menyinkronkan...'
                   : 'Sinkronkan ke Inventori & Opname'}
               </span>
+            </button>
+          </div>
+        )}
+
+      {unitConversionScan.pendingProposals.length > 0 &&
+        (user?.role === 'owner' || user?.role === 'manager') && (
+          <div
+            data-testid="finance-unit-conversion-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-4 py-3.5"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-semibold text-[#92400E]">
+                Terdeteksi {unitConversionScan.pendingProposals.length} item Keuangan (misal:{' '}
+                {unitConversionScan.pendingProposals
+                  .slice(0, 3)
+                  .map((p) => `${p.itemName} [${p.originalQuantity} ${p.originalUnit} → ${p.convertedStockQuantity.toLocaleString('id-ID')} ${p.suggestedStockUnit}]`)
+                  .join(', ')}
+                ) dengan satuan beli berbeda dari satuan HPP/Inventori.
+              </p>
+              <p className="mt-0.5 text-[11px] text-[#78350F]">
+                Sesuaikan konversi agar pemotongan stok POS &amp; HPP akurat tanpa mengubah Qty
+                asli maupun Total Biaya Keuangan.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="finance-review-unit-conversion-btn"
+              onClick={() => setUnitConversionModalOpen(true)}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#D97706] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#B45309] whitespace-nowrap"
+            >
+              <Scale className="h-3.5 w-3.5" />
+              <span>Cek &amp; Sesuaikan Satuan HPP</span>
             </button>
           </div>
         )}
@@ -2864,13 +2931,15 @@ export function PurchasingPage() {
                           ) : null}
                         </div>
                       </td>
-                      <td className="min-w-[130px] max-w-[185px] px-2.5 py-3 text-[11px] leading-snug text-[#6B7280]">
+                      <td className="min-w-[130px] max-w-[205px] px-2.5 py-3 text-[11px] leading-snug text-[#6B7280]">
                         <div className="line-clamp-2">
                           {po.items
                             .map((i) =>
-                              i.package_count && i.package_size && i.package_size > 1
-                                ? `${i.item_name} (${i.package_count}×${i.package_size}${i.unit} = ${i.quantity} ${i.unit})`
-                                : `${i.item_name} (${i.quantity} ${i.unit})`
+                              hasPurchaseItemConversion(i)
+                                ? `${i.item_name} (${i.quantity} ${i.unit} → ${(i.stock_quantity ?? i.quantity).toLocaleString('id-ID')} ${i.stock_unit ?? i.unit})`
+                                : i.package_count && i.package_size && i.package_size > 1
+                                  ? `${i.item_name} (${i.package_count}×${i.package_size}${i.unit} = ${i.quantity} ${i.unit})`
+                                  : `${i.item_name} (${i.quantity} ${i.unit})`
                             )
                             .join(', ')}
                         </div>
@@ -3089,6 +3158,18 @@ export function PurchasingPage() {
                         ? `${item.package_count} kemasan × ${item.package_size} ${item.unit} = ${item.quantity} ${item.unit} · HPP ${formatRupiah(item.unit_price)}/${item.unit}`
                         : `${item.quantity} ${item.unit} × ${formatRupiah(item.unit_price)}/${item.unit}`}
                     </p>
+                    {hasPurchaseItemConversion(item) && (
+                      <p className="mt-0.5 text-[11px] font-semibold text-[#109A58] tabular-nums">
+                        Konversi Stok &amp; HPP: {item.quantity.toLocaleString('id-ID')} {item.unit}{' '}
+                        × {(item.stock_conversion_factor ?? 1).toLocaleString('id-ID')}{' '}
+                        {item.stock_unit} = {(item.stock_quantity ?? item.quantity).toLocaleString('id-ID')}{' '}
+                        {item.stock_unit} · HPP{' '}
+                        {item.stock_unit_price && item.stock_unit_price < 100
+                          ? `Rp ${item.stock_unit_price.toLocaleString('id-ID', { maximumFractionDigits: 2 })}`
+                          : formatRupiah(Math.round(item.stock_unit_price ?? 0))}
+                        /{item.stock_unit}
+                      </p>
+                    )}
                     {(item.item_discount ?? 0) > 0 && (
                       <p className="mt-0.5 text-[11px] font-semibold text-[#109A58] tabular-nums">
                         Diskon Produk: -{formatRupiah(item.item_discount ?? 0)}
@@ -3320,6 +3401,30 @@ export function PurchasingPage() {
           }
         }}
       />
+      {/* Finance-to-HPP Unit Conversion Audit Modal */}
+      {unitConversionModalOpen && (
+        <PurchaseUnitConversionModal
+          proposals={unitConversionScan.proposals}
+          inventory={inventory}
+          onClose={() => setUnitConversionModalOpen(false)}
+          onApply={async (decisions) => {
+            const res = await applyPurchaseUnitConversions({
+              decisions,
+              enableSupabaseSync: liveSupabaseEnabled,
+            });
+            if (res.supabaseError) {
+              setSavedMsg(
+                `Konversi satuan diterapkan (${res.appliedLinesCount} item, ${res.touchedInventoryCount} stok Inventori diperbarui), namun sebagian gagal sinkron cloud: ${res.supabaseError}`
+              );
+            } else if (res.appliedLinesCount > 0) {
+              setSavedMsg(
+                `Berhasil menyesuaikan konversi satuan HPP untuk ${res.appliedLinesCount} item (${res.touchedInventoryCount} item Inventori diperbarui). Qty asli & Total Biaya Keuangan tetap utuh.`
+              );
+            }
+            window.setTimeout(() => setSavedMsg(null), 9000);
+          }}
+        />
+      )}
     </div>
   );
 }

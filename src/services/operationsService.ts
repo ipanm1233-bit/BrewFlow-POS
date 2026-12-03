@@ -12,9 +12,13 @@ import type {
 } from '../types';
 import type { SupabaseSyncStatus } from './posService';
 import {
+  encodePurchaseNotesPreservingConversions,
   encodePurchaseNotesWithMeta,
-  stripPurchaseNotesMeta,
 } from '../utils/purchaseMetaSync';
+import {
+  getEffectiveStockQuantity,
+  getEffectiveStockUnitPrice,
+} from '../utils/purchaseUnitConversion';
 
 export type InventoryStockSeverity = 'asset' | 'critical' | 'low' | 'ok';
 
@@ -51,9 +55,11 @@ export function applyPurchaseToInventory(
   for (const line of purchaseItems) {
     if (!line.inventory_item_id) continue;
     const existing = aggregated.get(line.inventory_item_id);
+    const effectiveQty = getEffectiveStockQuantity(line);
+    const effectivePrice = getEffectiveStockUnitPrice(line);
     aggregated.set(line.inventory_item_id, {
-      totalQty: Number(((existing?.totalQty ?? 0) + line.quantity).toFixed(2)),
-      latestPrice: line.unit_price,
+      totalQty: Number(((existing?.totalQty ?? 0) + effectiveQty).toFixed(2)),
+      latestPrice: effectivePrice,
     });
   }
 
@@ -318,7 +324,7 @@ export async function persistPurchaseToSupabase(params: {
 
   try {
     const { purchase, purchasedById, updatedInventoryItems } = params;
-    const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
+    const notesWithConversions = encodePurchaseNotesPreservingConversions(purchase);
     const notesWithMeta = encodePurchaseNotesWithMeta(purchase);
     const corePurchasePayload = {
       expense_category: purchase.expense_category,
@@ -344,7 +350,7 @@ export async function persistPurchaseToSupabase(params: {
     };
     const fullPurchasePayload = {
       ...tempoPurchasePayload,
-      notes: cleanNotes,
+      notes: notesWithConversions,
       payment_source: purchase.payment_source ?? 'kas_cafe',
     };
 
@@ -464,7 +470,7 @@ export async function updatePurchaseInSupabase(params: {
     const { purchase, updatedInventoryItems } = params;
     let usedCoreFallback = false;
     if (isUuid(purchase.id)) {
-      const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
+      const notesWithConversions = encodePurchaseNotesPreservingConversions(purchase);
       const notesWithMeta = encodePurchaseNotesWithMeta(purchase);
       const coreHeaderPatch = {
         expense_category: purchase.expense_category,
@@ -488,7 +494,7 @@ export async function updatePurchaseInSupabase(params: {
       };
       const fullHeaderPatch = {
         ...tempoHeaderPatch,
-        notes: cleanNotes,
+        notes: notesWithConversions,
         payment_source: purchase.payment_source ?? 'kas_cafe',
       };
 
@@ -540,7 +546,9 @@ export async function updatePurchaseInSupabase(params: {
       await Promise.all(
         updatedInventoryItems.map((inv) => {
           const patch = {
+            unit: inv.unit,
             current_stock: inv.current_stock,
+            min_stock_threshold: inv.min_stock_threshold,
             last_purchase_price: inv.last_purchase_price,
             updated_at: inv.updated_at,
           };
@@ -578,7 +586,7 @@ export async function updatePurchasePaymentStatusInSupabase(
   }
 
   try {
-    const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
+    const cleanNotes = encodePurchaseNotesPreservingConversions(purchase);
     const notesWithMeta = encodePurchaseNotesWithMeta(purchase);
     const tempoPatch = {
       payment_term: purchase.payment_term ?? 'tempo',

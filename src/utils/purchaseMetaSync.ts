@@ -12,6 +12,19 @@ import { parseExpenseFundingSource } from './expenseTempo';
 
 const BFMETA_MARKER = '[BFMETA:';
 
+export interface EmbeddedItemConversionMeta {
+  /** Line index in `purchase.items` */
+  i: number;
+  /** Target stock/HPP unit (e.g. ml, gr, pcs) */
+  su: string;
+  /** Conversion multiplier per 1 original finance qty */
+  cf: number;
+  /** Converted stock quantity */
+  sq: number;
+  /** Converted cost per 1 stock/HPP unit */
+  sp: number;
+}
+
 export interface EmbeddedPurchaseMeta {
   payee_type?: ExpensePayeeType;
   payment_source?: ExpenseFundingSource;
@@ -22,6 +35,7 @@ export interface EmbeddedPurchaseMeta {
   paid_by_name?: string;
   settlement_payment_method?: ExpensePaymentMethod;
   settlement_notes?: string;
+  item_conversions?: EmbeddedItemConversionMeta[];
 }
 
 export interface StoredPurchaseMetaEntry
@@ -112,6 +126,30 @@ export function decodePurchaseNotesWithMeta(rawNotes: unknown): {
     if (typeof parsed.sn === 'string' && parsed.sn.trim()) {
       meta.settlement_notes = parsed.sn;
     }
+    if (Array.isArray(parsed.ic)) {
+      const validConversions: EmbeddedItemConversionMeta[] = [];
+      for (const entry of parsed.ic) {
+        if (!entry || typeof entry !== 'object') continue;
+        const rec = entry as Record<string, unknown>;
+        const i = Number(rec.i);
+        const su = typeof rec.su === 'string' ? rec.su.trim() : '';
+        const cf = Number(rec.cf);
+        const sq = Number(rec.sq);
+        const sp = Number(rec.sp);
+        if (Number.isInteger(i) && i >= 0 && su && Number.isFinite(cf) && cf > 0 && Number.isFinite(sq) && sq > 0) {
+          validConversions.push({
+            i,
+            su,
+            cf,
+            sq,
+            sp: Number.isFinite(sp) && sp >= 0 ? sp : 0,
+          });
+        }
+      }
+      if (validConversions.length > 0) {
+        meta.item_conversions = validConversions;
+      }
+    }
     return { cleanNotes: visiblePart || undefined, meta };
   } catch {
     return { cleanNotes: visiblePart || undefined, meta: null };
@@ -126,9 +164,48 @@ export function stripPurchaseNotesMeta(rawNotes?: string | null): string {
   return cleanNotes ?? '';
 }
 
+function extractCompactItemConversions(
+  items?: PurchaseItemRecord[]
+): EmbeddedItemConversionMeta[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const result: EmbeddedItemConversionMeta[] = [];
+  items.forEach((item, idx) => {
+    const cf = Number(item.stock_conversion_factor);
+    const sq = Number(item.stock_quantity);
+    const su = item.stock_unit?.trim();
+    if (!su || !Number.isFinite(cf) || cf <= 0 || !Number.isFinite(sq) || sq <= 0) return;
+    if (cf === 1 && su.toLowerCase() === (item.unit || '').trim().toLowerCase()) return;
+    result.push({
+      i: idx,
+      su,
+      cf,
+      sq,
+      sp: Number.isFinite(Number(item.stock_unit_price)) ? Number(item.stock_unit_price) : 0,
+    });
+  });
+  return result;
+}
+
 /**
- * Encodes payment status, funding source, payer, and tempo metadata into the `notes`
- * column when Supabase falls back to legacy core columns (missing newer columns).
+ * Preserves clean notes plus compact `[BFMETA:{"ic":...}]` ONLY when any purchase line
+ * carries non-destructive stock/HPP unit conversion metadata, so Supabase full-column writes
+ * retain conversions across reloads without touching original `purchase_items` qty/unit.
+ */
+export function encodePurchaseNotesPreservingConversions(
+  purchase: Pick<PurchaseRecord, 'notes' | 'items'>
+): string {
+  const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
+  const ic = extractCompactItemConversions(purchase.items);
+  if (ic.length === 0) {
+    return cleanNotes;
+  }
+  const tag = `${BFMETA_MARKER}${JSON.stringify({ ic })}]`;
+  return cleanNotes ? `${cleanNotes}\n${tag}` : tag;
+}
+
+/**
+ * Encodes payment status, funding source, payer, tempo, and item unit conversion metadata
+ * into the `notes` column when Supabase falls back to legacy core columns.
  */
 export function encodePurchaseNotesWithMeta(
   purchase: Pick<
@@ -143,10 +220,10 @@ export function encodePurchaseNotesWithMeta(
     | 'paid_by_name'
     | 'settlement_payment_method'
     | 'settlement_notes'
-  >
+  > & { items?: PurchaseItemRecord[] }
 ): string {
   const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
-  const compact: Record<string, string> = {};
+  const compact: Record<string, unknown> = {};
   if (purchase.payee_type) compact.pt = purchase.payee_type;
   if (purchase.payment_source) compact.ps = purchase.payment_source;
   if (purchase.payment_term) compact.tm = purchase.payment_term;
@@ -156,6 +233,8 @@ export function encodePurchaseNotesWithMeta(
   if (purchase.paid_by_name?.trim()) compact.pb = purchase.paid_by_name.trim();
   if (purchase.settlement_payment_method) compact.sm = purchase.settlement_payment_method;
   if (purchase.settlement_notes?.trim()) compact.sn = purchase.settlement_notes.trim();
+  const ic = extractCompactItemConversions(purchase.items);
+  if (ic.length > 0) compact.ic = ic;
 
   if (Object.keys(compact).length === 0) {
     return cleanNotes;
@@ -238,6 +317,24 @@ export function hydratePurchaseRowFromDb(
           ? row.settlement_notes
           : undefined);
 
+  const conversionByIdx = new Map<number, EmbeddedItemConversionMeta>(
+    (noteMeta?.item_conversions ?? []).map((entry) => [entry.i, entry])
+  );
+  const hydratedItems: PurchaseItemRecord[] =
+    conversionByIdx.size === 0
+      ? items
+      : items.map((item, idx) => {
+          const conv = conversionByIdx.get(idx);
+          if (!conv) return item;
+          return {
+            ...item,
+            stock_unit: conv.su,
+            stock_conversion_factor: conv.cf,
+            stock_quantity: conv.sq,
+            stock_unit_price: conv.sp,
+          };
+        });
+
   return {
     id: String(row.id),
     expense_category: (row.expense_category as ExpenseCategoryId) || 'pembelian_bahan_baku',
@@ -257,7 +354,7 @@ export function hydratePurchaseRowFromDb(
     notes: cleanNotes,
     purchased_by_name: String(row.purchased_by_name || 'Staff'),
     purchase_date: String(row.purchase_date || new Date().toISOString()),
-    items,
+    items: hydratedItems,
   };
 }
 

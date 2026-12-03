@@ -199,6 +199,15 @@ export interface PurchaseItemRecord {
   invoice_line_price?: number;
   item_discount?: number;
   net_line_total?: number;
+  /**
+   * Non-destructive stock & HPP conversion metadata.
+   * Preserves original finance `quantity`, `unit`, `unit_price`, and invoice `total_cost`
+   * while syncing realistic base units (ml, gr, pcs, lembar, buah, slice) to Inventory & Menu HPP.
+   */
+  stock_unit?: string;
+  stock_conversion_factor?: number;
+  stock_quantity?: number;
+  stock_unit_price?: number;
 }
 
 export interface PurchaseRecord {
