@@ -13,6 +13,7 @@ import {
   getInventoryTypeForExpenseCategory,
 } from '../../utils/expenseCategories';
 import { ModalPortal } from '../common/ModalPortal';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 interface InventoryItemModalProps {
   isOpen: boolean;
@@ -232,7 +233,7 @@ export function InventoryItemModal({
               >
                 Kategori Pengeluaran / Akun Biaya *
               </label>
-              <select
+              <SearchableSelect
                 id="inv-expense-category"
                 value={expenseCategory}
                 onChange={(e) => handleExpenseCategoryChange(e.target.value as ExpenseCategoryId)}
@@ -243,14 +244,14 @@ export function InventoryItemModal({
                     {cat.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
               <label htmlFor="inv-category" className="block text-xs font-semibold text-[#1A2E26]">
                 Grup Tab Inventori *
               </label>
-              <select
+              <SearchableSelect
                 id="inv-category"
                 value={categoryType}
                 onChange={(e) => {
@@ -275,7 +276,7 @@ export function InventoryItemModal({
                     {opt.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -359,7 +360,7 @@ export function InventoryItemModal({
                 <label htmlFor="inv-condition" className="block text-xs font-semibold text-[#1A2E26]">
                   Kondisi Aset *
                 </label>
-                <select
+                <SearchableSelect
                   id="inv-condition"
                   value={assetCondition}
                   onChange={(e) => setAssetCondition(e.target.value as AssetCondition)}
@@ -368,7 +369,7 @@ export function InventoryItemModal({
                   <option value="Baik">Baik</option>
                   <option value="Perlu Servis">Perlu Servis</option>
                   <option value="Rusak">Rusak</option>
-                </select>
+                </SearchableSelect>
               </div>
             )}
 

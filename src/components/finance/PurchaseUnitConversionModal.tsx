@@ -16,6 +16,7 @@ import {
   type PurchaseUnitConversionProposal,
 } from '../../utils/purchaseUnitConversion';
 import { ModalPortal } from '../common/ModalPortal';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 interface DraftRowState {
   selected: boolean;
@@ -333,7 +334,7 @@ export function PurchaseUnitConversionModal({
                                 }
                                 className="h-8 w-24 rounded-lg border border-[#D1D5DB] bg-white px-2 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
                               />
-                              <select
+                              <SearchableSelect
                                 aria-label={`Satuan HPP ${p.itemName}`}
                                 data-testid={`conversion-unit-${p.purchaseId}-${p.lineIndex}`}
                                 value={d.stockUnit}
@@ -353,12 +354,12 @@ export function PurchaseUnitConversionModal({
                                 {!HPP_STOCK_UNITS.includes(d.stockUnit as (typeof HPP_STOCK_UNITS)[number]) && (
                                   <option value={d.stockUnit}>{d.stockUnit}</option>
                                 )}
-                              </select>
+                              </SearchableSelect>
                             </div>
                           </td>
 
                           <td className="px-3 py-3 align-top">
-                            <select
+                            <SearchableSelect
                               aria-label={`Item inventori tujuan ${p.itemName}`}
                               value={d.targetInventoryItemId}
                               onChange={(e) => {
@@ -378,7 +379,7 @@ export function PurchaseUnitConversionModal({
                                   {inv.name} ({inv.unit})
                                 </option>
                               ))}
-                            </select>
+                            </SearchableSelect>
                           </td>
 
                           <td className="px-3 py-3 text-right align-top">

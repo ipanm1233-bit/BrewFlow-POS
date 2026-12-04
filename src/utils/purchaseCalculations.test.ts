@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildPurchaseDateIso,
   calculateInvoiceBreakdown,
   getDefaultPackageSizeForUnit,
+  getLocalDateInputValue,
   toPurchaseItemRecords,
 } from './purchaseCalculations';
 
@@ -91,5 +93,36 @@ describe('purchaseCalculations invoice auto-split & marketplace discounts', () =
     assert.equal(getDefaultPackageSizeForUnit('gr'), 1000);
     assert.equal(getDefaultPackageSizeForUnit('ml'), 1000);
     assert.equal(getDefaultPackageSizeForUnit('pcs'), 1);
+  });
+
+  it('builds timezone-safe ISO timestamp from Tanggal Nota input and preserves skip_inventory_sync on Input Bebas lines', () => {
+    const fixedNow = new Date(2026, 11, 4, 14, 30, 0, 0);
+    assert.equal(getLocalDateInputValue(fixedNow), '2026-12-04');
+    // Same day -> preserves exact current timestamp
+    assert.equal(buildPurchaseDateIso('2026-12-04', fixedNow), fixedNow.toISOString());
+    // Backdated receipt -> preserves chosen calendar day cleanly at local midday
+    const backdatedIso = buildPurchaseDateIso('2026-11-15', fixedNow);
+    const parsedBackdated = new Date(backdatedIso);
+    assert.equal(getLocalDateInputValue(parsedBackdated), '2026-11-15');
+    // Invalid date falls back to now
+    assert.equal(buildPurchaseDateIso('invalid', fixedNow), fixedNow.toISOString());
+
+    const freeInputSummary = calculateInvoiceBreakdown({
+      channel: 'offline',
+      lines: [
+        {
+          inventory_item_id: null,
+          item_name: 'Es Batu Darurat',
+          unit: 'kantong',
+          package_count: 1,
+          package_size: 1,
+          invoice_line_price: 15000,
+          skip_inventory_sync: true,
+        },
+      ],
+    });
+    const records = toPurchaseItemRecords(freeInputSummary);
+    assert.equal(records[0].inventory_item_id, null);
+    assert.equal(records[0].skip_inventory_sync, true);
   });
 });

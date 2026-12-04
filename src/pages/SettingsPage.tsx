@@ -31,6 +31,7 @@ import {
   getFrequencyDescription,
   INDONESIAN_DAYS,
 } from '../utils/opnameScheduler';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 const EVENT_TYPE_LABELS: Record<WhatsAppEventType, string> = {
   opname_reminder: 'Pengingat Opname',
@@ -636,7 +637,7 @@ export function SettingsPage() {
                   <label htmlFor="paper-width" className="block text-xs font-semibold text-[#1A2E26]">
                     Ukuran Kertas Printer Thermal
                   </label>
-                  <select
+                  <SearchableSelect
                     id="paper-width"
                     value={receiptPaperWidth}
                     onChange={(e) => setReceiptPaperWidth(e.target.value as '58mm' | '80mm')}
@@ -644,7 +645,7 @@ export function SettingsPage() {
                   >
                     <option value="58mm">Thermal 58 mm (Standar Mini POS)</option>
                     <option value="80mm">Thermal 80 mm (Standar Kasir Besar)</option>
-                  </select>
+                  </SearchableSelect>
                 </div>
 
                 <div>
@@ -817,7 +818,7 @@ export function SettingsPage() {
                 <label htmlFor="sch-freq" className="block text-xs font-medium text-[#6B7280]">
                   Frekuensi
                 </label>
-                <select
+                <SearchableSelect
                   id="sch-freq"
                   value={schFreq}
                   onChange={(e) => setSchFreq(e.target.value as OpnameFrequency)}
@@ -826,7 +827,7 @@ export function SettingsPage() {
                   <option value="daily">Harian (Daily)</option>
                   <option value="weekly">Mingguan (Weekly)</option>
                   <option value="monthly">Bulanan (Monthly)</option>
-                </select>
+                </SearchableSelect>
               </div>
 
               <div>
@@ -846,7 +847,7 @@ export function SettingsPage() {
                 <label htmlFor="sch-cat" className="block text-xs font-medium text-[#6B7280]">
                   Target Kategori
                 </label>
-                <select
+                <SearchableSelect
                   id="sch-cat"
                   value={schCategory}
                   onChange={(e) => setSchCategory(e.target.value as ItemCategoryType | 'all')}
@@ -856,7 +857,7 @@ export function SettingsPage() {
                   <option value="packaging">Kemasan</option>
                   <option value="asset">Aset Coffee Shop</option>
                   <option value="all">Semua Kategori</option>
-                </select>
+                </SearchableSelect>
               </div>
 
               {schFreq === 'weekly' && (
@@ -867,7 +868,7 @@ export function SettingsPage() {
                   >
                     Hari Eksekusi (Khusus Mingguan)
                   </label>
-                  <select
+                  <SearchableSelect
                     id="sch-day-of-week"
                     value={schDayOfWeek}
                     onChange={(e) => setSchDayOfWeek(Number(e.target.value))}
@@ -878,7 +879,7 @@ export function SettingsPage() {
                         Setiap Hari {day.label}
                       </option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
               )}
 
@@ -1001,7 +1002,7 @@ export function SettingsPage() {
                 <label htmlFor="wa-provider" className="block text-xs font-medium text-[#6B7280]">
                   Provider WhatsApp Gateway
                 </label>
-                <select
+                <SearchableSelect
                   id="wa-provider"
                   value={waProvider}
                   onChange={(e) => handleProviderSwitch(e.target.value as 'fonnte' | 'wablas')}
@@ -1009,7 +1010,7 @@ export function SettingsPage() {
                 >
                   <option value="fonnte">Fonnte (REST API)</option>
                   <option value="wablas">Wablas (REST API)</option>
-                </select>
+                </SearchableSelect>
               </div>
 
               <div>

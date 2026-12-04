@@ -15,6 +15,7 @@ import { isOrderCancelled, normalizeOrderStatus } from '../utils/financeAnalytic
 import { formatDateTime, formatRupiah } from '../utils/format';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { canCancelOrders, canDeleteCancelledOrders } from '../utils/rbac';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 interface OrdersPageProps {
   searchQuery: string;
@@ -304,7 +305,7 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
+            <SearchableSelect
               aria-label="Filter metode pembayaran"
               data-testid="orders-payment-filter"
               value={paymentFilter}
@@ -315,9 +316,9 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
               <option value="cash">Tunai</option>
               <option value="qris">QRIS</option>
               <option value="debit">Kartu Debit</option>
-            </select>
+            </SearchableSelect>
 
-            <select
+            <SearchableSelect
               aria-label="Filter tipe pesanan"
               data-testid="orders-type-filter"
               value={typeFilter}
@@ -328,7 +329,7 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
               <option value="dine_in">Dine-in</option>
               <option value="takeaway">Takeaway</option>
               <option value="delivery">Delivery</option>
-            </select>
+            </SearchableSelect>
 
             {(localSearch || paymentFilter !== 'all' || typeFilter !== 'all' || statusFilter !== 'all') && (
               <button

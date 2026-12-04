@@ -94,9 +94,11 @@ import {
 import { canEditFinanceRecords, canViewFinancialProfit } from '../utils/rbac';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import {
+  buildPurchaseDateIso,
   calculateInvoiceBreakdown,
   getDefaultPackageLabelForUnit,
   getDefaultPackageSizeForUnit,
+  getLocalDateInputValue,
   MARKETPLACE_PLATFORMS,
   toPurchaseItemRecords,
 } from '../utils/purchaseCalculations';
@@ -105,6 +107,7 @@ import {
   hasPurchaseItemConversion,
   scanPurchasesForUnitConversion,
 } from '../utils/purchaseUnitConversion';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 const OTHER_INVENTORY_VALUE = '__other__';
 
@@ -269,6 +272,7 @@ export function PurchasingPage() {
   const [serviceFee, setServiceFee] = useState<string>('');
   const [supplierName, setSupplierName] = useState('');
   const [selectedVendorId, setSelectedVendorId] = useState<string>('');
+  const [purchaseDate, setPurchaseDate] = useState<string>(() => getLocalDateInputValue());
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<ExpensePaymentMethod>('transfer');
   const [notes, setNotes] = useState('');
@@ -804,6 +808,10 @@ export function PurchasingPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (!purchaseDate.trim()) {
+      setErrorMsg('Tanggal nota pembelian / pengeluaran wajib diisi.');
+      return;
+    }
     if (!supplierName.trim()) {
       setErrorMsg('Nama supplier / toko / pihak penerima wajib diisi.');
       return;
@@ -945,6 +953,7 @@ export function PurchasingPage() {
                 (Number(line.quantity) || 0) * (Number(line.unit_price) || 0)
               ),
               item_discount: Number(line.item_discount) || 0,
+              skip_inventory_sync: true,
             }
       ),
       marketplace_voucher_discount: Number(marketplaceVoucher) || 0,
@@ -958,6 +967,7 @@ export function PurchasingPage() {
       expense_category: expenseCategory,
       supplier_name: supplierName,
       invoice_number: invoiceNumber,
+      purchase_date: buildPurchaseDateIso(purchaseDate),
       payment_method: paymentMethod,
       payment_source: paymentSource,
       payee_type: payeeType,
@@ -1011,6 +1021,7 @@ export function PurchasingPage() {
     const savedPayer = paidByName.trim();
     setSupplierName('');
     setSelectedVendorId('');
+    setPurchaseDate(getLocalDateInputValue());
     setInvoiceNumber('');
     setNotes('');
     setMarketplaceVoucher('');
@@ -1740,7 +1751,7 @@ export function PurchasingPage() {
               >
                 Platform:
               </label>
-              <select
+              <SearchableSelect
                 id="po-marketplace-platform"
                 data-testid="po-marketplace-platform"
                 value={marketplaceName}
@@ -1752,7 +1763,7 @@ export function PurchasingPage() {
                     {platform}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
           )}
         </div>
@@ -1766,13 +1777,13 @@ export function PurchasingPage() {
           </div>
         )}
 
-        {/* Category, Supplier/Perorangan, Invoice, Payment Method Header */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
+        {/* Category, Nota Date, Invoice Number, Supplier/Perorangan & Payment Method Header */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-6">
+          <div className="lg:col-span-2">
             <label htmlFor="po-category" className="block text-xs font-semibold text-[#1A2E26]">
               Kategori Pengeluaran / Pembelian *
             </label>
-            <select
+            <SearchableSelect
               id="po-category"
               value={expenseCategory}
               onChange={(e) => handleCategoryChange(e.target.value as ExpenseCategoryId)}
@@ -1783,10 +1794,39 @@ export function PurchasingPage() {
                   {cat.label}
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
           </div>
 
-          <div>
+          <div className="lg:col-span-2">
+            <label htmlFor="po-purchase-date" className="block text-xs font-semibold text-[#1A2E26]">
+              Tanggal Nota Pembelian *
+            </label>
+            <input
+              id="po-purchase-date"
+              data-testid="po-purchase-date"
+              type="date"
+              required
+              value={purchaseDate}
+              onChange={(e) => setPurchaseDate(e.target.value)}
+              className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+            />
+          </div>
+
+          <div className="lg:col-span-2">
+            <label htmlFor="po-invoice" className="block text-xs font-semibold text-[#1A2E26]">
+              No. Nota / Bukti Bayar
+            </label>
+            <input
+              id="po-invoice"
+              type="text"
+              value={invoiceNumber}
+              onChange={(e) => setInvoiceNumber(e.target.value)}
+              placeholder="Otomatis jika kosong"
+              className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] px-3 font-mono text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+            />
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-4">
             <div className="flex items-center justify-between gap-2">
               <label htmlFor="po-supplier" className="block text-xs font-semibold text-[#1A2E26]">
                 {payeeType === 'individual'
@@ -1798,43 +1838,49 @@ export function PurchasingPage() {
               {payeeType === 'supplier' && activeVendors.length > 0 && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#109A58]">
                   <Building2 className="h-3 w-3" />
-                  {activeVendors.length} vendor
+                  {activeVendors.length} vendor tersimpan
                 </span>
               )}
             </div>
-            {payeeType === 'supplier' && activeVendors.length > 0 && (
-              <select
-                aria-label="Pilih dari vendor tersimpan"
-                data-testid="po-vendor-picker"
-                value={selectedVendorId}
-                onChange={(e) => handleSelectSavedVendor(e.target.value)}
-                className="mt-1.5 h-8 w-full rounded-lg border border-[#E5E7EB] bg-[#F4F6F5] px-2.5 text-[11px] font-medium text-[#1A2E26] focus:border-[#109A58] focus:bg-white focus:outline-none"
-              >
-                <option value="">-- Pilih Vendor Tersimpan (Opsional) --</option>
-                {activeVendors.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name} (PIC: {v.contact_person})
-                  </option>
-                ))}
-              </select>
-            )}
-            <input
-              id="po-supplier"
-              type="text"
-              value={supplierName}
-              onChange={(e) => {
-                setSupplierName(e.target.value);
-                if (selectedVendorId) setSelectedVendorId('');
-              }}
-              placeholder={
-                payeeType === 'individual'
-                  ? 'Misal: Pak Hendra (Teknisi) / Ibu Sari'
-                  : isCurrentCategoryStockLinked
-                    ? 'Misal: PT Kopi Nusantara Roastery'
-                    : 'Misal: PLN / Pemilik Ruko / Payroll Tim'
-              }
-              className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] px-3 text-sm text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-            />
+            <div
+              className={`mt-1.5 grid grid-cols-1 gap-2.5 ${
+                payeeType === 'supplier' && activeVendors.length > 0 ? 'sm:grid-cols-2' : ''
+              }`}
+            >
+              {payeeType === 'supplier' && activeVendors.length > 0 && (
+                <SearchableSelect
+                  aria-label="Pilih dari vendor tersimpan"
+                  data-testid="po-vendor-picker"
+                  value={selectedVendorId}
+                  onChange={(e) => handleSelectSavedVendor(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:bg-white focus:outline-none"
+                >
+                  <option value="">-- Pilih Vendor Tersimpan (Opsional) --</option>
+                  {activeVendors.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name} (PIC: {v.contact_person})
+                    </option>
+                  ))}
+                </SearchableSelect>
+              )}
+              <input
+                id="po-supplier"
+                type="text"
+                value={supplierName}
+                onChange={(e) => {
+                  setSupplierName(e.target.value);
+                  if (selectedVendorId) setSelectedVendorId('');
+                }}
+                placeholder={
+                  payeeType === 'individual'
+                    ? 'Misal: Pak Hendra (Teknisi) / Ibu Sari'
+                    : isCurrentCategoryStockLinked
+                      ? 'Misal: PT Kopi Nusantara Roastery'
+                      : 'Misal: PLN / Pemilik Ruko / Payroll Tim'
+                }
+                className="h-10 w-full rounded-xl border border-[#E5E7EB] px-3 text-sm text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
+              />
+            </div>
             {payeeType === 'supplier' && selectedVendor && (
               <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[#6B7280]">
                 <span className="truncate">
@@ -1864,27 +1910,13 @@ export function PurchasingPage() {
             )}
           </div>
 
-          <div>
-            <label htmlFor="po-invoice" className="block text-xs font-semibold text-[#1A2E26]">
-              No. Nota / Bukti Bayar
-            </label>
-            <input
-              id="po-invoice"
-              type="text"
-              value={invoiceNumber}
-              onChange={(e) => setInvoiceNumber(e.target.value)}
-              placeholder="Otomatis jika kosong"
-              className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] px-3 font-mono text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-            />
-          </div>
-
-          <div>
+          <div className="lg:col-span-2">
             <label htmlFor="po-payment" className="block text-xs font-semibold text-[#1A2E26]">
               {paymentTerm === 'tempo' && initialPaymentStatus === 'unpaid'
                 ? 'Rencana Metode Bayar'
                 : 'Metode Pembayaran'}
             </label>
-            <select
+            <SearchableSelect
               id="po-payment"
               value={paymentMethod}
               onChange={(e) => setPaymentMethod(e.target.value as ExpensePaymentMethod)}
@@ -1895,7 +1927,7 @@ export function PurchasingPage() {
                   {PAYMENT_METHOD_LABELS[m]}
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
           </div>
         </div>
 
@@ -1961,7 +1993,7 @@ export function PurchasingPage() {
               >
                 Status Pembayaran
               </label>
-              <select
+              <SearchableSelect
                 id="po-initial-payment-status"
                 data-testid="po-initial-payment-status"
                 value={initialPaymentStatus}
@@ -1974,7 +2006,7 @@ export function PurchasingPage() {
               >
                 <option value="paid">Sudah Dibayar</option>
                 <option value="unpaid">Belum Dibayar</option>
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -1984,7 +2016,7 @@ export function PurchasingPage() {
               >
                 Sumber Pembayaran / Dana *
               </label>
-              <select
+              <SearchableSelect
                 id="po-payment-source"
                 data-testid="po-payment-source"
                 value={paymentSource}
@@ -1996,7 +2028,7 @@ export function PurchasingPage() {
                     {src.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -2130,7 +2162,7 @@ export function PurchasingPage() {
                             Input Bebas
                           </button>
                         </div>
-                        <select
+                        <SearchableSelect
                           id={`po-item-${index}`}
                           value={line.inventory_item_id}
                           onChange={(e) =>
@@ -2146,7 +2178,7 @@ export function PurchasingPage() {
                           <option value={OTHER_INVENTORY_VALUE}>
                             Lainnya (Tambah Item Inventori Baru)
                           </option>
-                        </select>
+                        </SearchableSelect>
                       </div>
 
                       <div className="lg:col-span-2">
@@ -2405,6 +2437,18 @@ export function PurchasingPage() {
                           <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
+
+                      <div
+                        data-testid={`po-line-custom-note-${index}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E7EB] bg-white px-3 py-1.5 text-[11px] text-[#6B7280] lg:col-span-12"
+                      >
+                        <span>
+                          Input Bebas · Hanya dicatat di Keuangan, tidak masuk ke stok inventori.
+                        </span>
+                        <span className="font-bold text-[#1A2E26] tabular-nums">
+                          Netto Baris: {formatRupiah(Math.round(allocatedNet))}
+                        </span>
+                      </div>
                     </>
                   )}
 
@@ -2450,7 +2494,7 @@ export function PurchasingPage() {
                         >
                           Kategori Inventori *
                         </label>
-                        <select
+                        <SearchableSelect
                           id={`po-new-category-${index}`}
                           value={line.new_item_category}
                           onChange={(e) =>
@@ -2463,7 +2507,7 @@ export function PurchasingPage() {
                               {opt.label}
                             </option>
                           ))}
-                        </select>
+                        </SearchableSelect>
                       </div>
 
                       <div className="lg:col-span-2">
@@ -2674,7 +2718,7 @@ export function PurchasingPage() {
             <span>
               {submitting
                 ? 'Menyimpan...'
-                : isCurrentCategoryStockLinked
+                : lines.some((l) => l.mode === 'inventory')
                   ? 'Simpan Pembelian & Update Stok'
                   : 'Simpan Pengeluaran'}
             </span>
@@ -2732,7 +2776,7 @@ export function PurchasingPage() {
 
             <div className="flex flex-wrap items-center gap-2">
               <Filter className="hidden h-3.5 w-3.5 text-[#6B7280] sm:block" />
-              <select
+              <SearchableSelect
                 data-testid="purchases-status-filter"
                 aria-label="Filter status pembayaran pengeluaran"
                 value={historyStatusFilter}
@@ -2756,9 +2800,9 @@ export function PurchasingPage() {
                   Sudah Dibayar · Tempo ({tempoSummary.paidTempoCount})
                 </option>
                 <option value="cash_paid">Sudah Dibayar · Langsung</option>
-              </select>
+              </SearchableSelect>
 
-              <select
+              <SearchableSelect
                 data-testid="purchases-funding-source-filter"
                 aria-label="Filter sumber pembayaran pengeluaran"
                 value={historyFundingSourceFilter}
@@ -2777,9 +2821,9 @@ export function PurchasingPage() {
                     {bucket.label} ({bucket.count})
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
 
-              <select
+              <SearchableSelect
                 data-testid="purchases-payee-filter"
                 aria-label="Filter pihak penerima pengeluaran"
                 value={historyPayeeFilter}
@@ -2791,9 +2835,9 @@ export function PurchasingPage() {
                 <option value="all">Semua Penerima</option>
                 <option value="supplier">Supplier / Vendor</option>
                 <option value="individual">Perorangan</option>
-              </select>
+              </SearchableSelect>
 
-              <select
+              <SearchableSelect
                 data-testid="purchases-category-filter"
                 aria-label="Filter kategori pengeluaran"
                 value={historyCategoryFilter}
@@ -2808,9 +2852,9 @@ export function PurchasingPage() {
                     {cat.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
 
-              <select
+              <SearchableSelect
                 data-testid="purchases-channel-filter"
                 aria-label="Filter kanal pembelian"
                 value={historyChannelFilter}
@@ -2822,9 +2866,9 @@ export function PurchasingPage() {
                 <option value="all">Semua Kanal</option>
                 <option value="offline">Supplier / Offline</option>
                 <option value="marketplace">Marketplace</option>
-              </select>
+              </SearchableSelect>
 
-              <select
+              <SearchableSelect
                 data-testid="purchases-payment-filter"
                 aria-label="Filter metode pembayaran pengeluaran"
                 value={historyPaymentFilter}
@@ -2839,7 +2883,7 @@ export function PurchasingPage() {
                     {PAYMENT_METHOD_LABELS[method]}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
           </div>
         </div>

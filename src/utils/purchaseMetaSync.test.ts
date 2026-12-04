@@ -212,3 +212,61 @@ test('encodePurchaseNotesPreservingConversions & hydratePurchaseRowFromDb round-
   assert.equal(hydrated.items[1].stock_quantity, 38000);
   assert.equal(hydrated.items[1].stock_unit_price, 1.05);
 });
+
+test('encodePurchaseNotesPreservingConversions and hydratePurchaseRowFromDb preserve Input Bebas skip_inventory_sync across reloads', () => {
+  const encodedNotes = encodePurchaseNotesPreservingConversions({
+    notes: 'Beli mendadak di warung sebelah',
+    items: [
+      {
+        inventory_item_id: null,
+        item_name: 'Es Batu Kristal Darurat',
+        unit: 'kantong',
+        quantity: 1,
+        unit_price: 15000,
+        skip_inventory_sync: true,
+      },
+      {
+        inventory_item_id: 'inv-susu',
+        item_name: 'Susu Fresh Milk',
+        unit: 'ml',
+        quantity: 2000,
+        unit_price: 22,
+      },
+    ],
+  });
+
+  const hydrated = hydratePurchaseRowFromDb(
+    {
+      id: 'po-free-roundtrip',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Warung Sebelah',
+      invoice_number: 'INV-FREE-1',
+      total_cost: 59000,
+      payment_method: 'cash',
+      payment_status: 'paid',
+      notes: encodedNotes,
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-11-15T05:00:00.000Z',
+    },
+    [
+      {
+        inventory_item_id: null,
+        item_name: 'Es Batu Kristal Darurat',
+        unit: 'kantong',
+        quantity: 1,
+        unit_price: 15000,
+      },
+      {
+        inventory_item_id: 'inv-susu',
+        item_name: 'Susu Fresh Milk',
+        unit: 'ml',
+        quantity: 2000,
+        unit_price: 22,
+      },
+    ]
+  );
+
+  assert.equal(hydrated.notes, 'Beli mendadak di warung sebelah');
+  assert.equal(hydrated.items[0].skip_inventory_sync, true);
+  assert.equal(hydrated.items[1].skip_inventory_sync, undefined);
+});

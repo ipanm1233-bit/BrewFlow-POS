@@ -16,6 +16,7 @@ import { useStore } from '../../context/StoreContext';
 import type { MemberTier, MembershipPromoType, MembershipTierRule } from '../../types';
 import { formatRupiah } from '../../utils/format';
 import { getPromoStatus } from '../../utils/membershipProgram';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 const ALL_TIERS: MemberTier[] = ['Silver', 'Gold', 'Platinum'];
 
@@ -359,7 +360,7 @@ export function MembershipProgramPanel() {
               <label htmlFor="nm-menu" className="block text-xs font-medium text-[#6B7280]">
                 Produk Gratis Member Baru
               </label>
-              <select
+              <SearchableSelect
                 id="nm-menu"
                 value={limitsDraft.new_member_free_menu_id ?? ''}
                 onChange={(e) =>
@@ -376,7 +377,7 @@ export function MembershipProgramPanel() {
                     {m.name} ({formatRupiah(m.selling_price)})
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -600,7 +601,7 @@ export function MembershipProgramPanel() {
             <label htmlFor="rew-menu" className="block text-[11px] font-semibold text-[#1A2E26]">
               Produk Menu
             </label>
-            <select
+            <SearchableSelect
               id="rew-menu"
               value={rewardMenuId}
               onChange={(e) => setRewardMenuId(e.target.value)}
@@ -611,7 +612,7 @@ export function MembershipProgramPanel() {
                   {m.name} ({formatRupiah(m.selling_price)})
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
           </div>
           <div className="sm:col-span-2">
             <label htmlFor="rew-pts" className="block text-[11px] font-semibold text-[#1A2E26]">
@@ -754,7 +755,7 @@ export function MembershipProgramPanel() {
               <label htmlFor="promo-type" className="block text-[11px] font-semibold text-[#1A2E26]">
                 Jenis Program Promo
               </label>
-              <select
+              <SearchableSelect
                 id="promo-type"
                 value={promoType}
                 onChange={(e) => setPromoType(e.target.value as MembershipPromoType)}
@@ -764,7 +765,7 @@ export function MembershipProgramPanel() {
                 <option value="free_product">Produk Gratis</option>
                 <option value="discount">Diskon Khusus</option>
                 <option value="double_points">Bonus Poin</option>
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -836,7 +837,7 @@ export function MembershipProgramPanel() {
                 >
                   Produk Hadiah Gratis
                 </label>
-                <select
+                <SearchableSelect
                   id="promo-reward-menu"
                   value={promoRewardMenuId}
                   onChange={(e) => setPromoRewardMenuId(e.target.value)}
@@ -847,7 +848,7 @@ export function MembershipProgramPanel() {
                       {m.name}
                     </option>
                   ))}
-                </select>
+                </SearchableSelect>
               </div>
             )}
 

@@ -14,6 +14,8 @@ export interface InvoiceLineInput {
   invoice_line_price: number;
   /** Product-level discount on this line (e.g. flash sale / promo toko) */
   item_discount?: number;
+  /** True when entered via "Input Bebas" so auto-sync never adds it into Inventory */
+  skip_inventory_sync?: boolean;
 }
 
 export interface InvoiceFinancialInput {
@@ -43,6 +45,7 @@ export interface ComputedInvoiceLine {
   allocated_net_total: number;
   /** Effective cost per 1 base unit (gr/ml/pcs) for HPP & inventory valuation */
   effective_unit_price: number;
+  skip_inventory_sync?: boolean;
 }
 
 export interface ComputedInvoiceSummary {
@@ -89,6 +92,42 @@ export function getDefaultPackageLabelForUnit(unit: string): string {
 
 function roundTo2(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+/**
+ * Formats a Date into local YYYY-MM-DD for HTML `<input type="date">`.
+ */
+export function getLocalDateInputValue(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Converts a receipt date input (`YYYY-MM-DD`) into an ISO timestamp.
+ * Uses the exact current timestamp if the selected date is today; otherwise anchors at
+ * 12:00:00 local time so timezone conversions never shift the calendar day.
+ */
+export function buildPurchaseDateIso(dateStr: string, now: Date = new Date()): string {
+  const trimmed = dateStr.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return now.toISOString();
+  }
+  if (trimmed === getLocalDateInputValue(now)) {
+    return now.toISOString();
+  }
+  const [y, m, d] = trimmed.split('-').map(Number);
+  const localMidday = new Date(y, m - 1, d, 12, 0, 0, 0);
+  if (
+    Number.isNaN(localMidday.getTime()) ||
+    localMidday.getFullYear() !== y ||
+    localMidday.getMonth() !== m - 1 ||
+    localMidday.getDate() !== d
+  ) {
+    return now.toISOString();
+  }
+  return localMidday.toISOString();
 }
 
 /**
@@ -164,6 +203,7 @@ export function calculateInvoiceBreakdown(input: InvoiceFinancialInput): Compute
       net_line_before_invoice_adj: line.net_line_before_invoice_adj,
       allocated_net_total: allocatedNetTotal,
       effective_unit_price: effectiveUnitPrice,
+      skip_inventory_sync: line.skip_inventory_sync ? true : undefined,
     };
   });
 
@@ -199,5 +239,6 @@ export function toPurchaseItemRecords(summary: ComputedInvoiceSummary): Purchase
     invoice_line_price: line.invoice_line_price,
     item_discount: line.item_discount,
     net_line_total: Math.round(line.allocated_net_total),
+    ...(line.skip_inventory_sync ? { skip_inventory_sync: true } : {}),
   }));
 }

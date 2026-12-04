@@ -31,6 +31,7 @@ import {
 } from '../utils/operationalNotifications';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { canManageVendors } from '../utils/rbac';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 interface VendorsPageProps {
   searchQuery: string;
@@ -510,7 +511,7 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
             />
           </div>
 
-          <select
+          <SearchableSelect
             data-testid="vendors-status-filter"
             aria-label="Filter status vendor"
             value={statusFilter}
@@ -520,7 +521,7 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
             <option value="all">Semua Status</option>
             <option value="active">Vendor Aktif</option>
             <option value="inactive">Nonaktif</option>
-          </select>
+          </SearchableSelect>
 
           {hasActiveFilters && (
             <button
@@ -831,7 +832,7 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
                   >
                     Kategori Suplai
                   </label>
-                  <select
+                  <SearchableSelect
                     id="vendor-category"
                     value={formState.category_type}
                     onChange={(e) =>
@@ -846,7 +847,7 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
                     <option value="packaging">Kemasan</option>
                     <option value="asset">Aset &amp; Mesin</option>
                     <option value="operational">Operasional</option>
-                  </select>
+                  </SearchableSelect>
                 </div>
 
                 <div>

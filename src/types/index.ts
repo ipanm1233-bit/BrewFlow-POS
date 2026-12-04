@@ -75,6 +75,35 @@ export interface UsernameLoginAuditLog {
   logged_in_at: string;
 }
 
+export type ShiftScheduleType = 'work' | 'off' | 'sick';
+
+export type ShiftStation =
+  | 'Barista'
+  | 'Kasir'
+  | 'Barista & Kasir'
+  | 'Kitchen'
+  | 'Floor'
+  | 'Supervisor';
+
+export interface EmployeeShiftSchedule {
+  id: string;
+  employee_id: string;
+  employee_name: string;
+  /** Calendar date in YYYY-MM-DD (local business date where the shift starts) */
+  date: string;
+  shift_label: string;
+  /** 24-hour HH:MM start time (empty for off/sick entries) */
+  start_time: string;
+  /** 24-hour HH:MM end time (may be earlier than start_time for overnight shifts) */
+  end_time: string;
+  station: ShiftStation;
+  type: ShiftScheduleType;
+  notes?: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Category {
   id: string;
   name: string;
@@ -208,6 +237,8 @@ export interface PurchaseItemRecord {
   stock_conversion_factor?: number;
   stock_quantity?: number;
   stock_unit_price?: number;
+  /** True when entered via "Input Bebas" (free-text expense) so auto-sync never imports it to Inventory */
+  skip_inventory_sync?: boolean;
 }
 
 export interface PurchaseRecord {

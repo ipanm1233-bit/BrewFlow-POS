@@ -26,6 +26,7 @@ import { FINANCE_INCOME_CATEGORIES } from '../../utils/financeAnalytics';
 import { formatRupiah } from '../../utils/format';
 import { MARKETPLACE_PLATFORMS } from '../../utils/purchaseCalculations';
 import { ModalPortal } from '../common/ModalPortal';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 const PAYMENT_METHODS: Array<{ id: ExpensePaymentMethod; label: string }> = [
   { id: 'transfer', label: 'Transfer Bank' },
@@ -70,6 +71,7 @@ interface EditablePurchaseLine {
   package_label?: string;
   stock_unit?: string;
   stock_conversion_factor?: number;
+  skip_inventory_sync?: boolean;
 }
 
 export interface EditPurchaseModalProps {
@@ -163,6 +165,7 @@ export function EditPurchaseModal({
       package_label: item.package_label,
       stock_unit: item.stock_unit,
       stock_conversion_factor: item.stock_conversion_factor,
+      skip_inventory_sync: item.skip_inventory_sync,
     }))
   );
 
@@ -208,6 +211,7 @@ export function EditPurchaseModal({
         unit: 'pcs',
         unit_price: '',
         item_discount: '',
+        skip_inventory_sync: true,
       },
     ]);
   };
@@ -269,6 +273,9 @@ export function EditPurchaseModal({
         stock_conversion_factor: convFactor,
         stock_quantity: convertedStockQty,
         stock_unit_price: convertedStockUnitPrice,
+        ...(line.skip_inventory_sync && !line.inventory_item_id
+          ? { skip_inventory_sync: true }
+          : {}),
       });
     }
 
@@ -357,7 +364,7 @@ export function EditPurchaseModal({
               <label htmlFor="edit-po-category" className="block text-xs font-semibold text-[#1A2E26]">
                 Kategori Pengeluaran
               </label>
-              <select
+              <SearchableSelect
                 id="edit-po-category"
                 data-testid="edit-purchase-category"
                 value={expenseCategory}
@@ -369,7 +376,7 @@ export function EditPurchaseModal({
                     {cat.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -404,7 +411,7 @@ export function EditPurchaseModal({
               <label htmlFor="edit-po-payee-type" className="block text-xs font-semibold text-[#1A2E26]">
                 Tipe Pihak Penerima
               </label>
-              <select
+              <SearchableSelect
                 id="edit-po-payee-type"
                 data-testid="edit-purchase-payee-type"
                 value={payeeType}
@@ -413,7 +420,7 @@ export function EditPurchaseModal({
               >
                 <option value="supplier">Supplier / Vendor</option>
                 <option value="individual">Perorangan</option>
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -434,7 +441,7 @@ export function EditPurchaseModal({
               <label htmlFor="edit-po-term" className="block text-xs font-semibold text-[#1A2E26]">
                 Sistem Pembayaran
               </label>
-              <select
+              <SearchableSelect
                 id="edit-po-term"
                 data-testid="edit-purchase-payment-term"
                 value={paymentTerm}
@@ -447,14 +454,14 @@ export function EditPurchaseModal({
               >
                 <option value="cash_immediate">Langsung Lunas</option>
                 <option value="tempo">Pembayaran Tempo (Hutang)</option>
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
               <label htmlFor="edit-po-status" className="block text-xs font-semibold text-[#1A2E26]">
                 Status Pembayaran
               </label>
-              <select
+              <SearchableSelect
                 id="edit-po-status"
                 data-testid="edit-purchase-payment-status"
                 value={paymentStatus}
@@ -463,14 +470,14 @@ export function EditPurchaseModal({
               >
                 <option value="paid">Sudah Dibayar</option>
                 <option value="unpaid">Belum Dibayar</option>
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
               <label htmlFor="edit-po-source" className="block text-xs font-semibold text-[#1A2E26]">
                 Sumber Pembayaran / Dana
               </label>
-              <select
+              <SearchableSelect
                 id="edit-po-source"
                 data-testid="edit-purchase-payment-source"
                 value={paymentSource}
@@ -482,7 +489,7 @@ export function EditPurchaseModal({
                     {src.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -528,7 +535,7 @@ export function EditPurchaseModal({
               <label htmlFor="edit-po-payment" className="block text-xs font-semibold text-[#1A2E26]">
                 Metode Pembayaran
               </label>
-              <select
+              <SearchableSelect
                 id="edit-po-payment"
                 data-testid="edit-purchase-payment"
                 value={paymentMethod}
@@ -540,7 +547,7 @@ export function EditPurchaseModal({
                     {pm.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -548,7 +555,7 @@ export function EditPurchaseModal({
                 Saluran Pembelian
               </label>
               <div className="mt-1 flex gap-2">
-                <select
+                <SearchableSelect
                   id="edit-po-channel"
                   value={purchaseChannel}
                   onChange={(e) => setPurchaseChannel(e.target.value as PurchaseChannel)}
@@ -556,9 +563,9 @@ export function EditPurchaseModal({
                 >
                   <option value="offline">Supplier / Offline</option>
                   <option value="marketplace">Marketplace</option>
-                </select>
+                </SearchableSelect>
                 {purchaseChannel === 'marketplace' && (
-                  <select
+                  <SearchableSelect
                     aria-label="Nama Marketplace"
                     value={marketplaceName}
                     onChange={(e) => setMarketplaceName(e.target.value)}
@@ -569,7 +576,7 @@ export function EditPurchaseModal({
                         {mp}
                       </option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 )}
               </div>
             </div>
@@ -876,7 +883,7 @@ export function EditIncomeModal({
               <label htmlFor="edit-inc-category" className="block text-xs font-semibold text-[#1A2E26]">
                 Kategori Pemasukan
               </label>
-              <select
+              <SearchableSelect
                 id="edit-inc-category"
                 data-testid="edit-income-category"
                 value={category}
@@ -888,7 +895,7 @@ export function EditIncomeModal({
                     {cat.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
 
             <div>
@@ -941,7 +948,7 @@ export function EditIncomeModal({
               <label htmlFor="edit-inc-method" className="block text-xs font-semibold text-[#1A2E26]">
                 Metode Terima Dana
               </label>
-              <select
+              <SearchableSelect
                 id="edit-inc-method"
                 data-testid="edit-income-method"
                 value={paymentMethod}
@@ -953,7 +960,7 @@ export function EditIncomeModal({
                     {pm.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
           </div>
 

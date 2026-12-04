@@ -28,6 +28,7 @@ import {
   isNotificationVisibleForRole,
 } from '../../utils/operationalNotifications';
 import { canAccessPage } from '../../utils/rbac';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 interface NotificationCenterDropdownProps {
   onNavigate: (page: PageId) => void;
@@ -586,7 +587,7 @@ export function NotificationCenterDropdown({
             <label htmlFor="ops-msg-target" className="block text-xs font-semibold text-[#1A2E26]">
               Tujuan Penerima
             </label>
-            <select
+            <SearchableSelect
               id="ops-msg-target"
               value={msgTarget}
               onChange={(e) => setMsgTarget(e.target.value as 'cashier' | 'manager' | 'all')}
@@ -595,7 +596,7 @@ export function NotificationCenterDropdown({
               <option value="cashier">Kasir / Barista</option>
               <option value="manager">Manager Shift</option>
               <option value="all">Semua Staf Kedai</option>
-            </select>
+            </SearchableSelect>
           </div>
           <div>
             <label htmlFor="ops-msg-title" className="block text-xs font-semibold text-[#1A2E26]">
@@ -649,7 +650,7 @@ export function NotificationCenterDropdown({
             >
               Bahan Baku / Kemasan *
             </label>
-            <select
+            <SearchableSelect
               id="ops-restock-item"
               value={restockItemId}
               onChange={(e) => setRestockItemId(e.target.value)}
@@ -660,7 +661,7 @@ export function NotificationCenterDropdown({
                   {inv.name} (Sisa: {inv.current_stock} {inv.unit})
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
@@ -688,7 +689,7 @@ export function NotificationCenterDropdown({
               >
                 Prioritas
               </label>
-              <select
+              <SearchableSelect
                 id="ops-restock-urgency"
                 value={restockUrgency}
                 onChange={(e) => setRestockUrgency(e.target.value as 'normal' | 'urgent')}
@@ -696,7 +697,7 @@ export function NotificationCenterDropdown({
               >
                 <option value="urgent">Mendesak (Segera Habis)</option>
                 <option value="normal">Normal (Restock Rutin)</option>
-              </select>
+              </SearchableSelect>
             </div>
           </div>
 

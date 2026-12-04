@@ -139,6 +139,7 @@ function isEligibleInventoryLine(
   line: PurchaseItemRecord,
   inventoryById: Map<string, InventoryItem>
 ): boolean {
+  if (line.skip_inventory_sync) return false;
   const canonicalCategory = resolveCanonicalExpenseCategory(purchase.expense_category);
   if (!isInventoryLinkedExpenseCategory(canonicalCategory)) return false;
   if (isLineLinkedToExistingInventory(line, inventoryById)) return false;
@@ -271,7 +272,7 @@ export function reconcilePurchasesToInventory(
         if (createdIds.has(targetItem.id)) {
           // Keep min_stock_threshold proportional for newly backfilled items
           targetItem.min_stock_threshold =
-            targetItem.category_type === 'asset'
+            targetItem.category_type === 'asset' || targetItem.current_stock <= 1
               ? 0
               : Math.max(1, Math.round(targetItem.current_stock * 0.2));
         } else if (existingInventoryIds.has(targetItem.id)) {
@@ -290,7 +291,7 @@ export function reconcilePurchasesToInventory(
           unit: cleanUnit,
           current_stock: Number(qty.toFixed(2)),
           min_stock_threshold:
-            categoryType === 'asset' ? 0 : Math.max(1, Math.round(qty * 0.2)),
+            categoryType === 'asset' || qty <= 1 ? 0 : Math.max(1, Math.round(qty * 0.2)),
           last_purchase_price: Number(unitPrice.toFixed(2)),
           asset_condition: categoryType === 'asset' ? 'Baik' : undefined,
           updated_at: purchase.purchase_date || nowIso,

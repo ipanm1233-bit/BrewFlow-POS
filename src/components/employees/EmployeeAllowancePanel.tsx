@@ -19,6 +19,7 @@ import {
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { calculateMenuHpp } from '../../utils/posCalculations';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 export function EmployeeAllowancePanel() {
   const { user } = useAuth();
@@ -156,7 +157,7 @@ export function EmployeeAllowancePanel() {
             <label htmlFor="alw-employee" className="block text-xs font-medium text-[#6B7280]">
               Karyawan
             </label>
-            <select
+            <SearchableSelect
               id="alw-employee"
               value={selectedEmployeeId}
               onChange={(e) => setSelectedEmployeeId(e.target.value)}
@@ -167,14 +168,14 @@ export function EmployeeAllowancePanel() {
                   {emp.full_name} ({emp.role})
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
           </div>
 
           <div className="sm:col-span-4">
             <label htmlFor="alw-menu" className="block text-xs font-medium text-[#6B7280]">
               Menu ({selectedMenuKind === 'food' ? 'Makanan' : 'Minuman'})
             </label>
-            <select
+            <SearchableSelect
               id="alw-menu"
               value={selectedMenuId}
               onChange={(e) => setSelectedMenuId(e.target.value)}
@@ -185,7 +186,7 @@ export function EmployeeAllowancePanel() {
                   {m.name}
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
           </div>
 
           <div className="sm:col-span-2">

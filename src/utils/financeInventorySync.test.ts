@@ -218,3 +218,33 @@ test('reconcilePurchasesToInventory merges unlinked lines into existing inventor
   assert.equal(milk.current_stock, 7000);
   assert.equal(milk.last_purchase_price, 22);
 });
+
+test('Input Bebas (skip_inventory_sync) lines under stock-linked categories are never imported into Inventory', () => {
+  const purchases: PurchaseRecord[] = [
+    makePurchase({
+      id: 'po-free-input-1',
+      expense_category: 'pembelian_bahan_baku',
+      purchase_date: '2026-12-01T10:00:00.000Z',
+      items: [
+        {
+          id: 'pi-free-1',
+          inventory_item_id: null,
+          item_name: 'Es Batu Kristal Darurat',
+          unit: 'kantong',
+          quantity: 1,
+          unit_price: 15000,
+          skip_inventory_sync: true,
+        },
+      ],
+    }),
+  ];
+
+  const summary = findUnlinkedInventoryPurchaseLines(purchases, []);
+  assert.equal(summary.unlinkedLinesCount, 0);
+  assert.equal(summary.unlinkedPurchasesCount, 0);
+
+  const result = reconcilePurchasesToInventory(purchases, []);
+  assert.equal(result.createdItems.length, 0);
+  assert.equal(result.nextInventory.length, 0);
+  assert.equal(result.linkedLinesCount, 0);
+});

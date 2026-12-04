@@ -13,6 +13,7 @@ import { calculateMenuHpp } from '../../utils/posCalculations';
 import { ProductVisual } from '../common/ProductVisual';
 import { ModalPortal } from '../common/ModalPortal';
 import { OwnerPricingAdvisor } from './OwnerPricingAdvisor';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 interface MenuFormModalProps {
   isOpen: boolean;
@@ -457,7 +458,7 @@ export function MenuFormModal({
                   >
                     Kategori *
                   </label>
-                  <select
+                  <SearchableSelect
                     id="menu-category"
                     value={categoryId}
                     onChange={(e) => setCategoryId(e.target.value)}
@@ -468,7 +469,7 @@ export function MenuFormModal({
                         {c.name}
                       </option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
 
                 {/* Non-Owner retains standard price field here (HPP is Owner-only) */}
@@ -547,7 +548,7 @@ export function MenuFormModal({
                           className="space-y-3 border-t border-[#109A58]/20 pt-3"
                         >
                           <div className="flex flex-wrap items-center gap-2">
-                            <select
+                            <SearchableSelect
                               aria-label="Pilih menu penyusun paket bundling"
                               data-testid="bundle-menu-select"
                               value={selectedBundleMenuId}
@@ -559,7 +560,7 @@ export function MenuFormModal({
                                   {m.name} ({formatRupiah(m.selling_price)})
                                 </option>
                               ))}
-                            </select>
+                            </SearchableSelect>
                             <input
                               type="number"
                               min={1}
@@ -716,7 +717,7 @@ export function MenuFormModal({
 
                 {/* Add Ingredient Controls */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <select
+                  <SearchableSelect
                     id="modal-hpp-ingredient"
                     value={ingredientId}
                     onChange={(e) => setIngredientId(e.target.value)}
@@ -732,7 +733,7 @@ export function MenuFormModal({
                         </option>
                       ))
                     )}
-                  </select>
+                  </SearchableSelect>
                   <input
                     id="modal-hpp-qty"
                     type="number"

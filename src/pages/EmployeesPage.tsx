@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarClock,
   Check,
   CheckCircle2,
   Eye,
@@ -25,6 +26,7 @@ import { ConfirmDialog, type ConfirmDialogVariant } from '../components/common/C
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ModalPortal } from '../components/common/ModalPortal';
 import { EmployeeAllowancePanel } from '../components/employees/EmployeeAllowancePanel';
+import { EmployeeShiftingPanel } from '../components/employees/EmployeeShiftingPanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { resolveRegisteredOwnerEmails } from '../services/loginAlertService';
@@ -34,6 +36,7 @@ import { normalizeEmail } from '../utils/googleAuth';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { getRoleDisplayLabel } from '../utils/rbac';
 import { normalizeUsername, validatePassword, validateUsername } from '../utils/usernameAuth';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 interface EmployeesPageProps {
   onNavigate: (page: PageId) => void;
@@ -82,8 +85,8 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
     updateEmployeeRole,
   } = useStore();
 
-  // Tab state (Owner-only Employees vs Meal/Drink Allowance)
-  const [activeTab, setActiveTab] = useState<'list' | 'allowance'>('list');
+  // Tab state (Owner-only Employees, Shifting Schedule, vs Meal/Drink Allowance)
+  const [activeTab, setActiveTab] = useState<'list' | 'shifting' | 'allowance'>('list');
 
   // Search, Filter & Pagination states
   const [empSearch, setEmpSearch] = useState('');
@@ -509,8 +512,8 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
       <div className="flex flex-wrap items-start justify-between gap-2 rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-1.5">
         <div
           role="tablist"
-          aria-label="Tab Karyawan dan Jatah Makan Minum"
-          className="inline-flex items-center gap-1"
+          aria-label="Tab Karyawan, Jadwal Shifting, dan Jatah Makan Minum"
+          className="inline-flex flex-wrap items-center gap-1"
         >
           <button
             type="button"
@@ -526,6 +529,21 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
           >
             <Users className="h-3.5 w-3.5" />
             <span>Daftar Karyawan</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="employees-tab-shifting"
+            aria-selected={activeTab === 'shifting'}
+            onClick={() => setActiveTab('shifting')}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'shifting'
+                ? 'bg-[#109A58] text-white shadow-xs'
+                : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5" />
+            <span>Jadwal Shifting</span>
           </button>
           <button
             type="button"
@@ -567,7 +585,9 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
         )}
       </div>
 
-      {activeTab === 'allowance' ? (
+      {activeTab === 'shifting' ? (
+        <EmployeeShiftingPanel />
+      ) : activeTab === 'allowance' ? (
         <EmployeeAllowancePanel />
       ) : (
         <>
@@ -683,7 +703,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
               placeholder="No. HP / WhatsApp"
               className="h-10 rounded-xl border border-[#E5E7EB] px-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
             />
-            <select
+            <SearchableSelect
               value={role}
               onChange={(e) => setRole(e.target.value as UserRole)}
               aria-label="Role Karyawan"
@@ -692,7 +712,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
               <option value="cashier">Role: Kasir</option>
               <option value="manager">Role: Manager</option>
               <option value="owner">Role: Owner</option>
-            </select>
+            </SearchableSelect>
             <input
               type="text"
               list="brewflow-shift-presets"
@@ -701,7 +721,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
               placeholder="Jadwal Shift"
               className="h-10 rounded-xl border border-[#E5E7EB] px-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
             />
-            <select
+            <SearchableSelect
               value={employmentStatus}
               onChange={(e) => setEmploymentStatus(e.target.value as EmploymentStatus)}
               aria-label="Status Kepegawaian"
@@ -712,7 +732,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                   Status: {st}
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
             <input
               type="number"
               min={0}
@@ -811,7 +831,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
+            <SearchableSelect
               data-testid="employees-role-filter"
               aria-label="Filter role karyawan"
               value={roleFilter}
@@ -822,9 +842,9 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
               <option value="owner">{getRoleDisplayLabel('owner')}</option>
               <option value="manager">{getRoleDisplayLabel('manager')}</option>
               <option value="cashier">{getRoleDisplayLabel('cashier')}</option>
-            </select>
+            </SearchableSelect>
 
-            <select
+            <SearchableSelect
               data-testid="employees-status-filter"
               aria-label="Filter status aktif karyawan"
               value={statusFilter}
@@ -834,7 +854,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
               <option value="all">Semua Status</option>
               <option value="active">Aktif</option>
               <option value="inactive">Nonaktif</option>
-            </select>
+            </SearchableSelect>
 
             {hasActiveEmpFilters && (
               <button
@@ -1044,7 +1064,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                     <td className="px-3 py-3 text-xs whitespace-nowrap">
                       <div className="flex flex-col gap-0.5">
                         {isCellEditing(emp.id, 'employment_status') ? (
-                          <select
+                          <SearchableSelect
                             autoFocus
                             aria-label="Edit status kerja"
                             value={draftValue}
@@ -1064,7 +1084,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                                 {st}
                               </option>
                             ))}
-                          </select>
+                          </SearchableSelect>
                         ) : (
                           <div className="flex items-center gap-1.5">
                             <span
@@ -1154,7 +1174,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
 
                     {/* Role */}
                     <td className="px-3 py-3 whitespace-nowrap">
-                      <select
+                      <SearchableSelect
                         aria-label={`Ubah role untuk ${emp.full_name}`}
                         value={emp.role}
                         onChange={(e) => {
@@ -1192,7 +1212,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                         <option value="owner">{getRoleDisplayLabel('owner')}</option>
                         <option value="manager">{getRoleDisplayLabel('manager')}</option>
                         <option value="cashier">{getRoleDisplayLabel('cashier')}</option>
-                      </select>
+                      </SearchableSelect>
                     </td>
 
                     {/* Actions */}
@@ -1596,7 +1616,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                   <label htmlFor="mod-emp-status" className="block text-xs font-semibold text-[#1A2E26]">
                     Status Kepegawaian
                   </label>
-                  <select
+                  <SearchableSelect
                     id="mod-emp-status"
                     value={modalDraft.employment_status ?? 'Tetap'}
                     onChange={(e) =>
@@ -1612,7 +1632,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                         {st}
                       </option>
                     ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
                 <div>
                   <label htmlFor="mod-emp-join" className="block text-xs font-semibold text-[#1A2E26]">

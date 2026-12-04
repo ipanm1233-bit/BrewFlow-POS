@@ -17,6 +17,7 @@ import type {
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../../utils/pagination';
 import { DataTablePagination } from '../common/DataTablePagination';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 interface FinanceActivityLogSectionProps {
   logs: FinanceActivityLogEntry[];
@@ -152,7 +153,7 @@ export function FinanceActivityLogSection({ logs }: FinanceActivityLogSectionPro
               ))}
             </div>
 
-            <select
+            <SearchableSelect
               aria-label="Filter jenis transaksi"
               value={targetFilter}
               onChange={(e) => {
@@ -164,7 +165,7 @@ export function FinanceActivityLogSection({ logs }: FinanceActivityLogSectionPro
               <option value="all">Semua Jenis</option>
               <option value="income">Pemasukan</option>
               <option value="expense">Pengeluaran</option>
-            </select>
+            </SearchableSelect>
 
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />

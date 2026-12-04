@@ -32,6 +32,7 @@ import {
 } from '../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 interface InventoryPageProps {
   searchQuery: string;
@@ -476,7 +477,7 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
 
           <div className="flex flex-wrap items-center gap-2">
             {activeTab === 'asset' ? (
-              <select
+              <SearchableSelect
                 aria-label="Filter kondisi aset"
                 data-testid="inventory-condition-filter"
                 value={conditionFilter}
@@ -489,9 +490,9 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
                     {cond}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             ) : (
-              <select
+              <SearchableSelect
                 aria-label="Filter status stok"
                 data-testid="inventory-stock-filter"
                 value={stockFilter}
@@ -504,7 +505,7 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
                 <option value="ok">Aman</option>
                 <option value="low">Stok Menipis</option>
                 <option value="critical">Stok Kritis</option>
-              </select>
+              </SearchableSelect>
             )}
 
             {(localSearch || stockFilter !== 'all' || conditionFilter !== 'all') && (

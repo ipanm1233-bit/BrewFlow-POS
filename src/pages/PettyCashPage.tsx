@@ -41,6 +41,7 @@ import {
   shiftWeekStart,
 } from '../utils/pettyCash';
 import { getRoleDisplayLabel } from '../utils/rbac';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 function toLocalDateInputValue(date: Date = new Date()): string {
   const y = date.getFullYear();
@@ -663,7 +664,7 @@ export function PettyCashPage() {
                   className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#9CA3AF] focus:border-[#109A58] focus:bg-white focus:outline-none sm:w-52"
                 />
               </div>
-              <select
+              <SearchableSelect
                 aria-label="Filter jenis transaksi petty cash"
                 value={typeFilter}
                 onChange={(e) => {
@@ -675,8 +676,8 @@ export function PettyCashPage() {
                 <option value="all">Semua Jenis</option>
                 <option value="expense">Pengeluaran</option>
                 <option value="topup">Top-Up / Isi Ulang</option>
-              </select>
-              <select
+              </SearchableSelect>
+              <SearchableSelect
                 aria-label="Filter kategori petty cash"
                 value={categoryFilter}
                 onChange={(e) => {
@@ -691,7 +692,7 @@ export function PettyCashPage() {
                     {c.label}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
             </div>
           </div>
 
@@ -990,7 +991,7 @@ export function PettyCashPage() {
                     >
                       Kategori Penggunaan *
                     </label>
-                    <select
+                    <SearchableSelect
                       id="pc-tx-category"
                       data-testid="petty-cash-tx-category"
                       value={txCategory}
@@ -1002,7 +1003,7 @@ export function PettyCashPage() {
                           {c.label}
                         </option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>
                 )}
 

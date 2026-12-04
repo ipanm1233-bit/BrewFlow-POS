@@ -23,6 +23,7 @@ import { formatDateTime, formatRupiah } from '../utils/format';
 import { getCategoryTargetLabel, getFrequencyDescription } from '../utils/opnameScheduler';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { calculateOpnameVariance } from '../utils/posCalculations';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 export function StockOpnamePage() {
   const { user, authMode, canManageInventory } = useAuth();
@@ -723,7 +724,7 @@ export function StockOpnamePage() {
                 className="h-9 w-full rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] pl-8 pr-3 text-xs text-[#1A2E26] placeholder:text-[#6B7280] focus:border-[#109A58] focus:bg-white focus:outline-none"
               />
             </div>
-            <select
+            <SearchableSelect
               data-testid="opname-history-variance-filter"
               aria-label="Filter status selisih opname"
               value={historyVarianceFilter}
@@ -737,7 +738,7 @@ export function StockOpnamePage() {
               <option value="all">Semua Status Selisih</option>
               <option value="with_variance">Ada Selisih Stok</option>
               <option value="matched">Sesuai (0 Selisih)</option>
-            </select>
+            </SearchableSelect>
           </div>
         </div>
 

@@ -29,6 +29,7 @@ import { resolveMenuCategoryId } from '../utils/menuCategoryMatcher';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { calculateMenuHpp } from '../utils/posCalculations';
 import { countMissingClientCatalog80s } from '../data/clientCatalog80s';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 interface MenuHPPPageProps {
   searchQuery: string;
@@ -426,7 +427,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
+              <SearchableSelect
                 aria-label="Filter kategori menu"
                 data-testid="menus-category-filter"
                 value={categoryFilter}
@@ -439,9 +440,9 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                     {cat.name}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
 
-              <select
+              <SearchableSelect
                 aria-label="Filter status ketersediaan menu"
                 data-testid="menus-availability-filter"
                 value={availabilityFilter}
@@ -453,7 +454,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                 <option value="all">Semua Status</option>
                 <option value="available">Aktif di POS</option>
                 <option value="unavailable">Nonaktif</option>
-              </select>
+              </SearchableSelect>
 
               {(localSearch || categoryFilter !== 'all' || availabilityFilter !== 'all') && (
                 <button
@@ -870,7 +871,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                       <p className="text-xs font-medium text-[#EF4444]">{recipeError}</p>
                     )}
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <select
+                      <SearchableSelect
                         value={newIngredientId}
                         onChange={(e) => setNewIngredientId(e.target.value)}
                         aria-label="Pilih bahan baku dari inventori"
@@ -882,7 +883,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                             {inv.unit})
                           </option>
                         ))}
-                      </select>
+                      </SearchableSelect>
                       <input
                         type="number"
                         min={0.1}

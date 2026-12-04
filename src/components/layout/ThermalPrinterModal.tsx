@@ -24,6 +24,7 @@ import {
 import type { OrderRecord, StoreSettings, ThermalPrinterConnectionType } from '../../types';
 import { PrintableReceipt } from '../common/PrintableReceipt';
 import { ModalPortal } from '../common/ModalPortal';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 interface ThermalPrinterModalProps {
   onClose: () => void;
@@ -380,7 +381,7 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
                   >
                     Baud Rate
                   </label>
-                  <select
+                  <SearchableSelect
                     id="modal-baud-rate"
                     value={printerBaudRate}
                     onChange={(e) => setPrinterBaudRate(e.target.value)}
@@ -390,7 +391,7 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
                     <option value="19200">19200 bps</option>
                     <option value="38400">38400 bps</option>
                     <option value="115200">115200 bps</option>
-                  </select>
+                  </SearchableSelect>
                 </div>
                 <button
                   type="button"
@@ -465,7 +466,7 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
               >
                 Ukuran Kertas Thermal
               </label>
-              <select
+              <SearchableSelect
                 id="modal-paper-width"
                 value={receiptPaperWidth}
                 onChange={(e) => setReceiptPaperWidth(e.target.value as '58mm' | '80mm')}
@@ -473,7 +474,7 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
               >
                 <option value="58mm">58 mm (Mini Thermal)</option>
                 <option value="80mm">80 mm (Kasir Standar)</option>
-              </select>
+              </SearchableSelect>
             </div>
             <div>
               <label
@@ -482,7 +483,7 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
               >
                 Jumlah Salinan Cetak
               </label>
-              <select
+              <SearchableSelect
                 id="modal-copies"
                 value={printerCopies}
                 onChange={(e) => setPrinterCopies(e.target.value)}
@@ -491,7 +492,7 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
                 <option value="1">1x Struk (Pelanggan)</option>
                 <option value="2">2x Struk (Pelanggan + Dapur)</option>
                 <option value="3">3x Struk</option>
-              </select>
+              </SearchableSelect>
             </div>
             <div className="flex flex-wrap gap-x-5 gap-y-2 pt-1 text-xs text-[#1A2E26] sm:col-span-2">
               <label className="flex items-center gap-2">

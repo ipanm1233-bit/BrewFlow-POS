@@ -30,6 +30,7 @@ import {
 } from '../../utils/expenseTempo';
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { ModalPortal } from '../common/ModalPortal';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 interface TempoSettlementModalProps {
   purchase: PurchaseRecord;
@@ -365,7 +366,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                     >
                       Metode Pembayaran
                     </label>
-                    <select
+                    <SearchableSelect
                       id="tempo-settlement-method"
                       data-testid="tempo-settlement-method"
                       value={settlementMethod}
@@ -377,7 +378,7 @@ export const TempoSettlementModal: React.FC<TempoSettlementModalProps> = ({
                           {opt.label}
                         </option>
                       ))}
-                    </select>
+                    </SearchableSelect>
                   </div>
                   <div>
                     <label

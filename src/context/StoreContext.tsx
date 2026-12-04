@@ -24,6 +24,7 @@ import type {
   Customer,
   EmployeeAllowanceLog,
   EmployeeAllowanceQuota,
+  EmployeeShiftSchedule,
   EmploymentStatus,
   ExpenseCategoryId,
   ExpenseFundingSource,
@@ -81,6 +82,13 @@ import {
   inferAllowanceKindFromMenu,
   validateAllowanceClaim,
 } from '../utils/employeeAllowance';
+import {
+  buildCopyWeekPlan,
+  validateShiftScheduleCandidate,
+  validateShiftSwap,
+  type ShiftCandidateInput,
+  type ShiftValidationIssue,
+} from '../utils/employeeShifting';
 import {
   DEFAULT_OWNER_ALERT_EMAIL,
   resolveRegisteredOwnerEmails,
@@ -395,6 +403,7 @@ interface StoreContextValue {
   employees: UserProfile[];
   employeeAllowances: EmployeeAllowanceLog[];
   employeeAllowanceQuotas: Record<string, EmployeeAllowanceQuota>;
+  employeeShiftSchedules: EmployeeShiftSchedule[];
   employeesSyncStatus: 'idle' | 'synced' | 'local_only' | 'error';
   employeesSyncError: string | null;
   settings: StoreSettings;
@@ -590,6 +599,7 @@ interface StoreContextValue {
     expense_category: ExpenseCategoryId;
     supplier_name: string;
     invoice_number: string;
+    purchase_date?: string;
     payment_method?: ExpensePaymentMethod;
     notes?: string;
     purchased_by_id: string;
@@ -635,6 +645,41 @@ interface StoreContextValue {
     recordedByName: string;
   }) => { ok: boolean; message: string; logs: EmployeeAllowanceLog[] };
   deleteEmployeeAllowance: (logId: string) => void;
+  addEmployeeShift: (
+    input: ShiftCandidateInput & { created_by: string }
+  ) => {
+    ok: boolean;
+    shift?: EmployeeShiftSchedule;
+    errors: ShiftValidationIssue[];
+    warnings: ShiftValidationIssue[];
+  };
+  updateEmployeeShift: (
+    shiftId: string,
+    patch: ShiftCandidateInput
+  ) => {
+    ok: boolean;
+    shift?: EmployeeShiftSchedule;
+    errors: ShiftValidationIssue[];
+    warnings: ShiftValidationIssue[];
+  };
+  deleteEmployeeShift: (shiftId: string) => void;
+  swapEmployeeShifts: (
+    shiftAId: string,
+    shiftBId: string
+  ) => {
+    ok: boolean;
+    errors: ShiftValidationIssue[];
+    warnings: ShiftValidationIssue[];
+  };
+  copyPreviousWeekShifts: (
+    sourceWeekStart: string,
+    targetWeekStart: string,
+    createdBy: string
+  ) => {
+    addedCount: number;
+    skippedCount: number;
+    skippedReasons: string[];
+  };
   updatePurchase: (input: {
     purchaseId: string;
     patch: {
@@ -923,6 +968,7 @@ const OPS_NOTIFICATIONS_STORAGE_KEY = 'brewflow_ops_notifications_v1';
 const DISMISSED_AUTO_NOTIFS_STORAGE_KEY = 'brewflow_dismissed_auto_notifs_v1';
 const EMPLOYEE_ALLOWANCES_STORAGE_KEY = 'brewflow_employee_allowances_v1';
 const EMPLOYEE_ALLOWANCE_QUOTAS_STORAGE_KEY = 'brewflow_employee_allowance_quotas_v1';
+const EMPLOYEE_SHIFT_SCHEDULES_STORAGE_KEY = 'brewflow_employee_shift_schedules_v1';
 const MENU_BUNDLES_STORAGE_KEY = 'brewflow_menu_bundles_v1';
 const PURCHASE_META_STORAGE_KEY = 'brewflow_purchase_meta_v1';
 const FINANCE_INCOMES_STORAGE_KEY = 'brewflow_finance_incomes_v1';
@@ -1046,6 +1092,17 @@ function loadInitialEmployeeAllowanceQuotas(): Record<string, EmployeeAllowanceQ
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
     return {};
+  }
+}
+
+function loadInitialEmployeeShiftSchedules(): EmployeeShiftSchedule[] {
+  try {
+    const raw = window.localStorage.getItem(EMPLOYEE_SHIFT_SCHEDULES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as EmployeeShiftSchedule[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
 }
 
@@ -1283,6 +1340,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [employeeAllowanceQuotas, setEmployeeAllowanceQuotas] = useState<
     Record<string, EmployeeAllowanceQuota>
   >(loadInitialEmployeeAllowanceQuotas);
+  const [employeeShiftSchedules, setEmployeeShiftSchedules] = useState<EmployeeShiftSchedule[]>(
+    loadInitialEmployeeShiftSchedules
+  );
   const [employeesSyncStatus, setEmployeesSyncStatus] = useState<
     'idle' | 'synced' | 'local_only' | 'error'
   >('idle');
@@ -3789,6 +3849,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       expense_category: ExpenseCategoryId;
       supplier_name: string;
       invoice_number: string;
+      purchase_date?: string;
       payment_method?: ExpensePaymentMethod;
       notes?: string;
       purchased_by_id: string;
@@ -3815,6 +3876,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       enableSupabaseSync?: boolean;
     }): Promise<{ purchase: PurchaseRecord; syncStatus: SupabaseSyncStatus }> => {
       const nowIso = new Date().toISOString();
+      const parsedPurchaseDate = input.purchase_date ? new Date(input.purchase_date) : null;
+      const resolvedPurchaseDate =
+        parsedPurchaseDate && !Number.isNaN(parsedPurchaseDate.getTime())
+          ? parsedPurchaseDate.toISOString()
+          : nowIso;
       const computedItemsTotal = Math.round(
         input.items.reduce(
           (sum, item) => sum + (item.net_line_total ?? item.quantity * item.unit_price),
@@ -3828,7 +3894,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         input.payment_status ?? (paymentTerm === 'tempo' ? 'unpaid' : 'paid');
       const paymentSource: ExpenseFundingSource = input.payment_source ?? 'kas_cafe';
       const resolvedPaidAt =
-        paymentStatus === 'paid' ? input.paid_at ?? nowIso : undefined;
+        paymentStatus === 'paid' ? input.paid_at ?? resolvedPurchaseDate : undefined;
       const explicitPaidBy = input.paid_by_name?.trim() || undefined;
       const record: PurchaseRecord = {
         id: `po-${Date.now()}`,
@@ -3862,11 +3928,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         settlement_notes: input.settlement_notes?.trim() || undefined,
         notes: input.notes?.trim() || undefined,
         purchased_by_name: input.purchased_by_name,
-        purchase_date: nowIso,
+        purchase_date: resolvedPurchaseDate,
         items: input.items,
       };
       savePurchaseMetaEntry(record);
-      setPurchases((prev) => [record, ...prev]);
+      setPurchases((prev) =>
+        [record, ...prev].sort(
+          (a, b) => new Date(b.purchase_date).getTime() - new Date(a.purchase_date).getTime()
+        )
+      );
 
       // Update inventory stock and latest purchase price for any stock-linked items
       const extraItems = input.extraInventoryItems ?? [];
@@ -3929,8 +3999,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       pushOperationalNotification({
         type: 'purchase',
-        title: `Pembelian / Restock: ${record.supplier_name}`,
-        message: `${input.purchased_by_name} mencatat pembelian ${record.items.length} item senilai Rp ${totalCost.toLocaleString('id-ID')}. Stok inventori otomatis diperbarui.`,
+        title: `Pembelian / Pengeluaran: ${record.supplier_name}`,
+        message:
+          touchedIds.size > 0
+            ? `${input.purchased_by_name} mencatat pembelian ${record.items.length} item senilai Rp ${totalCost.toLocaleString('id-ID')}. Stok inventori otomatis diperbarui.`
+            : `${input.purchased_by_name} mencatat pengeluaran ${record.items.length} rincian senilai Rp ${totalCost.toLocaleString('id-ID')}.`,
         targetPage: 'purchasing',
         targetRoles: ['owner', 'manager', 'cashier'],
         senderName: input.purchased_by_name,
@@ -4211,6 +4284,207 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
     },
     [persistEmployeeAllowances]
+  );
+
+  const persistEmployeeShiftSchedules = useCallback((next: EmployeeShiftSchedule[]) => {
+    try {
+      window.localStorage.setItem(EMPLOYEE_SHIFT_SCHEDULES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const addEmployeeShift = useCallback(
+    (input: ShiftCandidateInput & { created_by: string }) => {
+      const validation = validateShiftScheduleCandidate(input, employeeShiftSchedules, employees);
+      if (!validation.ok) {
+        return {
+          ok: false,
+          errors: validation.errors,
+          warnings: validation.warnings,
+        };
+      }
+      const emp = employees.find((e) => e.id === input.employee_id);
+      const nowIso = new Date().toISOString();
+      const created: EmployeeShiftSchedule = {
+        id: `shift-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        employee_id: input.employee_id,
+        employee_name: emp?.full_name ?? 'Karyawan',
+        date: input.date,
+        shift_label: input.shift_label.trim() || (input.type === 'off' ? 'Libur / Cuti' : input.type === 'sick' ? 'Izin / Sakit' : 'Shift Kerja'),
+        start_time: input.type === 'work' ? input.start_time : '00:00',
+        end_time: input.type === 'work' ? input.end_time : '00:00',
+        station: input.station,
+        type: input.type,
+        notes: input.notes?.trim() || undefined,
+        created_by: input.created_by,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      setEmployeeShiftSchedules((prev) => {
+        const next = [...prev, created].sort(
+          (a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time)
+        );
+        persistEmployeeShiftSchedules(next);
+        return next;
+      });
+      return {
+        ok: true,
+        shift: created,
+        errors: [],
+        warnings: validation.warnings,
+      };
+    },
+    [employeeShiftSchedules, employees, persistEmployeeShiftSchedules]
+  );
+
+  const updateEmployeeShift = useCallback(
+    (shiftId: string, patch: ShiftCandidateInput) => {
+      const existing = employeeShiftSchedules.find((s) => s.id === shiftId);
+      if (!existing) {
+        return {
+          ok: false,
+          errors: [
+            {
+              code: 'EMPLOYEE_NOT_FOUND' as const,
+              severity: 'error' as const,
+              message: 'Jadwal shift tidak ditemukan.',
+            },
+          ],
+          warnings: [],
+        };
+      }
+      const validation = validateShiftScheduleCandidate(patch, employeeShiftSchedules, employees, {
+        excludeShiftId: shiftId,
+      });
+      if (!validation.ok) {
+        return {
+          ok: false,
+          errors: validation.errors,
+          warnings: validation.warnings,
+        };
+      }
+      const emp = employees.find((e) => e.id === patch.employee_id);
+      const updated: EmployeeShiftSchedule = {
+        ...existing,
+        employee_id: patch.employee_id,
+        employee_name: emp?.full_name ?? existing.employee_name,
+        date: patch.date,
+        shift_label:
+          patch.shift_label.trim() ||
+          (patch.type === 'off'
+            ? 'Libur / Cuti'
+            : patch.type === 'sick'
+              ? 'Izin / Sakit'
+              : 'Shift Kerja'),
+        start_time: patch.type === 'work' ? patch.start_time : '00:00',
+        end_time: patch.type === 'work' ? patch.end_time : '00:00',
+        station: patch.station,
+        type: patch.type,
+        notes: patch.notes?.trim() || undefined,
+        updated_at: new Date().toISOString(),
+      };
+      setEmployeeShiftSchedules((prev) => {
+        const next = prev
+          .map((item) => (item.id === shiftId ? updated : item))
+          .sort((a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time));
+        persistEmployeeShiftSchedules(next);
+        return next;
+      });
+      return {
+        ok: true,
+        shift: updated,
+        errors: [],
+        warnings: validation.warnings,
+      };
+    },
+    [employeeShiftSchedules, employees, persistEmployeeShiftSchedules]
+  );
+
+  const deleteEmployeeShift = useCallback(
+    (shiftId: string) => {
+      setEmployeeShiftSchedules((prev) => {
+        const next = prev.filter((item) => item.id !== shiftId);
+        persistEmployeeShiftSchedules(next);
+        return next;
+      });
+    },
+    [persistEmployeeShiftSchedules]
+  );
+
+  const swapEmployeeShifts = useCallback(
+    (shiftAId: string, shiftBId: string) => {
+      const check = validateShiftSwap(shiftAId, shiftBId, employeeShiftSchedules, employees);
+      if (!check.ok) {
+        return check;
+      }
+      const shiftA = employeeShiftSchedules.find((s) => s.id === shiftAId)!;
+      const shiftB = employeeShiftSchedules.find((s) => s.id === shiftBId)!;
+      const nowIso = new Date().toISOString();
+      setEmployeeShiftSchedules((prev) => {
+        const next = prev
+          .map((item) => {
+            if (item.id === shiftA.id) {
+              return {
+                ...item,
+                employee_id: shiftB.employee_id,
+                employee_name: shiftB.employee_name,
+                updated_at: nowIso,
+              };
+            }
+            if (item.id === shiftB.id) {
+              return {
+                ...item,
+                employee_id: shiftA.employee_id,
+                employee_name: shiftA.employee_name,
+                updated_at: nowIso,
+              };
+            }
+            return item;
+          })
+          .sort((a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time));
+        persistEmployeeShiftSchedules(next);
+        return next;
+      });
+      return check;
+    },
+    [employeeShiftSchedules, employees, persistEmployeeShiftSchedules]
+  );
+
+  const copyPreviousWeekShifts = useCallback(
+    (sourceWeekStart: string, targetWeekStart: string, createdBy: string) => {
+      const plan = buildCopyWeekPlan(
+        sourceWeekStart,
+        targetWeekStart,
+        employeeShiftSchedules,
+        employees,
+        createdBy
+      );
+      if (plan.validShiftsToAdd.length > 0) {
+        const nowIso = new Date().toISOString();
+        const createdBatch: EmployeeShiftSchedule[] = plan.validShiftsToAdd.map((item, idx) => ({
+          ...item,
+          id: `shift-cp-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          created_at: nowIso,
+          updated_at: nowIso,
+        }));
+        setEmployeeShiftSchedules((prev) => {
+          const next = [...prev, ...createdBatch].sort(
+            (a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time)
+          );
+          persistEmployeeShiftSchedules(next);
+          return next;
+        });
+      }
+      return {
+        addedCount: plan.validShiftsToAdd.length,
+        skippedCount: plan.skipped.length,
+        skippedReasons: plan.skipped.map(
+          (s) => `${s.sourceShift.employee_name} (${s.targetDate}): ${s.reason}`
+        ),
+      };
+    },
+    [employeeShiftSchedules, employees, persistEmployeeShiftSchedules]
   );
 
   const persistFinanceIncomes = useCallback((next: FinanceIncomeRecord[]) => {
@@ -6686,6 +6960,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       employees,
       employeeAllowances,
       employeeAllowanceQuotas,
+      employeeShiftSchedules,
       employeesSyncStatus,
       employeesSyncError,
       settings,
@@ -6765,6 +7040,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       recordEmployeeAllowance,
       recordEmployeeAllowanceBatch,
       deleteEmployeeAllowance,
+      addEmployeeShift,
+      updateEmployeeShift,
+      deleteEmployeeShift,
+      swapEmployeeShifts,
+      copyPreviousWeekShifts,
       addFinanceIncome,
       updateFinanceIncome,
       deleteFinanceIncome,
@@ -6813,6 +7093,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       employees,
       employeeAllowances,
       employeeAllowanceQuotas,
+      employeeShiftSchedules,
       employeesSyncStatus,
       employeesSyncError,
       settings,
@@ -6892,6 +7173,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       recordEmployeeAllowance,
       recordEmployeeAllowanceBatch,
       deleteEmployeeAllowance,
+      addEmployeeShift,
+      updateEmployeeShift,
+      deleteEmployeeShift,
+      swapEmployeeShifts,
+      copyPreviousWeekShifts,
       addFinanceIncome,
       updateFinanceIncome,
       deleteFinanceIncome,

@@ -84,7 +84,11 @@ export function TopHeader({
 
   useEffect(() => {
     function handleOutsideClick(event: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('[data-searchable-select-popover="true"]')) {
+        return;
+      }
+      if (dropdownRef.current && !dropdownRef.current.contains(target as Node)) {
         setNotifOpen(false);
       }
     }

@@ -34,6 +34,7 @@ import {
   getVoucherAvailability,
   normalizeVoucherCode,
 } from '../utils/vouchers';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 
 interface VouchersPageProps {
   searchQuery: string;
@@ -584,7 +585,7 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
                 />
               </div>
 
-              <select
+              <SearchableSelect
                 id="voucher-scheme-filter"
                 aria-label="Filter skema voucher"
                 value={schemeFilter}
@@ -597,7 +598,7 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
                     {VOUCHER_SCHEME_LABELS[key]}
                   </option>
                 ))}
-              </select>
+              </SearchableSelect>
 
               {hasActiveFilters && (
                 <button
@@ -980,7 +981,7 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
                 <label htmlFor="voucher-scheme-select" className="block text-xs font-semibold text-[#1A2E26]">
                   Skema Promo Voucher
                 </label>
-                <select
+                <SearchableSelect
                   id="voucher-scheme-select"
                   value={form.scheme_type}
                   onChange={(e) =>
@@ -996,7 +997,7 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
                       {VOUCHER_SCHEME_LABELS[key]}
                     </option>
                   ))}
-                </select>
+                </SearchableSelect>
 
                 {/* Dynamic Scheme Fields */}
                 {form.scheme_type === 'percentage_discount' && (

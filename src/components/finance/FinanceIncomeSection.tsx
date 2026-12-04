@@ -29,6 +29,7 @@ import { DEFAULT_PAGE_SIZE, paginateItems } from '../../utils/pagination';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { DataTablePagination } from '../common/DataTablePagination';
 import { EditIncomeModal } from './FinanceEditModals';
+import { SearchableSelect } from '../common/SearchableSelect';
 
 interface FinanceIncomeSectionProps {
   orders: OrderRecord[];
@@ -317,7 +318,7 @@ export function FinanceIncomeSection({
             <label htmlFor="income-category" className="block text-xs font-semibold text-[#1A2E26]">
               Kategori Pemasukan *
             </label>
-            <select
+            <SearchableSelect
               id="income-category"
               data-testid="income-category-select"
               value={category}
@@ -329,7 +330,7 @@ export function FinanceIncomeSection({
                   {cat.label}
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
             <p className="mt-1 text-[11px] text-[#6B7280]">{selectedCategoryDef.description}</p>
           </div>
 
@@ -369,7 +370,7 @@ export function FinanceIncomeSection({
             <label htmlFor="income-payment-method" className="block text-xs font-semibold text-[#1A2E26]">
               Metode Terima Dana
             </label>
-            <select
+            <SearchableSelect
               id="income-payment-method"
               data-testid="income-method-select"
               value={paymentMethod}
@@ -381,7 +382,7 @@ export function FinanceIncomeSection({
                   {m.label}
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
           </div>
 
           <div>
@@ -481,7 +482,7 @@ export function FinanceIncomeSection({
               ))}
             </div>
 
-            <select
+            <SearchableSelect
               aria-label="Filter kategori pemasukan"
               data-testid="income-category-filter"
               value={categoryFilter}
@@ -498,7 +499,7 @@ export function FinanceIncomeSection({
                   {cat.label}
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
 
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />

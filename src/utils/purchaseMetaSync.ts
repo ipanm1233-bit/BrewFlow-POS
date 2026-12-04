@@ -36,6 +36,8 @@ export interface EmbeddedPurchaseMeta {
   settlement_payment_method?: ExpensePaymentMethod;
   settlement_notes?: string;
   item_conversions?: EmbeddedItemConversionMeta[];
+  /** Line indices entered via "Input Bebas" that must never auto-sync into Inventory */
+  free_input_indices?: number[];
 }
 
 export interface StoredPurchaseMetaEntry
@@ -150,6 +152,18 @@ export function decodePurchaseNotesWithMeta(rawNotes: unknown): {
         meta.item_conversions = validConversions;
       }
     }
+    if (Array.isArray(parsed.fi)) {
+      const validIndices = Array.from(
+        new Set(
+          parsed.fi
+            .map((v) => Number(v))
+            .filter((n) => Number.isInteger(n) && n >= 0)
+        )
+      ).sort((a, b) => a - b);
+      if (validIndices.length > 0) {
+        meta.free_input_indices = validIndices;
+      }
+    }
     return { cleanNotes: visiblePart || undefined, meta };
   } catch {
     return { cleanNotes: visiblePart || undefined, meta: null };
@@ -186,25 +200,40 @@ function extractCompactItemConversions(
   return result;
 }
 
+function extractFreeInputLineIndices(items?: PurchaseItemRecord[]): number[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const indices: number[] = [];
+  items.forEach((item, idx) => {
+    if (item.skip_inventory_sync && !item.inventory_item_id) {
+      indices.push(idx);
+    }
+  });
+  return indices;
+}
+
 /**
- * Preserves clean notes plus compact `[BFMETA:{"ic":...}]` ONLY when any purchase line
- * carries non-destructive stock/HPP unit conversion metadata, so Supabase full-column writes
- * retain conversions across reloads without touching original `purchase_items` qty/unit.
+ * Preserves clean notes plus compact `[BFMETA:{...}]` ONLY when any purchase line
+ * carries non-destructive stock/HPP unit conversion metadata or "Input Bebas" skip-sync flags,
+ * so Supabase full-column writes retain them across reloads without touching original `purchase_items`.
  */
 export function encodePurchaseNotesPreservingConversions(
   purchase: Pick<PurchaseRecord, 'notes' | 'items'>
 ): string {
   const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
   const ic = extractCompactItemConversions(purchase.items);
-  if (ic.length === 0) {
+  const fi = extractFreeInputLineIndices(purchase.items);
+  if (ic.length === 0 && fi.length === 0) {
     return cleanNotes;
   }
-  const tag = `${BFMETA_MARKER}${JSON.stringify({ ic })}]`;
+  const compact: Record<string, unknown> = {};
+  if (ic.length > 0) compact.ic = ic;
+  if (fi.length > 0) compact.fi = fi;
+  const tag = `${BFMETA_MARKER}${JSON.stringify(compact)}]`;
   return cleanNotes ? `${cleanNotes}\n${tag}` : tag;
 }
 
 /**
- * Encodes payment status, funding source, payer, tempo, and item unit conversion metadata
+ * Encodes payment status, funding source, payer, tempo, item unit conversion, and free-input metadata
  * into the `notes` column when Supabase falls back to legacy core columns.
  */
 export function encodePurchaseNotesWithMeta(
@@ -235,6 +264,8 @@ export function encodePurchaseNotesWithMeta(
   if (purchase.settlement_notes?.trim()) compact.sn = purchase.settlement_notes.trim();
   const ic = extractCompactItemConversions(purchase.items);
   if (ic.length > 0) compact.ic = ic;
+  const fi = extractFreeInputLineIndices(purchase.items);
+  if (fi.length > 0) compact.fi = fi;
 
   if (Object.keys(compact).length === 0) {
     return cleanNotes;
@@ -320,18 +351,25 @@ export function hydratePurchaseRowFromDb(
   const conversionByIdx = new Map<number, EmbeddedItemConversionMeta>(
     (noteMeta?.item_conversions ?? []).map((entry) => [entry.i, entry])
   );
+  const freeInputIdxSet = new Set<number>(noteMeta?.free_input_indices ?? []);
   const hydratedItems: PurchaseItemRecord[] =
-    conversionByIdx.size === 0
+    conversionByIdx.size === 0 && freeInputIdxSet.size === 0
       ? items
       : items.map((item, idx) => {
           const conv = conversionByIdx.get(idx);
-          if (!conv) return item;
+          const isFreeInput = freeInputIdxSet.has(idx) && !item.inventory_item_id;
+          if (!conv && !isFreeInput) return item;
           return {
             ...item,
-            stock_unit: conv.su,
-            stock_conversion_factor: conv.cf,
-            stock_quantity: conv.sq,
-            stock_unit_price: conv.sp,
+            ...(conv
+              ? {
+                  stock_unit: conv.su,
+                  stock_conversion_factor: conv.cf,
+                  stock_quantity: conv.sq,
+                  stock_unit_price: conv.sp,
+                }
+              : {}),
+            ...(isFreeInput ? { skip_inventory_sync: true } : {}),
           };
         });
 
