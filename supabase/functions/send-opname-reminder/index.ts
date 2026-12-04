@@ -25,7 +25,8 @@ interface OpnameScheduleRow {
 
 interface StoreSettingsRow {
   shop_name: string | null;
-  whatsapp_enabled: boolean | null;
+  whatsapp_gateway_provider?: string | null;
+  whatsapp_gateway_url?: string | null;
   whatsapp_auto_opname_reminder: boolean | null;
   whatsapp_owner_phone: string | null;
   whatsapp_manager_phone: string | null;
@@ -200,9 +201,9 @@ serve(async (req: Request) => {
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-  const gatewayUrl = Deno.env.get('WHATSAPP_GATEWAY_URL') || 'https://api.fonnte.com/send';
+  const defaultGatewayUrl = Deno.env.get('WHATSAPP_GATEWAY_URL') || 'https://api.fonnte.com/send';
   const apiToken = Deno.env.get('WHATSAPP_API_TOKEN') || '';
-  const provider = (Deno.env.get('WHATSAPP_GATEWAY_PROVIDER') || 'fonnte').toLowerCase();
+  const defaultProvider = (Deno.env.get('WHATSAPP_GATEWAY_PROVIDER') || 'fonnte').toLowerCase();
 
   if (!supabaseUrl || !serviceRoleKey) {
     return new Response(
@@ -217,24 +218,62 @@ serve(async (req: Request) => {
     'Content-Type': 'application/json',
   };
 
+  const resolveSafeGatewayUrl = (candidate: string | null | undefined): string => {
+    if (!candidate) return defaultGatewayUrl;
+    try {
+      const parsed = new URL(candidate.trim());
+      const host = parsed.hostname.toLowerCase();
+      const isAllowedHost =
+        host === 'api.fonnte.com' ||
+        host.endsWith('.wablas.com') ||
+        host === 'wablas.com';
+      if (parsed.protocol === 'https:' && isAllowedHost) {
+        return parsed.toString();
+      }
+    } catch {
+      // Fall back to server-configured WHATSAPP_GATEWAY_URL
+    }
+    return defaultGatewayUrl;
+  };
+
   try {
-    const settingsRes = await fetch(
-      `${supabaseUrl}/rest/v1/store_settings?id=eq.1&select=shop_name,whatsapp_enabled,whatsapp_auto_opname_reminder,whatsapp_owner_phone,whatsapp_manager_phone`,
+    const selectCols =
+      'shop_name,whatsapp_gateway_provider,whatsapp_gateway_url,whatsapp_auto_opname_reminder,whatsapp_owner_phone,whatsapp_manager_phone';
+    let settingsRes = await fetch(
+      `${supabaseUrl}/rest/v1/store_settings?id=eq.default&select=${selectCols}`,
       { headers: restHeaders }
     );
-    const settingsList = (await settingsRes.json().catch(() => [])) as StoreSettingsRow[];
+    let settingsList = settingsRes.ok
+      ? ((await settingsRes.json().catch(() => [])) as StoreSettingsRow[])
+      : [];
+    if (!Array.isArray(settingsList) || settingsList.length === 0) {
+      settingsRes = await fetch(
+        `${supabaseUrl}/rest/v1/store_settings?select=${selectCols}&limit=1`,
+        { headers: restHeaders }
+      );
+      settingsList = settingsRes.ok
+        ? ((await settingsRes.json().catch(() => [])) as StoreSettingsRow[])
+        : [];
+    }
     const settings = settingsList[0];
 
-    if (!settings?.whatsapp_enabled || !settings?.whatsapp_auto_opname_reminder) {
+    if (!settings || settings.whatsapp_auto_opname_reminder === false) {
       return new Response(
         JSON.stringify({ ok: true, skipped: true, reason: 'Auto opname reminder nonaktif.' }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
 
-    const targets = [settings.whatsapp_owner_phone, settings.whatsapp_manager_phone]
-      .map((p) => normalizeIndonesianPhone(p || ''))
-      .filter((p) => p.length >= 10);
+    const provider = (settings.whatsapp_gateway_provider || defaultProvider).toLowerCase();
+    const gatewayUrl = resolveSafeGatewayUrl(settings.whatsapp_gateway_url);
+
+    const targets = Array.from(
+      new Set(
+        [settings.whatsapp_owner_phone, settings.whatsapp_manager_phone]
+          .map((p) => normalizeIndonesianPhone(p || ''))
+          .filter((p) => p.length >= 10)
+      )
+    );
 
     if (targets.length === 0 || !apiToken) {
       return new Response(
@@ -251,7 +290,9 @@ serve(async (req: Request) => {
       `${supabaseUrl}/rest/v1/stock_opname_schedules?is_active=eq.true&select=id,title,frequency,day_of_week,day_of_month,execution_time,target_category,is_active,last_completed_at`,
       { headers: restHeaders }
     );
-    const schedules = (await schedRes.json().catch(() => [])) as OpnameScheduleRow[];
+    const schedules = schedRes.ok
+      ? ((await schedRes.json().catch(() => [])) as OpnameScheduleRow[])
+      : [];
     const now = new Date();
     const dueSchedules = schedules.filter((s) => isScheduleDueNow(s, now));
 

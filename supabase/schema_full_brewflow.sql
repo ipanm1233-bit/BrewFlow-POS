@@ -999,13 +999,26 @@ CREATE TABLE IF NOT EXISTS public.store_settings (
   whatsapp_auto_receipt boolean DEFAULT true,
   whatsapp_auto_opname_reminder boolean DEFAULT true,
   whatsapp_auto_low_stock boolean DEFAULT true,
+  whatsapp_auto_shift_alert boolean DEFAULT true,
+  whatsapp_auto_restock_request boolean DEFAULT true,
+  whatsapp_auto_periodic_recap boolean DEFAULT true,
+  whatsapp_periodic_recap_hours integer DEFAULT 5,
   owner_login_alert_email text DEFAULT 'parisramaproject@gmail.com',
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS owner_login_alert_email text DEFAULT 'parisramaproject@gmail.com';
 ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS printer_connection_type text DEFAULT 'browser';
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_gateway_provider text DEFAULT 'fonnte';
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_gateway_url text DEFAULT 'https://api.fonnte.com/send';
 ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_owner_phone text DEFAULT '';
 ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_manager_phone text DEFAULT '';
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_receipt boolean DEFAULT true;
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_opname_reminder boolean DEFAULT true;
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_low_stock boolean DEFAULT true;
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_shift_alert boolean DEFAULT true;
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_restock_request boolean DEFAULT true;
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_periodic_recap boolean DEFAULT true;
+ALTER TABLE public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_periodic_recap_hours integer DEFAULT 5;
 
 CREATE TABLE IF NOT EXISTS public.membership_program_settings (
   id text PRIMARY KEY DEFAULT 'default',
@@ -1161,6 +1174,67 @@ CREATE TABLE IF NOT EXISTS public.whatsapp_logs (
   sent_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Shift Kasir Multi-Perangkat (Kasir mulai/tutup shift -> Owner memantau real-time)
+CREATE TABLE IF NOT EXISTS public.cashier_shifts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  shift_number text NOT NULL UNIQUE,
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  cashier_id text NOT NULL DEFAULT '',
+  cashier_name text NOT NULL DEFAULT 'Kasir',
+  cashier_role text NOT NULL DEFAULT 'cashier',
+  shift_label text NOT NULL DEFAULT 'Shift',
+  started_at timestamptz NOT NULL DEFAULT now(),
+  ended_at timestamptz,
+  opening_cash numeric(14,2) NOT NULL DEFAULT 0,
+  has_cash_sales boolean NOT NULL DEFAULT false,
+  expected_cash_total numeric(14,2) NOT NULL DEFAULT 0,
+  counted_cash_total numeric(14,2),
+  cash_discrepancy numeric(14,2),
+  cash_reconciliation_status text,
+  denominations jsonb,
+  notes text DEFAULT '',
+  summary jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS cashier_shifts_started_at_idx
+  ON public.cashier_shifts (started_at DESC);
+
+-- Transaksi Petty Cash Multi-Perangkat (dicatat kasir/staff, terhitung di laporan bulanan & rekap 5 jam)
+CREATE TABLE IF NOT EXISTS public.petty_cash_transactions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference_number text NOT NULL UNIQUE,
+  entry_type text NOT NULL DEFAULT 'expense' CHECK (entry_type IN ('expense', 'topup')),
+  category text NOT NULL DEFAULT 'lainnya',
+  title text NOT NULL,
+  recipient text DEFAULT '',
+  amount numeric(14,2) NOT NULL DEFAULT 0,
+  transaction_date timestamptz NOT NULL DEFAULT now(),
+  recorded_by_id text NOT NULL DEFAULT '',
+  recorded_by_name text NOT NULL DEFAULT 'Kasir',
+  recorded_by_role text NOT NULL DEFAULT 'cashier',
+  receipt_note text DEFAULT '',
+  notes text DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS petty_cash_transactions_date_idx
+  ON public.petty_cash_transactions (transaction_date DESC);
+
+-- Anggaran Mingguan Petty Cash Multi-Perangkat (ditentukan kasir / manager / owner per Senin-Minggu)
+CREATE TABLE IF NOT EXISTS public.petty_cash_weekly_budgets (
+  week_start date PRIMARY KEY,
+  week_end date NOT NULL,
+  allocated_amount numeric(14,2) NOT NULL DEFAULT 0,
+  opening_balance numeric(14,2) NOT NULL DEFAULT 0,
+  set_by_id text NOT NULL DEFAULT '',
+  set_by_name text NOT NULL DEFAULT 'Kasir',
+  set_by_role text NOT NULL DEFAULT 'cashier',
+  notes text DEFAULT '',
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- -----------------------------------------------------------------------------
 -- 10. RPC AMAN UNTUK KASIR & OPERASI POS ATOMIK (ANTI RACE-CONDITION)
 -- -----------------------------------------------------------------------------
@@ -1241,7 +1315,14 @@ BEGIN
     'receipt_show_logo', v_row.receipt_show_logo,
     'receipt_show_cashier_and_table', v_row.receipt_show_cashier_and_table,
     'receipt_show_member_info', v_row.receipt_show_member_info,
-    'receipt_show_customer_service', v_row.receipt_show_customer_service
+    'receipt_show_customer_service', v_row.receipt_show_customer_service,
+    'whatsapp_auto_receipt', coalesce(v_row.whatsapp_auto_receipt, true),
+    'whatsapp_auto_opname_reminder', coalesce(v_row.whatsapp_auto_opname_reminder, true),
+    'whatsapp_auto_low_stock', coalesce(v_row.whatsapp_auto_low_stock, true),
+    'whatsapp_auto_shift_alert', coalesce(v_row.whatsapp_auto_shift_alert, true),
+    'whatsapp_auto_restock_request', coalesce(v_row.whatsapp_auto_restock_request, true),
+    'whatsapp_auto_periodic_recap', coalesce(v_row.whatsapp_auto_periodic_recap, true),
+    'whatsapp_periodic_recap_hours', coalesce(v_row.whatsapp_periodic_recap_hours, 5)
   );
 END;
 $$;
@@ -1924,7 +2005,10 @@ BEGIN
     'vendors',
     'restock_requests',
     'operational_notifications',
-    'whatsapp_logs'
+    'whatsapp_logs',
+    'cashier_shifts',
+    'petty_cash_transactions',
+    'petty_cash_weekly_budgets'
   ]
   LOOP
     EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO anon, authenticated', t);
@@ -2119,6 +2203,79 @@ CREATE POLICY "Staff insert whatsapp_logs"
 DROP POLICY IF EXISTS "Manager/Owner delete whatsapp_logs" ON public.whatsapp_logs;
 CREATE POLICY "Manager/Owner delete whatsapp_logs"
   ON public.whatsapp_logs FOR DELETE TO anon, authenticated USING (public.is_active_manager_or_owner());
+
+-- J. Shift Kasir & Petty Cash Multi-Perangkat:
+--    Kasir & staf aktif boleh memulai/menutup shift, menetapkan alokasi mingguan petty cash,
+--    dan mencatat transaksi petty cash; hapus transaksi orang lain hanya Owner/Manager.
+DROP POLICY IF EXISTS "Staff read cashier_shifts" ON public.cashier_shifts;
+CREATE POLICY "Staff read cashier_shifts"
+  ON public.cashier_shifts FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff insert cashier_shifts" ON public.cashier_shifts;
+CREATE POLICY "Staff insert cashier_shifts"
+  ON public.cashier_shifts FOR INSERT TO anon, authenticated WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff update cashier_shifts" ON public.cashier_shifts;
+CREATE POLICY "Staff update cashier_shifts"
+  ON public.cashier_shifts FOR UPDATE TO anon, authenticated USING (public.is_active_employee()) WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Manager/Owner delete cashier_shifts" ON public.cashier_shifts;
+CREATE POLICY "Manager/Owner delete cashier_shifts"
+  ON public.cashier_shifts FOR DELETE TO anon, authenticated USING (public.is_active_manager_or_owner());
+
+DROP POLICY IF EXISTS "Staff read petty_cash_transactions" ON public.petty_cash_transactions;
+CREATE POLICY "Staff read petty_cash_transactions"
+  ON public.petty_cash_transactions FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff insert petty_cash_transactions" ON public.petty_cash_transactions;
+CREATE POLICY "Staff insert petty_cash_transactions"
+  ON public.petty_cash_transactions FOR INSERT TO anon, authenticated WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Manager/Owner update petty_cash_transactions" ON public.petty_cash_transactions;
+CREATE POLICY "Manager/Owner update petty_cash_transactions"
+  ON public.petty_cash_transactions FOR UPDATE TO anon, authenticated USING (public.is_active_manager_or_owner()) WITH CHECK (public.is_active_manager_or_owner());
+DROP POLICY IF EXISTS "Owner or author delete petty_cash_transactions" ON public.petty_cash_transactions;
+CREATE POLICY "Owner or author delete petty_cash_transactions"
+  ON public.petty_cash_transactions FOR DELETE TO anon, authenticated
+  USING (
+    public.is_active_manager_or_owner()
+    OR (
+      public.is_active_employee()
+      AND recorded_by_id = coalesce(public.get_current_employee_id()::text, '')
+    )
+  );
+
+DROP POLICY IF EXISTS "Staff read petty_cash_weekly_budgets" ON public.petty_cash_weekly_budgets;
+CREATE POLICY "Staff read petty_cash_weekly_budgets"
+  ON public.petty_cash_weekly_budgets FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff insert petty_cash_weekly_budgets" ON public.petty_cash_weekly_budgets;
+CREATE POLICY "Staff insert petty_cash_weekly_budgets"
+  ON public.petty_cash_weekly_budgets FOR INSERT TO anon, authenticated WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff update petty_cash_weekly_budgets" ON public.petty_cash_weekly_budgets;
+CREATE POLICY "Staff update petty_cash_weekly_budgets"
+  ON public.petty_cash_weekly_budgets FOR UPDATE TO anon, authenticated USING (public.is_active_employee()) WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Manager/Owner delete petty_cash_weekly_budgets" ON public.petty_cash_weekly_budgets;
+CREATE POLICY "Manager/Owner delete petty_cash_weekly_budgets"
+  ON public.petty_cash_weekly_budgets FOR DELETE TO anon, authenticated USING (public.is_active_manager_or_owner());
+
+-- Aktifkan publikasi Realtime untuk tabel sinkronisasi lintas perangkat
+DO $$
+DECLARE
+  rt_tbl text;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    FOREACH rt_tbl IN ARRAY ARRAY[
+      'operational_notifications',
+      'restock_requests',
+      'cashier_shifts',
+      'petty_cash_transactions',
+      'petty_cash_weekly_budgets'
+    ]
+    LOOP
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = rt_tbl
+      ) THEN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', rt_tbl);
+      END IF;
+    END LOOP;
+  END IF;
+END $$;
 
 -- Pastikan enum lama `item_category_type` (jika ada) mendukung nilai 'operational'
 DO $$

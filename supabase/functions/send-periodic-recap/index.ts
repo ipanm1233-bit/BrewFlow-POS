@@ -13,7 +13,11 @@ import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
 
 interface StoreSettingsRow {
   shop_name: string | null;
+  whatsapp_gateway_provider?: string | null;
+  whatsapp_gateway_url?: string | null;
   whatsapp_owner_phone: string | null;
+  whatsapp_auto_periodic_recap?: boolean | null;
+  whatsapp_periodic_recap_hours?: number | null;
 }
 
 interface OrderRow {
@@ -24,11 +28,25 @@ interface OrderRow {
   created_at: string;
 }
 
+interface OrderItemRow {
+  order_id: string;
+  menu_name: string | null;
+  quantity: number | null;
+  subtotal: number | null;
+}
+
 interface PurchaseRow {
   id: string;
   total_cost: number | null;
   payment_status: string | null;
   purchase_date: string;
+}
+
+interface PettyCashRow {
+  id: string;
+  entry_type: string | null;
+  amount: number | null;
+  transaction_date: string;
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -120,6 +138,33 @@ async function sendToGateway(params: {
   return evaluateGatewayBody(res.ok, body);
 }
 
+async function fetchStoreSettingsRow(
+  supabaseUrl: string,
+  restHeaders: Record<string, string>
+): Promise<StoreSettingsRow | null> {
+  const extendedSelect =
+    'shop_name,whatsapp_gateway_provider,whatsapp_gateway_url,whatsapp_owner_phone,whatsapp_auto_periodic_recap,whatsapp_periodic_recap_hours';
+  const legacySelect = 'shop_name,whatsapp_gateway_provider,whatsapp_gateway_url,whatsapp_owner_phone';
+
+  const tryFetch = async (selectCols: string): Promise<StoreSettingsRow | null> => {
+    let res = await fetch(`${supabaseUrl}/rest/v1/store_settings?id=eq.default&select=${selectCols}`, {
+      headers: restHeaders,
+    });
+    if (!res.ok) return null;
+    let rows = (await res.json().catch(() => [])) as StoreSettingsRow[];
+    if (!Array.isArray(rows) || rows.length === 0) {
+      res = await fetch(`${supabaseUrl}/rest/v1/store_settings?select=${selectCols}&limit=1`, {
+        headers: restHeaders,
+      });
+      if (!res.ok) return null;
+      rows = (await res.json().catch(() => [])) as StoreSettingsRow[];
+    }
+    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  };
+
+  return (await tryFetch(extendedSelect)) ?? (await tryFetch(legacySelect));
+}
+
 serve(async (req: Request) => {
   if (req.method !== 'POST' && req.method !== 'GET') {
     return new Response(JSON.stringify({ error: 'Method not allowed.' }), {
@@ -143,10 +188,10 @@ serve(async (req: Request) => {
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-  const gatewayUrl = Deno.env.get('WHATSAPP_GATEWAY_URL') || 'https://api.fonnte.com/send';
+  const defaultGatewayUrl = Deno.env.get('WHATSAPP_GATEWAY_URL') || 'https://api.fonnte.com/send';
   const apiToken = Deno.env.get('WHATSAPP_API_TOKEN') || '';
-  const provider = (Deno.env.get('WHATSAPP_GATEWAY_PROVIDER') || 'fonnte').toLowerCase();
-  const intervalHours = Math.max(1, Number(Deno.env.get('PERIODIC_RECAP_HOURS') || '5') || 5);
+  const defaultProvider = (Deno.env.get('WHATSAPP_GATEWAY_PROVIDER') || 'fonnte').toLowerCase();
+  const envIntervalHours = Math.max(1, Number(Deno.env.get('PERIODIC_RECAP_HOURS') || '5') || 5);
 
   if (!supabaseUrl || !serviceRoleKey) {
     return new Response(
@@ -162,20 +207,40 @@ serve(async (req: Request) => {
   };
 
   try {
-    let settingsRes = await fetch(
-      `${supabaseUrl}/rest/v1/store_settings?id=eq.default&select=shop_name,whatsapp_owner_phone`,
-      { headers: restHeaders }
-    );
-    let settingsList = (await settingsRes.json().catch(() => [])) as StoreSettingsRow[];
-    if (!Array.isArray(settingsList) || settingsList.length === 0) {
-      settingsRes = await fetch(
-        `${supabaseUrl}/rest/v1/store_settings?select=shop_name,whatsapp_owner_phone&limit=1`,
-        { headers: restHeaders }
+    const settings = await fetchStoreSettingsRow(supabaseUrl, restHeaders);
+
+    if (settings?.whatsapp_auto_periodic_recap === false) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          skipped: true,
+          reason: 'Rekap otomatis berkala dinonaktifkan pada Pengaturan WhatsApp Toko.',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
-      settingsList = (await settingsRes.json().catch(() => [])) as StoreSettingsRow[];
     }
-    const settings = settingsList[0];
+
     const ownerPhone = normalizeIndonesianPhone(settings?.whatsapp_owner_phone || '');
+    const provider = (settings?.whatsapp_gateway_provider || defaultProvider).toLowerCase();
+    let gatewayUrl = defaultGatewayUrl;
+    if (settings?.whatsapp_gateway_url) {
+      try {
+        const parsed = new URL(settings.whatsapp_gateway_url.trim());
+        const host = parsed.hostname.toLowerCase();
+        if (
+          parsed.protocol === 'https:' &&
+          (host === 'api.fonnte.com' || host === 'wablas.com' || host.endsWith('.wablas.com'))
+        ) {
+          gatewayUrl = parsed.toString();
+        }
+      } catch {
+        // Fallback to server-configured WHATSAPP_GATEWAY_URL
+      }
+    }
+    const intervalHours = Math.max(
+      1,
+      Math.round(Number(settings?.whatsapp_periodic_recap_hours) || envIntervalHours)
+    );
 
     if (!ownerPhone || ownerPhone.length < 10 || !apiToken) {
       return new Response(
@@ -202,15 +267,17 @@ serve(async (req: Request) => {
       `${supabaseUrl}/rest/v1/whatsapp_logs?event_type=eq.periodic_recap&status=eq.sent&sent_at=gte.${encodeURIComponent(dedupSince)}&select=id&limit=1`,
       { headers: restHeaders }
     );
-    const recentLogs = (await recentLogsRes.json().catch(() => [])) as Array<{ id: string }>;
-    if (recentLogs.length > 0) {
+    const recentLogs = recentLogsRes.ok
+      ? ((await recentLogsRes.json().catch(() => [])) as Array<{ id: string }>)
+      : [];
+    if (Array.isArray(recentLogs) && recentLogs.length > 0) {
       return new Response(
         JSON.stringify({ ok: true, skipped: true, reason: `Rekap ${intervalHours} jam sudah terkirim baru-baru ini.` }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
 
-    const [ordersRes, purchasesRes] = await Promise.all([
+    const [ordersRes, purchasesRes, pettyCashRes] = await Promise.all([
       fetch(
         `${supabaseUrl}/rest/v1/orders?created_at=gte.${encodeURIComponent(queryFrom.toISOString())}&select=id,total_amount,payment_method,status,created_at`,
         { headers: restHeaders }
@@ -219,19 +286,31 @@ serve(async (req: Request) => {
         `${supabaseUrl}/rest/v1/purchases?purchase_date=gte.${encodeURIComponent(queryFrom.toISOString())}&select=id,total_cost,payment_status,purchase_date`,
         { headers: restHeaders }
       ),
+      fetch(
+        `${supabaseUrl}/rest/v1/petty_cash_transactions?entry_type=eq.expense&transaction_date=gte.${encodeURIComponent(queryFrom.toISOString())}&select=id,entry_type,amount,transaction_date`,
+        { headers: restHeaders }
+      ).catch(() => null),
     ]);
 
-    const orders = (await ordersRes.json().catch(() => [])) as OrderRow[];
-    const purchases = (await purchasesRes.json().catch(() => [])) as PurchaseRow[];
+    const orders = ordersRes.ok ? ((await ordersRes.json().catch(() => [])) as OrderRow[]) : [];
+    const purchases = purchasesRes.ok
+      ? ((await purchasesRes.json().catch(() => [])) as PurchaseRow[])
+      : [];
+    const pettyCashRows =
+      pettyCashRes && pettyCashRes.ok
+        ? ((await pettyCashRes.json().catch(() => [])) as PettyCashRow[])
+        : [];
 
     let windowOrderCount = 0;
     let windowCancelledCount = 0;
+    let windowItemsSold = 0;
     let windowTotalSales = 0;
     let windowCashSales = 0;
     let windowQrisSales = 0;
     let windowDebitSales = 0;
     let todayOrderCount = 0;
     let todayTotalSales = 0;
+    const windowCompletedOrderIds: string[] = [];
 
     for (const o of orders) {
       const ms = Date.parse(o.created_at);
@@ -253,16 +332,46 @@ serve(async (req: Request) => {
       if (inWindow) {
         windowOrderCount += 1;
         windowTotalSales += total;
+        windowCompletedOrderIds.push(o.id);
         if (o.payment_method === 'cash') windowCashSales += total;
         else if (o.payment_method === 'qris') windowQrisSales += total;
         else if (o.payment_method === 'debit') windowDebitSales += total;
       }
     }
 
+    // Fetch order_items for completed window orders to compute items sold & top 3 menus
+    const menuMap = new Map<string, { name: string; quantity: number; revenue: number }>();
+    if (windowCompletedOrderIds.length > 0) {
+      const inList = windowCompletedOrderIds.slice(0, 150).join(',');
+      const itemsRes = await fetch(
+        `${supabaseUrl}/rest/v1/order_items?order_id=in.(${encodeURIComponent(inList)})&select=order_id,menu_name,quantity,subtotal`,
+        { headers: restHeaders }
+      ).catch(() => null);
+      if (itemsRes && itemsRes.ok) {
+        const orderItems = (await itemsRes.json().catch(() => [])) as OrderItemRow[];
+        for (const item of orderItems) {
+          const qty = Number(item.quantity ?? 0);
+          const sub = Number(item.subtotal ?? 0);
+          const name = String(item.menu_name || 'Menu');
+          windowItemsSold += qty;
+          const prev = menuMap.get(name);
+          if (prev) {
+            prev.quantity += qty;
+            prev.revenue += sub;
+          } else {
+            menuMap.set(name, { name, quantity: qty, revenue: sub });
+          }
+        }
+      }
+    }
+    const topMenus = Array.from(menuMap.values())
+      .sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue)
+      .slice(0, 3);
+
     let windowPurchaseCount = 0;
     let windowPurchaseTotal = 0;
     let windowUnpaidPurchaseTotal = 0;
-    let todayTotalExpenses = 0;
+    let todayPurchaseTotal = 0;
 
     for (const p of purchases) {
       const ms = Date.parse(p.purchase_date);
@@ -271,7 +380,7 @@ serve(async (req: Request) => {
       const isToday = ms >= startOfTodayWib.getTime();
       const cost = Number(p.total_cost ?? 0);
 
-      if (isToday) todayTotalExpenses += cost;
+      if (isToday) todayPurchaseTotal += cost;
       if (inWindow) {
         windowPurchaseCount += 1;
         windowPurchaseTotal += cost;
@@ -279,28 +388,61 @@ serve(async (req: Request) => {
       }
     }
 
+    let windowPettyCashCount = 0;
+    let windowPettyCashTotal = 0;
+    let todayPettyCashTotal = 0;
+
+    for (const tx of pettyCashRows) {
+      if (tx.entry_type !== 'expense') continue;
+      const ms = Date.parse(tx.transaction_date);
+      if (Number.isNaN(ms)) continue;
+      const inWindow = ms >= windowStart.getTime() && ms <= now.getTime();
+      const isToday = ms >= startOfTodayWib.getTime();
+      const amount = Number(tx.amount ?? 0);
+
+      if (isToday) todayPettyCashTotal += amount;
+      if (inWindow) {
+        windowPettyCashCount += 1;
+        windowPettyCashTotal += amount;
+      }
+    }
+
     const shopName = settings?.shop_name || 'BrewFlow POS';
     const windowLabel = `${wibStart.timeHm} – ${wibEnd.timeHm} WIB`;
-    const windowNet = windowTotalSales - windowPurchaseTotal;
+    const windowTotalExpenses = windowPurchaseTotal + windowPettyCashTotal;
+    const windowNet = windowTotalSales - windowTotalExpenses;
+    const todayTotalExpenses = todayPurchaseTotal + todayPettyCashTotal;
     const todayNet = todayTotalSales - todayTotalExpenses;
+
+    const topMenuLines =
+      topMenus.length > 0
+        ? topMenus.map(
+            (m, idx) => `${idx + 1}. ${m.name} (${m.quantity}x · ${formatIdr(m.revenue)})`
+          )
+        : ['- Belum ada pesanan pada rentang waktu ini.'];
 
     const message = [
       `*[${shopName}] Rekap Pesanan & Pengeluaran (${intervalHours} Jam Terakhir)*`,
       `Rentang: ${windowLabel}`,
       `--------------------------------`,
       `*1. PESANAN (${intervalHours} JAM TERAKHIR)*`,
-      `• Order Selesai: *${windowOrderCount} transaksi*`,
+      `• Order Selesai: *${windowOrderCount} transaksi*${windowItemsSold > 0 ? ` (${windowItemsSold} item)` : ''}`,
       windowCancelledCount > 0 ? `• Order Dibatalkan: ${windowCancelledCount} transaksi` : null,
       `• Omzet Penjualan: *${formatIdr(windowTotalSales)}*`,
       `  - Tunai: ${formatIdr(windowCashSales)}`,
       `  - QRIS: ${formatIdr(windowQrisSales)}`,
       `  - Debit: ${formatIdr(windowDebitSales)}`,
+      ``,
+      `*Menu Terlaris (${intervalHours} Jam):*`,
+      ...topMenuLines,
       `--------------------------------`,
       `*2. PENGELUARAN (${intervalHours} JAM TERAKHIR)*`,
       `• Pembelian & Operasional: *${formatIdr(windowPurchaseTotal)}* (${windowPurchaseCount} nota)`,
       windowUnpaidPurchaseTotal > 0
         ? `  - Belum Dibayar/Tempo: ${formatIdr(windowUnpaidPurchaseTotal)}`
         : null,
+      `• Petty Cash Kasir: *${formatIdr(windowPettyCashTotal)}* (${windowPettyCashCount} trx)`,
+      `• Total Pengeluaran: *${formatIdr(windowTotalExpenses)}*`,
       `• Arus Kas Bersih (${intervalHours} Jam): *${formatIdr(windowNet)}*`,
       `--------------------------------`,
       `*3. AKUMULASI HARI INI (${wibEnd.dateKey})*`,
@@ -325,7 +467,7 @@ serve(async (req: Request) => {
       body: JSON.stringify({
         event_type: 'periodic_recap',
         targets: [ownerPhone],
-        preview: `Rekap ${intervalHours} Jam (${windowLabel}): ${windowOrderCount} pesanan (${formatIdr(windowTotalSales)}) · Pengeluaran ${formatIdr(windowPurchaseTotal)}`,
+        preview: `Rekap ${intervalHours} Jam (${windowLabel}): ${windowOrderCount} pesanan (${formatIdr(windowTotalSales)}) · Pengeluaran ${formatIdr(windowTotalExpenses)}`,
         mode: 'edge_function',
         status: res.ok ? 'sent' : 'failed',
         error: res.ok ? null : res.reason || 'Gagal mengirim via gateway.',
@@ -337,10 +479,14 @@ serve(async (req: Request) => {
       JSON.stringify({
         ok: res.ok,
         error: res.ok ? undefined : res.reason,
+        intervalHours,
         windowLabel,
         windowOrderCount,
+        windowItemsSold,
         windowTotalSales,
         windowPurchaseTotal,
+        windowPettyCashTotal,
+        windowTotalExpenses,
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     );

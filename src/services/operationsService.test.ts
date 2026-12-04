@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyPurchaseToInventory,
+  buildStoreSettingsSupabasePayload,
   getInventoryStockStatus,
   mergeInventoryWithNewItems,
   persistStockOpnameToSupabase,
@@ -10,7 +11,7 @@ import {
 import { isUuid } from './supabaseHydrationService';
 import { getAppSessionToken, setAppSessionToken } from '../lib/supabase';
 import { calculateMenuHpp } from '../utils/posCalculations';
-import type { InventoryItem, MenuItem, PurchaseItemRecord } from '../types';
+import type { InventoryItem, MenuItem, PurchaseItemRecord, StoreSettings } from '../types';
 
 const seedInventory: InventoryItem[] = [
   {
@@ -218,4 +219,77 @@ test('mergeInventoryWithNewItems + applyPurchaseToInventory adds new Lainnya ite
   assert.equal(created?.last_purchase_price, 185);
   assert.equal(created?.category_type, 'raw_material');
 });
+
+test('buildStoreSettingsSupabasePayload constructs 3-tier fallback payloads with all 11 WhatsApp fields', () => {
+  const settings: StoreSettings = {
+    shopName: 'Kopi Senja',
+    address: 'Jl. Braga 12',
+    phone: '0811111111',
+    customerServiceContact: 'cs@kopisenja.id',
+    shopLogoUrl: '',
+    taxEnabled: true,
+    taxPercent: 11,
+    taxLabel: 'PPN',
+    receiptPaperWidth: '80mm',
+    receiptHeaderText: 'Selamat Datang',
+    receiptFooterText: 'Terima Kasih',
+    receiptShowLogo: true,
+    receiptShowCashierAndTable: true,
+    receiptShowMemberInfo: true,
+    receiptShowCustomerService: true,
+    printerConnectionType: 'bluetooth',
+    printerDeviceName: 'RPP02N',
+    printerNetworkIp: '192.168.1.50',
+    printerNetworkPort: 9100,
+    printerNetworkBridgeUrl: '',
+    printerBaudRate: 9600,
+    printerAutoCut: true,
+    printerOpenCashDrawer: false,
+    printerAutoPrintAfterPayment: false,
+    printerCopies: 1,
+    whatsappGatewayProvider: 'fonnte',
+    whatsappGatewayUrl: 'https://api.fonnte.com/send',
+    whatsappOwnerPhone: '6281234567890',
+    whatsappManagerPhone: '6289876543210',
+    whatsappAutoReceipt: true,
+    whatsappAutoOpnameReminder: true,
+    whatsappAutoLowStock: false,
+    whatsappAutoShiftAlert: true,
+    whatsappAutoRestockRequest: true,
+    whatsappAutoPeriodicRecap: true,
+    whatsappPeriodicRecapHours: 5,
+    ownerLoginAlertEmail: 'owner@kopisenja.id',
+  };
+
+  const { corePayload, legacyWhatsAppPayload, fullPayload } =
+    buildStoreSettingsSupabasePayload(settings);
+
+  assert.equal(corePayload.id, 'default');
+  assert.equal(corePayload.shop_name, 'Kopi Senja');
+  assert.equal('whatsapp_owner_phone' in corePayload, false);
+
+  assert.equal(legacyWhatsAppPayload.printer_connection_type, 'bluetooth');
+  assert.equal(legacyWhatsAppPayload.whatsapp_gateway_provider, 'fonnte');
+  assert.equal(legacyWhatsAppPayload.whatsapp_gateway_url, 'https://api.fonnte.com/send');
+  assert.equal(legacyWhatsAppPayload.whatsapp_owner_phone, '6281234567890');
+  assert.equal(legacyWhatsAppPayload.whatsapp_manager_phone, '6289876543210');
+  assert.equal(legacyWhatsAppPayload.whatsapp_auto_receipt, true);
+  assert.equal(legacyWhatsAppPayload.whatsapp_auto_opname_reminder, true);
+  assert.equal(legacyWhatsAppPayload.whatsapp_auto_low_stock, false);
+  assert.equal(legacyWhatsAppPayload.owner_login_alert_email, 'owner@kopisenja.id');
+  assert.equal('whatsapp_auto_shift_alert' in legacyWhatsAppPayload, false);
+
+  assert.equal(fullPayload.whatsapp_auto_shift_alert, true);
+  assert.equal(fullPayload.whatsapp_auto_restock_request, true);
+  assert.equal(fullPayload.whatsapp_auto_periodic_recap, true);
+  assert.equal(fullPayload.whatsapp_periodic_recap_hours, 5);
+
+  // Clamps invalid/zero periodic hours to at least 1 (or defaults to 5 when 0/NaN)
+  const fallbackHours = buildStoreSettingsSupabasePayload({
+    ...settings,
+    whatsappPeriodicRecapHours: 0,
+  });
+  assert.equal(fallbackHours.fullPayload.whatsapp_periodic_recap_hours, 5);
+});
+
 

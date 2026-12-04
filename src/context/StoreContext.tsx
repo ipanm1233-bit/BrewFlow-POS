@@ -215,6 +215,7 @@ import {
 import {
   cancelOrderInSupabase,
   deleteOrderFromSupabase,
+  deletePettyCashTransactionFromSupabase,
   deleteStoreVideoFromSupabase,
   deleteVendorFromSupabase,
   deleteVoucherFromSupabase,
@@ -222,17 +223,26 @@ import {
   hydrateAllTablesFromSupabase,
   incrementVoucherUsageInSupabase,
   insertOperationalNotificationToSupabase,
+  insertPettyCashTransactionToSupabase,
   insertRestockRequestToSupabase,
   insertWhatsAppLogToSupabase,
   isOperationalSyncTableAvailable,
   isUuid,
+  mapCashierShiftRow,
   mapOperationalNotificationRow,
+  mapPettyCashTransactionRow,
+  mapPettyCashWeeklyBudgetRow,
   mapRestockRequestRow,
   markOperationalNotificationReadInSupabase,
+  mergeIncomingCashierShifts,
+  mergeIncomingPettyCashTransactions,
+  mergeIncomingPettyCashWeeklyBudgets,
   persistMemberRedemptionToSupabase,
   persistMembershipProgramToSupabase,
   updateCustomerPointsInSupabase,
   updateRestockRequestStatusInSupabase,
+  upsertCashierShiftToSupabase,
+  upsertPettyCashWeeklyBudgetToSupabase,
   upsertStoreVideoToSupabase,
   upsertVendorToSupabase,
   upsertVoucherToSupabase,
@@ -1413,6 +1423,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             return merged;
           });
         }
+        if (latest.cashierShifts) {
+          setCashierShifts((prev) => {
+            const merged = mergeIncomingCashierShifts(prev, latest.cashierShifts!, 120);
+            persistCashierShifts(merged);
+            return merged;
+          });
+        }
+        if (latest.pettyCashTransactions) {
+          setPettyCashTransactions((prev) => {
+            const merged = mergeIncomingPettyCashTransactions(
+              prev,
+              latest.pettyCashTransactions!,
+              500
+            );
+            persistPettyCashTransactions(merged);
+            return merged;
+          });
+        }
+        if (latest.pettyCashWeeklyBudgets) {
+          setPettyCashWeeklyBudgets((prev) => {
+            const merged = mergeIncomingPettyCashWeeklyBudgets(
+              prev,
+              latest.pettyCashWeeklyBudgets!
+            );
+            persistPettyCashBudgets(merged);
+            return merged;
+          });
+        }
       } catch {
         // Ignore transient network polling errors
       }
@@ -1450,6 +1488,59 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               });
             }
           )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'cashier_shifts' },
+            (payload) => {
+              const row = payload.new as Record<string, unknown> | null;
+              if (!row || !row.id) return;
+              const mapped = mapCashierShiftRow(row);
+              setCashierShifts((prev) => {
+                const merged = mergeIncomingCashierShifts(prev, [mapped], 120);
+                persistCashierShifts(merged);
+                return merged;
+              });
+            }
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'petty_cash_transactions' },
+            (payload) => {
+              if (payload.eventType === 'DELETE') {
+                const oldRow = payload.old as Record<string, unknown> | null;
+                const deletedId = oldRow?.id ? String(oldRow.id) : null;
+                if (!deletedId) return;
+                setPettyCashTransactions((prev) => {
+                  const next = prev.filter((tx) => tx.id !== deletedId);
+                  persistPettyCashTransactions(next);
+                  return next;
+                });
+                return;
+              }
+              const row = payload.new as Record<string, unknown> | null;
+              if (!row || !row.id) return;
+              const mapped = mapPettyCashTransactionRow(row);
+              setPettyCashTransactions((prev) => {
+                const merged = mergeIncomingPettyCashTransactions(prev, [mapped], 500);
+                persistPettyCashTransactions(merged);
+                return merged;
+              });
+            }
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'petty_cash_weekly_budgets' },
+            (payload) => {
+              const row = payload.new as Record<string, unknown> | null;
+              if (!row || !row.week_start) return;
+              const mapped = mapPettyCashWeeklyBudgetRow(row);
+              setPettyCashWeeklyBudgets((prev) => {
+                const merged = mergeIncomingPettyCashWeeklyBudgets(prev, [mapped]);
+                persistPettyCashBudgets(merged);
+                return merged;
+              });
+            }
+          )
           .subscribe();
       } catch {
         // Realtime WebSocket optional; polling fallback still delivers cross-device updates
@@ -1479,7 +1570,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         void supabase.removeChannel(realtimeChannel);
       }
     };
-  }, [persistOpsNotifications, persistRestockRequests]);
+  }, [
+    persistOpsNotifications,
+    persistRestockRequests,
+    persistCashierShifts,
+    persistPettyCashTransactions,
+    persistPettyCashBudgets,
+  ]);
 
   const addVendor = useCallback(
     (input: Omit<VendorRecord, 'id' | 'created_at'>): VendorRecord => {
@@ -4950,6 +5047,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (hydrated.loginAuditLogs) {
           setUsernameLoginLogs(hydrated.loginAuditLogs);
         }
+        if (hydrated.cashierShifts) {
+          setCashierShifts(hydrated.cashierShifts);
+          persistCashierShifts(hydrated.cashierShifts);
+        }
+        if (hydrated.pettyCashTransactions) {
+          setPettyCashTransactions(hydrated.pettyCashTransactions);
+          persistPettyCashTransactions(hydrated.pettyCashTransactions);
+        }
+        if (hydrated.pettyCashWeeklyBudgets) {
+          setPettyCashWeeklyBudgets(hydrated.pettyCashWeeklyBudgets);
+          persistPettyCashBudgets(hydrated.pettyCashWeeklyBudgets);
+        }
       }
 
       // Extract employees from SECURITY DEFINER RPC first (works for both Google OAuth & Username sessions).
@@ -5805,6 +5914,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistCashierShifts(next);
         return next;
       });
+      void upsertCashierShiftToSupabase(created).then((sync) => {
+        if (sync.synced && sync.id) {
+          setCashierShifts((prev) => {
+            const next = prev.map((s) =>
+              s.shift_number === created.shift_number ? { ...s, id: sync.id! } : s
+            );
+            persistCashierShifts(next);
+            return next;
+          });
+        }
+      });
 
       if (settings.whatsappAutoShiftAlert) {
         const liveSync = Boolean(isSupabaseConfigured && supabase);
@@ -5892,6 +6012,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistCashierShifts(next);
         return next;
       });
+      void upsertCashierShiftToSupabase(closedShift).then((sync) => {
+        if (sync.synced && sync.id) {
+          setCashierShifts((prev) => {
+            const next = prev.map((s) =>
+              s.shift_number === closedShift.shift_number ? { ...s, id: sync.id! } : s
+            );
+            persistCashierShifts(next);
+            return next;
+          });
+        }
+      });
 
       const hasCashVariance =
         reconciliation.status === 'short' || reconciliation.status === 'over';
@@ -5971,6 +6102,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistPettyCashBudgets(next);
         return next;
       });
+      void upsertPettyCashWeeklyBudgetToSupabase(budget);
 
       pushOperationalNotification({
         title: `Petty Cash Mingguan Ditetapkan · ${bounds.shortLabel}`,
@@ -6032,6 +6164,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       );
       setPettyCashTransactions(nextList);
       persistPettyCashTransactions(nextList);
+      void insertPettyCashTransactionToSupabase(created).then((sync) => {
+        if (sync.synced && sync.id) {
+          setPettyCashTransactions((prev) => {
+            const next = prev.map((tx) =>
+              tx.reference_number === created.reference_number ? { ...tx, id: sync.id! } : tx
+            );
+            persistPettyCashTransactions(next);
+            return next;
+          });
+        }
+      });
 
       // Alert Owner & Manager if weekly petty cash reaches >= 85% or exceeds budget
       if (created.entry_type === 'expense') {
@@ -6091,6 +6234,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistPettyCashTransactions(next);
         return next;
       });
+      void deletePettyCashTransactionFromSupabase(target.id, target.reference_number);
       return { ok: true };
     },
     [pettyCashTransactions, persistPettyCashTransactions]

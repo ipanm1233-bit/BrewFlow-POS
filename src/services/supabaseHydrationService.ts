@@ -2,6 +2,10 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
   AppNotification,
   AssetCondition,
+  CashDenominationCount,
+  CashReconciliationStatus,
+  CashierShiftRecord,
+  CashierShiftStatus,
   Category,
   Customer,
   ExpenseCategoryId,
@@ -20,15 +24,21 @@ import type {
   OrderType,
   PageId,
   PaymentMethod,
+  PettyCashCategoryId,
+  PettyCashEntryType,
+  PettyCashTransaction,
+  PettyCashWeeklyBudget,
   PurchaseItemRecord,
   PurchaseRecord,
   RestockRequestRecord,
   RestockRequestStatus,
+  ShiftFinancialSnapshot,
   StockOpnameDetailItem,
   StockOpnameLog,
   StockOpnameSchedule,
   StoreSettings,
   StoreVideoItem,
+  ThermalPrinterConnectionType,
   UserRole,
   UsernameLoginAuditLog,
   VendorRecord,
@@ -65,12 +75,28 @@ export interface HydratedSupabaseData {
   customNotifications?: AppNotification[];
   whatsappLogs?: WhatsAppLogEntry[];
   loginAuditLogs?: UsernameLoginAuditLog[];
+  cashierShifts?: CashierShiftRecord[];
+  pettyCashTransactions?: PettyCashTransaction[];
+  pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
 }
 
-function mapStoreSettingsRow(
+export function mapStoreSettingsRow(
   s: Record<string, unknown>,
   defaultSettings: StoreSettings
 ): Partial<StoreSettings> {
+  const parsedRecapHours = Number(s.whatsapp_periodic_recap_hours);
+  const validPrinterModes: ThermalPrinterConnectionType[] = [
+    'browser',
+    'bluetooth',
+    'usb_serial',
+    'network',
+  ];
+  const mappedPrinterType =
+    typeof s.printer_connection_type === 'string' &&
+    validPrinterModes.includes(s.printer_connection_type as ThermalPrinterConnectionType)
+      ? (s.printer_connection_type as ThermalPrinterConnectionType)
+      : undefined;
+
   return {
     shopName: typeof s.shop_name === 'string' ? s.shop_name : defaultSettings.shopName,
     address: typeof s.address === 'string' ? s.address : defaultSettings.address,
@@ -111,6 +137,17 @@ function mapStoreSettingsRow(
       typeof s.receipt_show_customer_service === 'boolean'
         ? s.receipt_show_customer_service
         : defaultSettings.receiptShowCustomerService,
+    ...(mappedPrinterType ? { printerConnectionType: mappedPrinterType } : {}),
+    whatsappGatewayProvider:
+      s.whatsapp_gateway_provider === 'wablas'
+        ? 'wablas'
+        : s.whatsapp_gateway_provider === 'fonnte'
+          ? 'fonnte'
+          : defaultSettings.whatsappGatewayProvider,
+    whatsappGatewayUrl:
+      typeof s.whatsapp_gateway_url === 'string' && s.whatsapp_gateway_url.trim()
+        ? s.whatsapp_gateway_url.trim()
+        : defaultSettings.whatsappGatewayUrl,
     whatsappOwnerPhone:
       typeof s.whatsapp_owner_phone === 'string'
         ? s.whatsapp_owner_phone
@@ -119,6 +156,34 @@ function mapStoreSettingsRow(
       typeof s.whatsapp_manager_phone === 'string'
         ? s.whatsapp_manager_phone
         : defaultSettings.whatsappManagerPhone,
+    whatsappAutoReceipt:
+      typeof s.whatsapp_auto_receipt === 'boolean'
+        ? s.whatsapp_auto_receipt
+        : defaultSettings.whatsappAutoReceipt,
+    whatsappAutoOpnameReminder:
+      typeof s.whatsapp_auto_opname_reminder === 'boolean'
+        ? s.whatsapp_auto_opname_reminder
+        : defaultSettings.whatsappAutoOpnameReminder,
+    whatsappAutoLowStock:
+      typeof s.whatsapp_auto_low_stock === 'boolean'
+        ? s.whatsapp_auto_low_stock
+        : defaultSettings.whatsappAutoLowStock,
+    whatsappAutoShiftAlert:
+      typeof s.whatsapp_auto_shift_alert === 'boolean'
+        ? s.whatsapp_auto_shift_alert
+        : defaultSettings.whatsappAutoShiftAlert,
+    whatsappAutoRestockRequest:
+      typeof s.whatsapp_auto_restock_request === 'boolean'
+        ? s.whatsapp_auto_restock_request
+        : defaultSettings.whatsappAutoRestockRequest,
+    whatsappAutoPeriodicRecap:
+      typeof s.whatsapp_auto_periodic_recap === 'boolean'
+        ? s.whatsapp_auto_periodic_recap
+        : defaultSettings.whatsappAutoPeriodicRecap,
+    whatsappPeriodicRecapHours:
+      Number.isFinite(parsedRecapHours) && parsedRecapHours >= 1
+        ? Math.round(parsedRecapHours)
+        : defaultSettings.whatsappPeriodicRecapHours,
     ownerLoginAlertEmail:
       typeof s.owner_login_alert_email === 'string' && s.owner_login_alert_email.trim()
         ? s.owner_login_alert_email
@@ -160,6 +225,9 @@ export async function hydrateAllTablesFromSupabase(
     notifRes,
     waLogRes,
     loginAuditRes,
+    cashierShiftRes,
+    pettyCashTxRes,
+    pettyCashBudgetRes,
   ] = await Promise.allSettled([
     supabase.from('categories').select('*').order('sort_order', { ascending: true }),
     supabase.from('inventory_items').select('*').order('name', { ascending: true }),
@@ -191,6 +259,17 @@ export async function hydrateAllTablesFromSupabase(
     supabase.from('operational_notifications').select('*').limit(100),
     supabase.from('whatsapp_logs').select('*').order('sent_at', { ascending: false }).limit(200),
     supabase.from('login_audit_logs').select('*').order('logged_in_at', { ascending: false }).limit(100),
+    supabase.from('cashier_shifts').select('*').order('started_at', { ascending: false }).limit(120),
+    supabase
+      .from('petty_cash_transactions')
+      .select('*')
+      .order('transaction_date', { ascending: false })
+      .limit(500),
+    supabase
+      .from('petty_cash_weekly_budgets')
+      .select('*')
+      .order('week_start', { ascending: false })
+      .limit(52),
   ]);
 
   const result: HydratedSupabaseData = {};
@@ -621,6 +700,51 @@ export async function hydrateAllTablesFromSupabase(
     }));
   }
 
+  if (
+    cashierShiftRes.status === 'fulfilled' &&
+    !cashierShiftRes.value.error &&
+    Array.isArray(cashierShiftRes.value.data)
+  ) {
+    cashierShiftsTableUnavailable = false;
+    result.cashierShifts = (cashierShiftRes.value.data as Array<Record<string, unknown>>).map(
+      mapCashierShiftRow
+    );
+  } else if (cashierShiftRes.status === 'fulfilled' && cashierShiftRes.value.error) {
+    if (isMissingTableOrSchemaError(cashierShiftRes.value.error)) {
+      cashierShiftsTableUnavailable = true;
+    }
+  }
+
+  if (
+    pettyCashTxRes.status === 'fulfilled' &&
+    !pettyCashTxRes.value.error &&
+    Array.isArray(pettyCashTxRes.value.data)
+  ) {
+    pettyCashTxTableUnavailable = false;
+    result.pettyCashTransactions = (
+      pettyCashTxRes.value.data as Array<Record<string, unknown>>
+    ).map(mapPettyCashTransactionRow);
+  } else if (pettyCashTxRes.status === 'fulfilled' && pettyCashTxRes.value.error) {
+    if (isMissingTableOrSchemaError(pettyCashTxRes.value.error)) {
+      pettyCashTxTableUnavailable = true;
+    }
+  }
+
+  if (
+    pettyCashBudgetRes.status === 'fulfilled' &&
+    !pettyCashBudgetRes.value.error &&
+    Array.isArray(pettyCashBudgetRes.value.data)
+  ) {
+    pettyCashBudgetsTableUnavailable = false;
+    result.pettyCashWeeklyBudgets = (
+      pettyCashBudgetRes.value.data as Array<Record<string, unknown>>
+    ).map(mapPettyCashWeeklyBudgetRow);
+  } else if (pettyCashBudgetRes.status === 'fulfilled' && pettyCashBudgetRes.value.error) {
+    if (isMissingTableOrSchemaError(pettyCashBudgetRes.value.error)) {
+      pettyCashBudgetsTableUnavailable = true;
+    }
+  }
+
   return result;
 }
 
@@ -992,6 +1116,9 @@ export async function deleteVendorFromSupabase(vendorId: string): Promise<Supaba
 let restockTableUnavailable = false;
 let opsNotificationsTableUnavailable = false;
 let whatsappLogsTableUnavailable = false;
+let cashierShiftsTableUnavailable = false;
+let pettyCashTxTableUnavailable = false;
+let pettyCashBudgetsTableUnavailable = false;
 
 function isMissingTableOrSchemaError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -1063,24 +1190,45 @@ export function mapOperationalNotificationRow(row: Record<string, unknown>): App
 }
 
 export function isOperationalSyncTableAvailable(): boolean {
-  return !opsNotificationsTableUnavailable || !restockTableUnavailable;
+  return (
+    !opsNotificationsTableUnavailable ||
+    !restockTableUnavailable ||
+    !cashierShiftsTableUnavailable ||
+    !pettyCashTxTableUnavailable ||
+    !pettyCashBudgetsTableUnavailable
+  );
 }
 
 /**
- * Lightweight cross-device polling fetch for operational notifications & restock requests.
+ * Lightweight cross-device polling fetch for operational notifications, restock requests,
+ * cashier shifts, and petty cash records.
  * Works alongside Supabase Realtime so Kasir <-> Owner devices stay synchronized even if
  * WebSocket Realtime drops or is not yet enabled on the Supabase publication.
  */
 export async function fetchLatestOperationalSyncFromSupabase(): Promise<{
   notifications?: AppNotification[];
   restockRequests?: RestockRequestRecord[];
+  cashierShifts?: CashierShiftRecord[];
+  pettyCashTransactions?: PettyCashTransaction[];
+  pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
 } | null> {
   if (!isSupabaseConfigured || !supabase) return null;
-  if (opsNotificationsTableUnavailable && restockTableUnavailable) return null;
+  if (
+    opsNotificationsTableUnavailable &&
+    restockTableUnavailable &&
+    cashierShiftsTableUnavailable &&
+    pettyCashTxTableUnavailable &&
+    pettyCashBudgetsTableUnavailable
+  ) {
+    return null;
+  }
 
   const out: {
     notifications?: AppNotification[];
     restockRequests?: RestockRequestRecord[];
+    cashierShifts?: CashierShiftRecord[];
+    pettyCashTransactions?: PettyCashTransaction[];
+    pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
   } = {};
 
   const tasks: Array<Promise<void>> = [];
@@ -1123,6 +1271,73 @@ export async function fetchLatestOperationalSyncFromSupabase(): Promise<{
           out.restockRequests = (data as Array<Record<string, unknown>>)
             .map(mapRestockRequestRow)
             .sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+        }
+      })()
+    );
+  }
+
+  if (!cashierShiftsTableUnavailable) {
+    tasks.push(
+      (async () => {
+        const { data, error } = await supabase
+          .from('cashier_shifts')
+          .select('*')
+          .order('started_at', { ascending: false })
+          .limit(80);
+        if (error) {
+          if (isMissingTableOrSchemaError(error)) {
+            cashierShiftsTableUnavailable = true;
+          }
+          return;
+        }
+        if (Array.isArray(data)) {
+          out.cashierShifts = (data as Array<Record<string, unknown>>).map(mapCashierShiftRow);
+        }
+      })()
+    );
+  }
+
+  if (!pettyCashTxTableUnavailable) {
+    tasks.push(
+      (async () => {
+        const { data, error } = await supabase
+          .from('petty_cash_transactions')
+          .select('*')
+          .order('transaction_date', { ascending: false })
+          .limit(200);
+        if (error) {
+          if (isMissingTableOrSchemaError(error)) {
+            pettyCashTxTableUnavailable = true;
+          }
+          return;
+        }
+        if (Array.isArray(data)) {
+          out.pettyCashTransactions = (data as Array<Record<string, unknown>>).map(
+            mapPettyCashTransactionRow
+          );
+        }
+      })()
+    );
+  }
+
+  if (!pettyCashBudgetsTableUnavailable) {
+    tasks.push(
+      (async () => {
+        const { data, error } = await supabase
+          .from('petty_cash_weekly_budgets')
+          .select('*')
+          .order('week_start', { ascending: false })
+          .limit(52);
+        if (error) {
+          if (isMissingTableOrSchemaError(error)) {
+            pettyCashBudgetsTableUnavailable = true;
+          }
+          return;
+        }
+        if (Array.isArray(data)) {
+          out.pettyCashWeeklyBudgets = (data as Array<Record<string, unknown>>).map(
+            mapPettyCashWeeklyBudgetRow
+          );
         }
       })()
     );
@@ -1337,6 +1552,339 @@ export async function insertWhatsAppLogToSupabase(
       mode: 'supabase',
       synced: false,
       error: err instanceof Error ? err.message : 'Gagal menyimpan log WhatsApp ke Supabase.',
+    };
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Multi-Device Shift Kasir & Petty Cash Mappers, Merge Helpers, & Write Helpers
+// -----------------------------------------------------------------------------
+
+const VALID_PETTY_CASH_CATEGORIES: PettyCashCategoryId[] = [
+  'es_batu_air',
+  'bahan_darurat',
+  'kebersihan_operasional',
+  'transport_parkir_kurir',
+  'utilitas_darurat',
+  'atk_perlengkapan',
+  'lainnya',
+];
+
+export function mapCashierShiftRow(row: Record<string, unknown>): CashierShiftRecord {
+  const status: CashierShiftStatus = row.status === 'closed' ? 'closed' : 'open';
+  const reconRaw = typeof row.cash_reconciliation_status === 'string' ? row.cash_reconciliation_status : undefined;
+  const validRecon: CashReconciliationStatus[] = ['matched', 'short', 'over', 'not_required'];
+  const cash_reconciliation_status =
+    reconRaw && validRecon.includes(reconRaw as CashReconciliationStatus)
+      ? (reconRaw as CashReconciliationStatus)
+      : undefined;
+
+  return {
+    id: String(row.id),
+    shift_number: String(row.shift_number || ''),
+    status,
+    cashier_id: String(row.cashier_id || ''),
+    cashier_name: String(row.cashier_name || 'Kasir'),
+    cashier_role: (row.cashier_role as UserRole) || 'cashier',
+    shift_label: String(row.shift_label || 'Shift'),
+    started_at: String(row.started_at || new Date().toISOString()),
+    ended_at: row.ended_at ? String(row.ended_at) : undefined,
+    opening_cash: Number(row.opening_cash) || 0,
+    has_cash_sales: Boolean(row.has_cash_sales),
+    expected_cash_total: Number(row.expected_cash_total) || 0,
+    counted_cash_total:
+      row.counted_cash_total !== null && row.counted_cash_total !== undefined
+        ? Number(row.counted_cash_total)
+        : undefined,
+    cash_discrepancy:
+      row.cash_discrepancy !== null && row.cash_discrepancy !== undefined
+        ? Number(row.cash_discrepancy)
+        : undefined,
+    cash_reconciliation_status,
+    denominations: Array.isArray(row.denominations)
+      ? (row.denominations as CashDenominationCount[])
+      : undefined,
+    notes: row.notes ? String(row.notes) : undefined,
+    summary:
+      row.summary && typeof row.summary === 'object'
+        ? (row.summary as ShiftFinancialSnapshot)
+        : undefined,
+  };
+}
+
+export function mapPettyCashTransactionRow(row: Record<string, unknown>): PettyCashTransaction {
+  const entryType: PettyCashEntryType = row.entry_type === 'topup' ? 'topup' : 'expense';
+  const rawCategory = String(row.category || 'lainnya');
+  const category: PettyCashCategoryId = VALID_PETTY_CASH_CATEGORIES.includes(
+    rawCategory as PettyCashCategoryId
+  )
+    ? (rawCategory as PettyCashCategoryId)
+    : 'lainnya';
+
+  return {
+    id: String(row.id),
+    reference_number: String(row.reference_number || ''),
+    entry_type: entryType,
+    category,
+    title: String(row.title || 'Transaksi Petty Cash'),
+    recipient: row.recipient ? String(row.recipient) : undefined,
+    amount: Number(row.amount) || 0,
+    transaction_date: String(row.transaction_date || new Date().toISOString()),
+    recorded_by_id: String(row.recorded_by_id || ''),
+    recorded_by_name: String(row.recorded_by_name || 'Kasir'),
+    recorded_by_role: (row.recorded_by_role as UserRole) || 'cashier',
+    receipt_note: row.receipt_note ? String(row.receipt_note) : undefined,
+    notes: row.notes ? String(row.notes) : undefined,
+  };
+}
+
+export function mapPettyCashWeeklyBudgetRow(row: Record<string, unknown>): PettyCashWeeklyBudget {
+  return {
+    week_start: String(row.week_start || '').slice(0, 10),
+    week_end: String(row.week_end || '').slice(0, 10),
+    allocated_amount: Number(row.allocated_amount) || 0,
+    opening_balance: Number(row.opening_balance) || 0,
+    set_by_id: String(row.set_by_id || ''),
+    set_by_name: String(row.set_by_name || 'Kasir'),
+    set_by_role: (row.set_by_role as UserRole) || 'cashier',
+    notes: row.notes ? String(row.notes) : undefined,
+    updated_at: String(row.updated_at || new Date().toISOString()),
+  };
+}
+
+/**
+ * Pure merge helper: reconciles incoming remote shifts with local list using `shift_number`
+ * or `id` as key, keeping the latest status (closed wins over open for same shift_number).
+ */
+export function mergeIncomingCashierShifts(
+  existing: CashierShiftRecord[],
+  incoming: CashierShiftRecord[],
+  maxItems = 120
+): CashierShiftRecord[] {
+  const byKey = new Map<string, CashierShiftRecord>();
+  for (const s of existing) {
+    byKey.set(s.shift_number || s.id, s);
+  }
+  for (const s of incoming) {
+    const key = s.shift_number || s.id;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, s);
+    } else if (s.status === 'closed' || prev.status !== 'closed' || isUuid(s.id)) {
+      byKey.set(key, { ...prev, ...s });
+    }
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => (Date.parse(b.started_at) || 0) - (Date.parse(a.started_at) || 0))
+    .slice(0, maxItems);
+}
+
+/**
+ * Pure merge helper: reconciles incoming remote petty cash transactions by `reference_number` or `id`.
+ */
+export function mergeIncomingPettyCashTransactions(
+  existing: PettyCashTransaction[],
+  incoming: PettyCashTransaction[],
+  maxItems = 500
+): PettyCashTransaction[] {
+  const byKey = new Map<string, PettyCashTransaction>();
+  for (const tx of existing) {
+    byKey.set(tx.reference_number || tx.id, tx);
+  }
+  for (const tx of incoming) {
+    const key = tx.reference_number || tx.id;
+    const prev = byKey.get(key);
+    byKey.set(key, prev ? { ...prev, ...tx } : tx);
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => (Date.parse(b.transaction_date) || 0) - (Date.parse(a.transaction_date) || 0))
+    .slice(0, maxItems);
+}
+
+/**
+ * Pure merge helper: reconciles incoming weekly petty cash budgets by `week_start` (latest `updated_at` wins).
+ */
+export function mergeIncomingPettyCashWeeklyBudgets(
+  existing: PettyCashWeeklyBudget[],
+  incoming: PettyCashWeeklyBudget[]
+): PettyCashWeeklyBudget[] {
+  const byWeek = new Map<string, PettyCashWeeklyBudget>();
+  for (const b of existing) {
+    byWeek.set(b.week_start, b);
+  }
+  for (const b of incoming) {
+    const prev = byWeek.get(b.week_start);
+    if (!prev || (Date.parse(b.updated_at) || 0) >= (Date.parse(prev.updated_at) || 0)) {
+      byWeek.set(b.week_start, b);
+    }
+  }
+  return Array.from(byWeek.values()).sort((a, b) => b.week_start.localeCompare(a.week_start));
+}
+
+export async function upsertCashierShiftToSupabase(
+  shift: CashierShiftRecord
+): Promise<SupabaseSyncStatus & { id?: string }> {
+  if (!isSupabaseConfigured || !supabase || cashierShiftsTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const payload = {
+      shift_number: shift.shift_number,
+      status: shift.status,
+      cashier_id: shift.cashier_id,
+      cashier_name: shift.cashier_name,
+      cashier_role: shift.cashier_role,
+      shift_label: shift.shift_label,
+      started_at: shift.started_at,
+      ended_at: shift.ended_at ?? null,
+      opening_cash: shift.opening_cash,
+      has_cash_sales: shift.has_cash_sales,
+      expected_cash_total: shift.expected_cash_total,
+      counted_cash_total:
+        shift.counted_cash_total !== undefined ? shift.counted_cash_total : null,
+      cash_discrepancy: shift.cash_discrepancy !== undefined ? shift.cash_discrepancy : null,
+      cash_reconciliation_status: shift.cash_reconciliation_status ?? null,
+      denominations: shift.denominations ?? null,
+      notes: shift.notes ?? '',
+      summary: shift.summary ?? null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase
+      .from('cashier_shifts')
+      .upsert(payload, { onConflict: 'shift_number' })
+      .select('id')
+      .single();
+
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        cashierShiftsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true, id: data?.id ? String(data.id) : undefined };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menyimpan shift kasir ke Supabase.',
+    };
+  }
+}
+
+export async function insertPettyCashTransactionToSupabase(
+  tx: PettyCashTransaction
+): Promise<SupabaseSyncStatus & { id?: string }> {
+  if (!isSupabaseConfigured || !supabase || pettyCashTxTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const payload = {
+      reference_number: tx.reference_number,
+      entry_type: tx.entry_type,
+      category: tx.category,
+      title: tx.title,
+      recipient: tx.recipient ?? '',
+      amount: tx.amount,
+      transaction_date: tx.transaction_date,
+      recorded_by_id: tx.recorded_by_id,
+      recorded_by_name: tx.recorded_by_name,
+      recorded_by_role: tx.recorded_by_role,
+      receipt_note: tx.receipt_note ?? '',
+      notes: tx.notes ?? '',
+    };
+
+    const { data, error } = await supabase
+      .from('petty_cash_transactions')
+      .upsert(payload, { onConflict: 'reference_number' })
+      .select('id')
+      .single();
+
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        pettyCashTxTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true, id: data?.id ? String(data.id) : undefined };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        err instanceof Error ? err.message : 'Gagal menyimpan transaksi petty cash ke Supabase.',
+    };
+  }
+}
+
+export async function deletePettyCashTransactionFromSupabase(
+  txId: string,
+  referenceNumber?: string
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || pettyCashTxTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const query = isUuid(txId)
+      ? supabase.from('petty_cash_transactions').delete().eq('id', txId)
+      : referenceNumber
+        ? supabase.from('petty_cash_transactions').delete().eq('reference_number', referenceNumber)
+        : null;
+    if (!query) return { mode: 'local', synced: true };
+    const { error } = await query;
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        pettyCashTxTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        err instanceof Error ? err.message : 'Gagal menghapus transaksi petty cash di Supabase.',
+    };
+  }
+}
+
+export async function upsertPettyCashWeeklyBudgetToSupabase(
+  budget: PettyCashWeeklyBudget
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || pettyCashBudgetsTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { error } = await supabase.from('petty_cash_weekly_budgets').upsert(
+      {
+        week_start: budget.week_start,
+        week_end: budget.week_end,
+        allocated_amount: budget.allocated_amount,
+        opening_balance: budget.opening_balance,
+        set_by_id: budget.set_by_id,
+        set_by_name: budget.set_by_name,
+        set_by_role: budget.set_by_role,
+        notes: budget.notes ?? '',
+        updated_at: budget.updated_at,
+      },
+      { onConflict: 'week_start' }
+    );
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        pettyCashBudgetsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan anggaran petty cash mingguan ke Supabase.',
     };
   }
 }

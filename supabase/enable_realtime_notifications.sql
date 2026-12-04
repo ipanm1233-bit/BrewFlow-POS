@@ -107,22 +107,147 @@ CREATE POLICY "Staff update operational_notifications"
   USING (public.is_active_employee())
   WITH CHECK (public.is_active_employee());
 
--- 5. Daftarkan kedua tabel ke publikasi Supabase Realtime
+-- 5. Pastikan kolom pengaturan WhatsApp terbaru ada di `store_settings`
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_gateway_provider text DEFAULT 'fonnte';
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_gateway_url text DEFAULT 'https://api.fonnte.com/send';
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_owner_phone text DEFAULT '';
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_manager_phone text DEFAULT '';
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_receipt boolean DEFAULT true;
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_opname_reminder boolean DEFAULT true;
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_low_stock boolean DEFAULT true;
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_shift_alert boolean DEFAULT true;
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_restock_request boolean DEFAULT true;
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_auto_periodic_recap boolean DEFAULT true;
+ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_periodic_recap_hours integer DEFAULT 5;
+
+-- 6. Pastikan tabel multi-perangkat Shift Kasir & Petty Cash tersedia
+CREATE TABLE IF NOT EXISTS public.cashier_shifts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  shift_number text NOT NULL UNIQUE,
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  cashier_id text NOT NULL DEFAULT '',
+  cashier_name text NOT NULL DEFAULT 'Kasir',
+  cashier_role text NOT NULL DEFAULT 'cashier',
+  shift_label text NOT NULL DEFAULT 'Shift',
+  started_at timestamptz NOT NULL DEFAULT now(),
+  ended_at timestamptz,
+  opening_cash numeric(14,2) NOT NULL DEFAULT 0,
+  has_cash_sales boolean NOT NULL DEFAULT false,
+  expected_cash_total numeric(14,2) NOT NULL DEFAULT 0,
+  counted_cash_total numeric(14,2),
+  cash_discrepancy numeric(14,2),
+  cash_reconciliation_status text,
+  denominations jsonb,
+  notes text DEFAULT '',
+  summary jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.petty_cash_transactions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference_number text NOT NULL UNIQUE,
+  entry_type text NOT NULL DEFAULT 'expense' CHECK (entry_type IN ('expense', 'topup')),
+  category text NOT NULL DEFAULT 'lainnya',
+  title text NOT NULL,
+  recipient text DEFAULT '',
+  amount numeric(14,2) NOT NULL DEFAULT 0,
+  transaction_date timestamptz NOT NULL DEFAULT now(),
+  recorded_by_id text NOT NULL DEFAULT '',
+  recorded_by_name text NOT NULL DEFAULT 'Kasir',
+  recorded_by_role text NOT NULL DEFAULT 'cashier',
+  receipt_note text DEFAULT '',
+  notes text DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.petty_cash_weekly_budgets (
+  week_start date PRIMARY KEY,
+  week_end date NOT NULL,
+  allocated_amount numeric(14,2) NOT NULL DEFAULT 0,
+  opening_balance numeric(14,2) NOT NULL DEFAULT 0,
+  set_by_id text NOT NULL DEFAULT '',
+  set_by_name text NOT NULL DEFAULT 'Kasir',
+  set_by_role text NOT NULL DEFAULT 'cashier',
+  notes text DEFAULT '',
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.cashier_shifts TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.petty_cash_transactions TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.petty_cash_weekly_budgets TO anon, authenticated;
+
+ALTER TABLE public.cashier_shifts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.petty_cash_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.petty_cash_weekly_budgets ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Staff read cashier_shifts" ON public.cashier_shifts;
+CREATE POLICY "Staff read cashier_shifts"
+  ON public.cashier_shifts FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff insert cashier_shifts" ON public.cashier_shifts;
+CREATE POLICY "Staff insert cashier_shifts"
+  ON public.cashier_shifts FOR INSERT TO anon, authenticated WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff update cashier_shifts" ON public.cashier_shifts;
+CREATE POLICY "Staff update cashier_shifts"
+  ON public.cashier_shifts FOR UPDATE TO anon, authenticated USING (public.is_active_employee()) WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Manager/Owner delete cashier_shifts" ON public.cashier_shifts;
+CREATE POLICY "Manager/Owner delete cashier_shifts"
+  ON public.cashier_shifts FOR DELETE TO anon, authenticated USING (public.is_active_manager_or_owner());
+
+DROP POLICY IF EXISTS "Staff read petty_cash_transactions" ON public.petty_cash_transactions;
+CREATE POLICY "Staff read petty_cash_transactions"
+  ON public.petty_cash_transactions FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff insert petty_cash_transactions" ON public.petty_cash_transactions;
+CREATE POLICY "Staff insert petty_cash_transactions"
+  ON public.petty_cash_transactions FOR INSERT TO anon, authenticated WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Manager/Owner update petty_cash_transactions" ON public.petty_cash_transactions;
+CREATE POLICY "Manager/Owner update petty_cash_transactions"
+  ON public.petty_cash_transactions FOR UPDATE TO anon, authenticated USING (public.is_active_manager_or_owner()) WITH CHECK (public.is_active_manager_or_owner());
+DROP POLICY IF EXISTS "Owner or author delete petty_cash_transactions" ON public.petty_cash_transactions;
+CREATE POLICY "Owner or author delete petty_cash_transactions"
+  ON public.petty_cash_transactions FOR DELETE TO anon, authenticated
+  USING (
+    public.is_active_manager_or_owner()
+    OR (
+      public.is_active_employee()
+      AND recorded_by_id = coalesce(public.get_current_employee_id()::text, '')
+    )
+  );
+
+DROP POLICY IF EXISTS "Staff read petty_cash_weekly_budgets" ON public.petty_cash_weekly_budgets;
+CREATE POLICY "Staff read petty_cash_weekly_budgets"
+  ON public.petty_cash_weekly_budgets FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff insert petty_cash_weekly_budgets" ON public.petty_cash_weekly_budgets;
+CREATE POLICY "Staff insert petty_cash_weekly_budgets"
+  ON public.petty_cash_weekly_budgets FOR INSERT TO anon, authenticated WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff update petty_cash_weekly_budgets" ON public.petty_cash_weekly_budgets;
+CREATE POLICY "Staff update petty_cash_weekly_budgets"
+  ON public.petty_cash_weekly_budgets FOR UPDATE TO anon, authenticated USING (public.is_active_employee()) WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Manager/Owner delete petty_cash_weekly_budgets" ON public.petty_cash_weekly_budgets;
+CREATE POLICY "Manager/Owner delete petty_cash_weekly_budgets"
+  ON public.petty_cash_weekly_budgets FOR DELETE TO anon, authenticated USING (public.is_active_manager_or_owner());
+
+-- 7. Daftarkan tabel multi-perangkat ke publikasi Supabase Realtime
 DO $$
+DECLARE
+  rt_tbl text;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-    IF NOT EXISTS (
-      SELECT 1 FROM pg_publication_tables
-      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'operational_notifications'
-    ) THEN
-      ALTER PUBLICATION supabase_realtime ADD TABLE public.operational_notifications;
-    END IF;
-    IF NOT EXISTS (
-      SELECT 1 FROM pg_publication_tables
-      WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'restock_requests'
-    ) THEN
-      ALTER PUBLICATION supabase_realtime ADD TABLE public.restock_requests;
-    END IF;
+    FOREACH rt_tbl IN ARRAY ARRAY[
+      'operational_notifications',
+      'restock_requests',
+      'cashier_shifts',
+      'petty_cash_transactions',
+      'petty_cash_weekly_budgets'
+    ]
+    LOOP
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = rt_tbl
+      ) THEN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', rt_tbl);
+      END IF;
+    END LOOP;
   END IF;
 END $$;
 

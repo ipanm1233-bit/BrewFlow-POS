@@ -803,16 +803,10 @@ export async function syncMenuRecipesToSupabase(
 }
 
 /**
- * Persists store settings (tax config, logo, receipt, WA & login alert config) to Supabase `store_settings`.
+ * Pure helper: constructs the Supabase `store_settings` upsert payload including
+ * all WhatsApp Gateway toggles, provider/URL, printer mode, and login alert fields.
  */
-export async function persistStoreSettingsToSupabase(
-  settings: StoreSettings,
-  enableSupabaseSync = false
-): Promise<SupabaseSyncStatus> {
-  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase) {
-    return { mode: 'local', synced: true };
-  }
-
+export function buildStoreSettingsSupabasePayload(settings: StoreSettings) {
   const corePayload = {
     id: 'default',
     shop_name: settings.shopName,
@@ -833,21 +827,66 @@ export async function persistStoreSettingsToSupabase(
     updated_at: new Date().toISOString(),
   };
 
-  try {
-    const { error } = await supabase.from('store_settings').upsert({
-      ...corePayload,
-      printer_connection_type: settings.printerConnectionType,
-      whatsapp_owner_phone: settings.whatsappOwnerPhone,
-      whatsapp_manager_phone: settings.whatsappManagerPhone,
-      owner_login_alert_email: settings.ownerLoginAlertEmail,
-    });
+  const legacyWhatsAppPayload = {
+    ...corePayload,
+    printer_connection_type: settings.printerConnectionType,
+    whatsapp_gateway_provider: settings.whatsappGatewayProvider,
+    whatsapp_gateway_url: settings.whatsappGatewayUrl,
+    whatsapp_owner_phone: settings.whatsappOwnerPhone,
+    whatsapp_manager_phone: settings.whatsappManagerPhone,
+    whatsapp_auto_receipt: settings.whatsappAutoReceipt,
+    whatsapp_auto_opname_reminder: settings.whatsappAutoOpnameReminder,
+    whatsapp_auto_low_stock: settings.whatsappAutoLowStock,
+    owner_login_alert_email: settings.ownerLoginAlertEmail,
+  };
 
-    if (error) {
-      // Fallback to core columns if database hasn't added extended columns yet
-      const { error: fallbackErr } = await supabase.from('store_settings').upsert(corePayload);
-      if (fallbackErr) {
-        return { mode: 'supabase', synced: false, error: fallbackErr.message };
-      }
+  const fullPayload = {
+    ...legacyWhatsAppPayload,
+    whatsapp_auto_shift_alert: settings.whatsappAutoShiftAlert,
+    whatsapp_auto_restock_request: settings.whatsappAutoRestockRequest,
+    whatsapp_auto_periodic_recap: settings.whatsappAutoPeriodicRecap,
+    whatsapp_periodic_recap_hours: Math.max(
+      1,
+      Math.round(Number(settings.whatsappPeriodicRecapHours) || 5)
+    ),
+  };
+
+  return { corePayload, legacyWhatsAppPayload, fullPayload };
+}
+
+/**
+ * Persists store settings (tax config, logo, receipt, all WA gateway & toggle config,
+ * and login alert config) to Supabase `store_settings` with graceful fallback for older schemas.
+ */
+export async function persistStoreSettingsToSupabase(
+  settings: StoreSettings,
+  enableSupabaseSync = false
+): Promise<SupabaseSyncStatus> {
+  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase) {
+    return { mode: 'local', synced: true };
+  }
+
+  const { corePayload, legacyWhatsAppPayload, fullPayload } =
+    buildStoreSettingsSupabasePayload(settings);
+
+  try {
+    const { error } = await supabase.from('store_settings').upsert(fullPayload);
+    if (!error) {
+      return { mode: 'supabase', synced: true };
+    }
+
+    // Tier-2 fallback: database has base WA columns but hasn't added newest shift/restock/recap columns yet
+    const { error: legacyErr } = await supabase
+      .from('store_settings')
+      .upsert(legacyWhatsAppPayload);
+    if (!legacyErr) {
+      return { mode: 'supabase', synced: true };
+    }
+
+    // Tier-3 fallback: core columns only
+    const { error: fallbackErr } = await supabase.from('store_settings').upsert(corePayload);
+    if (fallbackErr) {
+      return { mode: 'supabase', synced: false, error: fallbackErr.message };
     }
     return { mode: 'supabase', synced: true };
   } catch (err) {

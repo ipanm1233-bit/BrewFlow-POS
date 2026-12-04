@@ -5,9 +5,9 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
 ## 1. Setup Database Supabase (Sekali Jalan & Idempoten)
 
 1. Buka **Supabase Dashboard → SQL Editor**.
-2. Jalankan seluruh isi file **`supabase/schema_full_brewflow.sql`**.
+2. Jalankan seluruh isi file **`supabase/schema_full_brewflow.sql`** *(atau **`supabase/enable_realtime_notifications.sql`** untuk upgrade cepat tabel multi-perangkat & kolom WA terbaru)*.
    - File ini bersifat **standalone & idempoten** (aman dijalankan berulang pada database baru maupun lama).
-   - Mencakup tabel karyawan (`employees`, `app_sessions`, `login_audit_logs`, `login_rate_limits`), katalog & transaksi (`categories`, `menus`, `menu_recipes`, `inventory_items`, `orders`, `order_items`, `daily_order_counters`, `customers`, `vouchers`, `purchases`, `purchase_items`, `stock_opname_*`, `store_settings`), tabel operasional multi-device (`vendors`, `restock_requests`, `operational_notifications`, `whatsapp_logs`), seluruh fungsi RPC atomik (`checkout_order_atomic`, `cancel_order_atomic`, `next_order_number`, `revoke_all_employee_sessions`, `get_pos_stock_levels`, `get_pos_store_settings`), serta kebijakan RLS ketat per peran (Owner / Manager / Kasir).
+   - Mencakup tabel karyawan (`employees`, `app_sessions`, `login_audit_logs`, `login_rate_limits`), katalog & transaksi (`categories`, `menus`, `menu_recipes`, `inventory_items`, `orders`, `order_items`, `daily_order_counters`, `customers`, `vouchers`, `purchases`, `purchase_items`, `stock_opname_*`, `store_settings`), tabel operasional multi-device (`vendors`, `restock_requests`, `operational_notifications`, `whatsapp_logs`, `cashier_shifts`, `petty_cash_transactions`, `petty_cash_weekly_budgets`), seluruh fungsi RPC atomik (`checkout_order_atomic`, `cancel_order_atomic`, `next_order_number`, `revoke_all_employee_sessions`, `get_pos_stock_levels`, `get_pos_store_settings`), publikasi Realtime, serta kebijakan RLS ketat per peran (Owner / Manager / Kasir).
 
 ## 2. Setup Google OAuth & Checklist Keamanan Auth Supabase
 
@@ -24,6 +24,7 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
 ## 3. Deploy & Environment Variables di Vercel
 
 1. Import repository GitHub ke [vercel.com/new](https://vercel.com/new). Konfigurasi build otomatis terbaca dari `vercel.json` (`Framework: Vite`, `Install: bun install --no-frozen-lockfile`, `Build: bun run build`, `Output: dist`).
+   - **Konsistensi Package Manager:** Gunakan **Bun** (`bun install`, `bun run build`) di lingkungan lokal agar resolusi dependensi selalu konsisten dengan `bun.lock` dan build Vercel.
 2. Di **Vercel Project Settings → Environment Variables**, atur variabel berikut:
    - `VITE_SUPABASE_URL` — URL project Supabase (`https://<PROJECT-REF>.supabase.co`)
    - `VITE_SUPABASE_ANON_KEY` — Anon/Publishable Key dari **Supabase → Project Settings → API**
@@ -34,27 +35,73 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
    - Isi **Site URL** dengan domain produksi Vercel Anda (misal `https://brewflow-pos.vercel.app`).
    - Tambahkan domain produksi pada **Redirect URLs** lalu simpan.
 
-## 4. Deploy Edge Function WhatsApp & Cron Pengingat Opname (Opsional)
+## 4. Deploy Edge Functions WhatsApp & Cron Otomatis 24/7
 
-Jika menggunakan notifikasi WhatsApp otomatis (Fonnte / Wablas):
+Jika menggunakan notifikasi WhatsApp otomatis (Fonnte / Wablas), atur seluruh Secrets di **Supabase Dashboard → Edge Functions → Secrets** (atau via CLI):
 
 ```bash
 supabase secrets set ALLOWED_ORIGINS="https://brewflow-pos.vercel.app"
 supabase secrets set WHATSAPP_GATEWAY_PROVIDER="fonnte"
 supabase secrets set WHATSAPP_GATEWAY_URL="https://api.fonnte.com/send"
 supabase secrets set WHATSAPP_API_TOKEN="TOKEN_GATEWAY_ANDA"
-supabase functions deploy send-whatsapp
+supabase secrets set CRON_SECRET="SECRET_ACAK_PANJANG_ANDA"
+supabase secrets set PERIODIC_RECAP_HOURS="5"
+
+supabase functions deploy send-whatsapp --no-verify-jwt
+supabase functions deploy send-opname-reminder --no-verify-jwt
+supabase functions deploy send-periodic-recap --no-verify-jwt
 ```
 
-Edge Function `send-whatsapp` memverifikasi token sesi karyawan aktif, memeriksa status aktual respons gateway (termasuk HTTP 200 dengan `status: false`), serta membatasi pengiriman pesan tes dan laporan opname hanya untuk peran **Owner / Manager**.
+Ringkasan ketiga Edge Function:
+- **`send-whatsapp`**: menangani pengiriman real-time untuk struk digital POS, alert stok menipis, pengingat/laporan opname, notifikasi kasir **Mulai/Akhiri Shift**, **Ajukan Restock**, dan **Rekap 5 Jam** manual. Memverifikasi sesi karyawan aktif (Google OAuth & Username) serta memeriksa status aktual respons gateway (termasuk HTTP 200 dengan `status: false`).
+- **`send-opname-reminder`**: memeriksa jadwal `stock_opname_schedules` dan toggle `whatsapp_auto_opname_reminder` dari tabel `store_settings` (`id = 'default'`) untuk mengirim pengingat otomatis 24/7.
+- **`send-periodic-recap`**: mematuhi toggle `whatsapp_auto_periodic_recap` & `whatsapp_periodic_recap_hours` dari `store_settings`, serta menghitung pesanan selesai, menu terlaris, pembelian/pengeluaran operasional, **dan pengeluaran Petty Cash** (selaras dengan perhitungan lokal di aplikasi).
 
-### Pengingat Opname Otomatis 24/7 (Walau Browser Ditutup)
+### Jadwal Cron 24/7 via Supabase `pg_cron` + `pg_net` (Direkomendasikan)
 
-Secara bawaan, aplikasi memicu pengingat opname otomatis saat Owner/Manager sedang membuka BrewFlow POS. Untuk pengiriman terjadwal 24/7 walau seluruh tab browser ditutup, deploy fungsi `send-opname-reminder` dan jadwalkan panggilan HTTP POST tiap 15 menit (via Supabase `pg_cron` + `pg_net` atau cron eksternal) dengan header `Authorization: Bearer <CRON_SECRET>`:
+Gunakan `pg_cron` langsung di Supabase agar berjalan 24/7 tanpa batas frekuensi Cron paket Vercel Hobby dan tanpa menyimpan rahasia di `vercel.json`:
 
-```bash
-supabase secrets set CRON_SECRET="SECRET_ACAK_PANJANG_ANDA"
-supabase functions deploy send-opname-reminder --no-verify-jwt
+1. Aktifkan ekstensi **`pg_cron`** dan **`pg_net`** di **Supabase Dashboard → Database → Extensions**.
+2. Jalankan SQL berikut di **Supabase SQL Editor** *(ganti `<PROJECT_REF>` dan `<CRON_SECRET>`)*:
+
+```sql
+-- 1. Pengingat Stock Opname tiap 15 menit
+SELECT cron.unschedule('brewflow-opname-reminder-15m')
+WHERE EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'brewflow-opname-reminder-15m');
+
+SELECT cron.schedule(
+  'brewflow-opname-reminder-15m',
+  '*/15 * * * *',
+  $$
+  SELECT net.http_post(
+    url := 'https://<PROJECT_REF>.supabase.co/functions/v1/send-opname-reminder',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'Authorization', 'Bearer <CRON_SECRET>'
+    ),
+    body := '{}'::jsonb
+  );
+  $$
+);
+
+-- 2. Rekap Pesanan & Pengeluaran (termasuk Petty Cash) tiap 5 jam
+SELECT cron.unschedule('brewflow-periodic-recap-5h')
+WHERE EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'brewflow-periodic-recap-5h');
+
+SELECT cron.schedule(
+  'brewflow-periodic-recap-5h',
+  '0 */5 * * *',
+  $$
+  SELECT net.http_post(
+    url := 'https://<PROJECT_REF>.supabase.co/functions/v1/send-periodic-recap',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'Authorization', 'Bearer <CRON_SECRET>'
+    ),
+    body := '{}'::jsonb
+  );
+  $$
+);
 ```
 
 ## 5. Fitur Bawaan di Domain Produksi HTTPS
