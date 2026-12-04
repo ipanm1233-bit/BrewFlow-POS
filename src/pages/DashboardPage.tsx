@@ -10,6 +10,7 @@ import { OwnerMonthlyReportModal } from '../components/dashboard/OwnerMonthlyRep
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { PageId } from '../types';
+import { isOrderRevenueEligible } from '../utils/financeAnalytics';
 import { formatDateTime, formatPercent, formatRupiah } from '../utils/format';
 import { calculateMenuHpp } from '../utils/posCalculations';
 import { canAccessPage, canViewFinancialProfit } from '../utils/rbac';
@@ -48,7 +49,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
     const msPerDay = 24 * 60 * 60 * 1000;
 
     return orders.filter((o) => {
-      if (o.status !== 'completed') return false;
+      if (!isOrderRevenueEligible(o)) return false;
       if (period === 'all') return true;
       const created = new Date(o.created_at);
       if (Number.isNaN(created.getTime())) return false;

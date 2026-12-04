@@ -138,6 +138,10 @@ export function canCancelOrders(role: UserRole): boolean {
   return role === 'owner' || role === 'manager';
 }
 
+export function canDeleteCancelledOrders(role: UserRole): boolean {
+  return role === 'owner';
+}
+
 export function canEditFinanceRecords(role: UserRole): boolean {
   return role === 'owner';
 }

@@ -48,6 +48,7 @@ import type {
   WhatsAppLogEntry,
 } from '../types';
 import type { SupabaseSyncStatus } from './posService';
+import { normalizeOrderStatus } from '../utils/financeAnalytics';
 import { hydratePurchaseRowFromDb } from '../utils/purchaseMetaSync';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -424,7 +425,10 @@ export async function hydrateAllTablesFromSupabase(
           ? Number(row.points_earned)
           : undefined,
       payment_method: (row.payment_method as PaymentMethod) || 'cash',
-      status: (row.status as OrderStatus) || 'completed',
+      status: normalizeOrderStatus(
+        typeof row.status === 'string' ? row.status : null,
+        typeof row.notes === 'string' ? row.notes : null
+      ),
       sync_status: 'synced',
       notes: String(row.notes || ''),
       items: itemsByOrder.get(String(row.id)) ?? [],
@@ -891,14 +895,74 @@ export async function deleteOrderFromSupabase(orderId: string): Promise<Supabase
     return { mode: 'local', synced: true };
   }
   try {
-    const { error } = await supabase.from('orders').delete().eq('id', orderId);
+    const { data, error } = await supabase
+      .from('orders')
+      .delete()
+      .eq('id', orderId)
+      .select('id');
     if (error) return { mode: 'supabase', synced: false, error: error.message };
+    // Verify row wasn't silently blocked by RLS DELETE policy
+    if (Array.isArray(data) && data.length === 0) {
+      const { data: stillExists } = await supabase
+        .from('orders')
+        .select('id')
+        .eq('id', orderId)
+        .limit(1);
+      if (Array.isArray(stillExists) && stillExists.length > 0) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Izin hapus pesanan (RLS policy DELETE) ditolak oleh Supabase. Pastikan Anda masuk sebagai Owner aktif.',
+        };
+      }
+    }
     return { mode: 'supabase', synced: true };
   } catch (err) {
     return {
       mode: 'supabase',
       synced: false,
-      error: err instanceof Error ? err.message : 'Gagal menghapus draft order di Supabase.',
+      error: err instanceof Error ? err.message : 'Gagal menghapus pesanan di Supabase.',
+    };
+  }
+}
+
+export async function deleteOrdersBulkFromSupabase(
+  orderIds: string[]
+): Promise<SupabaseSyncStatus> {
+  const uuidIds = Array.from(new Set(orderIds.filter((id) => isUuid(id))));
+  if (!isSupabaseConfigured || !supabase || uuidIds.length === 0) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('orders')
+      .delete()
+      .in('id', uuidIds)
+      .select('id');
+    if (error) return { mode: 'supabase', synced: false, error: error.message };
+    if (Array.isArray(data) && data.length < uuidIds.length) {
+      const { data: remaining } = await supabase
+        .from('orders')
+        .select('id')
+        .in('id', uuidIds)
+        .limit(1);
+      if (Array.isArray(remaining) && remaining.length > 0) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Sebagian pesanan dibatalkan gagal dihapus dari Supabase karena izin DELETE (RLS) ditolak.',
+        };
+      }
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        err instanceof Error ? err.message : 'Gagal menghapus pesanan dibatalkan di Supabase.',
     };
   }
 }
@@ -1497,6 +1561,95 @@ export async function insertOperationalNotificationToSupabase(
   }
 }
 
+export async function deleteRestockRequestFromSupabase(
+  requestId: string
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || !isUuid(requestId) || restockTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('restock_requests')
+      .delete()
+      .eq('id', requestId)
+      .select('id');
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        restockTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    // Verify row wasn't silently blocked by missing DELETE RLS policy
+    if (Array.isArray(data) && data.length === 0) {
+      const { data: stillExists } = await supabase
+        .from('restock_requests')
+        .select('id')
+        .eq('id', requestId)
+        .limit(1);
+      if (Array.isArray(stillExists) && stillExists.length > 0) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Izin hapus permintaan restock (RLS policy DELETE) ditolak oleh Supabase. Pastikan akun Owner/Manager aktif dan policy DELETE sudah terpasang.',
+        };
+      }
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menghapus permintaan restock di Supabase.',
+    };
+  }
+}
+
+export async function deleteRestockRequestsBulkFromSupabase(
+  requestIds: string[]
+): Promise<SupabaseSyncStatus> {
+  const uuidIds = Array.from(new Set(requestIds.filter((id) => isUuid(id))));
+  if (!isSupabaseConfigured || !supabase || uuidIds.length === 0 || restockTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('restock_requests')
+      .delete()
+      .in('id', uuidIds)
+      .select('id');
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        restockTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    if (Array.isArray(data) && data.length < uuidIds.length) {
+      const { data: remaining } = await supabase
+        .from('restock_requests')
+        .select('id')
+        .in('id', uuidIds)
+        .limit(1);
+      if (Array.isArray(remaining) && remaining.length > 0) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Sebagian permintaan restock gagal dihapus dari Supabase karena izin DELETE (RLS) belum aktif.',
+        };
+      }
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        err instanceof Error ? err.message : 'Gagal menghapus daftar permintaan restock di Supabase.',
+    };
+  }
+}
+
 export async function markOperationalNotificationReadInSupabase(
   notificationId: string
 ): Promise<SupabaseSyncStatus> {
@@ -1520,6 +1673,98 @@ export async function markOperationalNotificationReadInSupabase(
       mode: 'supabase',
       synced: false,
       error: err instanceof Error ? err.message : 'Gagal menandai notifikasi telah dibaca.',
+    };
+  }
+}
+
+export async function deleteOperationalNotificationFromSupabase(
+  notificationId: string
+): Promise<SupabaseSyncStatus> {
+  if (
+    !isSupabaseConfigured ||
+    !supabase ||
+    !isUuid(notificationId) ||
+    opsNotificationsTableUnavailable
+  ) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('operational_notifications')
+      .delete()
+      .eq('id', notificationId)
+      .select('id');
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        opsNotificationsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    if (Array.isArray(data) && data.length === 0) {
+      const { data: stillExists } = await supabase
+        .from('operational_notifications')
+        .select('id')
+        .eq('id', notificationId)
+        .limit(1);
+      if (Array.isArray(stillExists) && stillExists.length > 0) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Izin hapus notifikasi (RLS policy DELETE) ditolak oleh Supabase. Jalankan ulang SQL enable_realtime_notifications.sql.',
+        };
+      }
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menghapus notifikasi di Supabase.',
+    };
+  }
+}
+
+export async function deleteOperationalNotificationsBulkFromSupabase(
+  notificationIds: string[]
+): Promise<SupabaseSyncStatus> {
+  const uuidIds = Array.from(new Set(notificationIds.filter((id) => isUuid(id))));
+  if (!isSupabaseConfigured || !supabase || uuidIds.length === 0 || opsNotificationsTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('operational_notifications')
+      .delete()
+      .in('id', uuidIds)
+      .select('id');
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        opsNotificationsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    if (Array.isArray(data) && data.length < uuidIds.length) {
+      const { data: remaining } = await supabase
+        .from('operational_notifications')
+        .select('id')
+        .in('id', uuidIds)
+        .limit(1);
+      if (Array.isArray(remaining) && remaining.length > 0) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Sebagian notifikasi gagal dihapus dari Supabase karena izin DELETE (RLS) belum aktif.',
+        };
+      }
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menghapus kumpulan notifikasi di Supabase.',
     };
   }
 }

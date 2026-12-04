@@ -2088,9 +2088,10 @@ CREATE POLICY "Manager/Owner or draft update orders"
   WITH CHECK (public.is_active_employee());
 
 DROP POLICY IF EXISTS "Manager/Owner or draft delete orders" ON public.orders;
-CREATE POLICY "Manager/Owner or draft delete orders"
+DROP POLICY IF EXISTS "Owner or draft delete orders" ON public.orders;
+CREATE POLICY "Owner or draft delete orders"
   ON public.orders FOR DELETE TO anon, authenticated
-  USING (public.is_active_manager_or_owner() OR (public.is_active_employee() AND status = 'draft'));
+  USING (public.is_active_owner() OR (public.is_active_employee() AND status = 'draft'));
 
 DROP POLICY IF EXISTS "Staff read order_items" ON public.order_items;
 CREATE POLICY "Staff read order_items"
@@ -2190,8 +2191,19 @@ DROP POLICY IF EXISTS "Staff update operational_notifications" ON public.operati
 CREATE POLICY "Staff update operational_notifications"
   ON public.operational_notifications FOR UPDATE TO anon, authenticated USING (public.is_active_employee()) WITH CHECK (public.is_active_employee());
 DROP POLICY IF EXISTS "Manager/Owner delete operational_notifications" ON public.operational_notifications;
-CREATE POLICY "Manager/Owner delete operational_notifications"
-  ON public.operational_notifications FOR DELETE TO anon, authenticated USING (public.is_active_manager_or_owner());
+DROP POLICY IF EXISTS "Staff delete operational_notifications" ON public.operational_notifications;
+CREATE POLICY "Staff delete operational_notifications"
+  ON public.operational_notifications FOR DELETE TO anon, authenticated
+  USING (
+    public.is_active_manager_or_owner()
+    OR (
+      public.is_active_employee()
+      AND (
+        target_roles ? public.get_current_employee_role()
+        OR target_roles ? 'all'
+      )
+    )
+  );
 
 -- I. Log WhatsApp: staf boleh mencatat log struk; baca & hapus hanya Owner/Manager
 DROP POLICY IF EXISTS "Manager/Owner read whatsapp_logs" ON public.whatsapp_logs;

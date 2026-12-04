@@ -11,7 +11,12 @@ import type {
 import {
   buildUnifiedIncomeLedger,
   calculateFinanceDashboardMetrics,
+  calculateFinanceGroundedValuation,
+  computeSafeInventoryItemValuation,
   getFinanceIncomeCategoryLabel,
+  isOrderCancelled,
+  isOrderRevenueEligible,
+  normalizeOrderStatus,
 } from './financeAnalytics';
 
 const NOW = new Date('2026-11-29T12:00:00Z');
@@ -248,15 +253,150 @@ test('calculateFinanceDashboardMetrics integrates POS sales, manual income, expe
   // Net Cash Flow = 5361600 - 500000 = 4861600
   assert.equal(m.netCashFlow, 4861600);
 
-  // Real-time Inventory & Asset Valuations
-  assert.equal(m.totalAssetValue, 45000000);
-  assert.equal(m.assetSkuCount, 1);
-  assert.equal(m.totalRawMaterialValue, 500000);
+  // Finance-grounded Aset & Stok Valuation (anchored to Data Keuangan pur-1 = Rp 480.000)
+  assert.equal(m.valuationSource, 'finance_purchases');
+  assert.equal(m.totalAssetValue, 0);
+  assert.equal(m.assetSkuCount, 0);
+  assert.equal(m.totalRawMaterialValue, 480000);
   assert.equal(m.rawMaterialSkuCount, 1);
-  assert.equal(m.totalPackagingValue, 80000);
-  assert.equal(m.totalOperationalStockValue, 120000);
-  assert.equal(m.totalInventoryValuation, 45700000);
+  assert.equal(m.totalPackagingValue, 0);
+  assert.equal(m.totalOperationalStockValue, 0);
+  assert.equal(m.totalInventoryValuation, 480000);
   assert.equal(m.lowStockSkuCount, 1); // cup (100 <= 150); asset excluded from low-stock count
+});
+
+test('calculateFinanceGroundedValuation prevents multi-billion inflation from ml/gr stock × package price mismatch', () => {
+  // Simulates the exact real-world bug: 190,000 ml (10 galon) × stale Rp 20.000/galon = Rp 3,8 Miliar
+  // and 12,000 ml (12 susu) × stale Rp 20.000/pcs = Rp 240 Juta if multiplied blindly!
+  const corruptedInventory: InventoryItem[] = [
+    {
+      id: 'inv-galon',
+      sku: 'BB-GLN-001',
+      name: 'Air Galon 19L',
+      category_type: 'raw_material',
+      unit: 'ml',
+      current_stock: 190000,
+      min_stock_threshold: 19000,
+      last_purchase_price: 20000, // corrupted per-galon price on ml item!
+      updated_at: '2026-11-29T00:00:00Z',
+    },
+    {
+      id: 'inv-susu',
+      sku: 'BB-SSU-001',
+      name: 'Susu Fresh Milk',
+      category_type: 'raw_material',
+      unit: 'ml',
+      current_stock: 12000,
+      min_stock_threshold: 2000,
+      last_purchase_price: 20000, // corrupted per-liter price on ml item!
+      updated_at: '2026-11-29T00:00:00Z',
+    },
+    {
+      id: 'inv-mesin',
+      sku: 'AS-001',
+      name: 'Mesin Espresso',
+      category_type: 'asset',
+      unit: 'unit',
+      current_stock: 2,
+      min_stock_threshold: 0,
+      last_purchase_price: 25000000,
+      updated_at: '2026-11-29T00:00:00Z',
+    },
+  ];
+
+  const realFinancePurchases: PurchaseRecord[] = [
+    {
+      id: 'po-asset-1',
+      expense_category: 'pembelian_asset',
+      supplier_name: 'Mesin Kopi ID',
+      invoice_number: 'AST-001',
+      total_cost: 25000000,
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-10-01T10:00:00Z', // earlier month — still counted cumulatively!
+      items: [
+        {
+          inventory_item_id: 'inv-mesin',
+          item_name: 'Mesin Espresso',
+          unit: 'unit',
+          quantity: 1,
+          unit_price: 25000000,
+          net_line_total: 25000000,
+        },
+      ],
+    },
+    {
+      id: 'po-raw-1',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Depot Air & Susu',
+      invoice_number: 'BB-001',
+      total_cost: 440000, // 200k galon + 240k susu
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-11-28T10:00:00Z',
+      items: [
+        {
+          inventory_item_id: 'inv-galon',
+          item_name: 'Air Galon 19L',
+          unit: 'pcs',
+          quantity: 10,
+          unit_price: 20000,
+          net_line_total: 200000,
+        },
+        {
+          inventory_item_id: 'inv-susu',
+          item_name: 'Susu Fresh Milk',
+          unit: 'pcs',
+          quantity: 12,
+          unit_price: 20000,
+          net_line_total: 240000,
+        },
+      ],
+    },
+    {
+      id: 'po-pack-1',
+      expense_category: 'kemasan_perlengkapan',
+      supplier_name: 'Supplier Cup',
+      invoice_number: 'KM-001',
+      total_cost: 160000,
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-11-28T11:00:00Z',
+      items: [],
+    },
+    {
+      id: 'po-opex-1',
+      expense_category: 'listrik_air_internet',
+      supplier_name: 'PLN',
+      invoice_number: 'PLN-001',
+      total_cost: 1500000, // Opex must NOT be added to Aset & Stok!
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-11-28T12:00:00Z',
+      items: [],
+    },
+  ];
+
+  const val = calculateFinanceGroundedValuation(realFinancePurchases, corruptedInventory);
+  assert.equal(val.valuationSource, 'finance_purchases');
+  assert.equal(val.totalAssetValue, 25000000);
+  assert.equal(val.totalRawMaterialValue, 440000);
+  assert.equal(val.totalPackagingValue, 160000);
+  assert.equal(val.totalInventoryValuation, 25600000); // Exact Rp 25,6 jt, NOT Rp 4,09 Miliar!
+
+  // Per-item safe valuation also protects against unit mismatch
+  assert.equal(computeSafeInventoryItemValuation(corruptedInventory[0], realFinancePurchases), 200000);
+  assert.equal(computeSafeInventoryItemValuation(corruptedInventory[1], realFinancePurchases), 240000);
+  assert.equal(computeSafeInventoryItemValuation(corruptedInventory[2], realFinancePurchases), 25000000);
+});
+
+test('calculateFinanceGroundedValuation falls back to inventory snapshot when no Finance stock/asset purchases exist', () => {
+  const val = calculateFinanceGroundedValuation(
+    [SAMPLE_PURCHASES[1]], // only PLN opex, zero stock/asset purchases
+    SAMPLE_INVENTORY
+  );
+  assert.equal(val.valuationSource, 'inventory_fallback');
+  assert.equal(val.totalAssetValue, 45000000);
+  assert.equal(val.totalRawMaterialValue, 500000);
+  assert.equal(val.totalPackagingValue, 80000);
+  assert.equal(val.totalOperationalStockValue, 120000);
+  assert.equal(val.totalInventoryValuation, 45700000);
 });
 
 test('buildUnifiedIncomeLedger merges completed POS orders and manual incomes sorted newest first', () => {
@@ -272,4 +412,100 @@ test('buildUnifiedIncomeLedger merges completed POS orders and manual incomes so
   assert.equal(rows[1].sourceType, 'pos_auto');
   assert.equal(rows[1].reference, 'BF-261129-001');
   assert.equal(rows[2].categoryLabel, getFinanceIncomeCategoryLabel('investor'));
+});
+
+test('normalizeOrderStatus, isOrderCancelled, and isOrderRevenueEligible detect standard, localized, and legacy note-marked cancellations', () => {
+  assert.equal(normalizeOrderStatus('completed', ''), 'completed');
+  assert.equal(normalizeOrderStatus('draft', ''), 'draft');
+  assert.equal(normalizeOrderStatus('cancelled', ''), 'cancelled');
+  assert.equal(normalizeOrderStatus('CANCELLED', ''), 'cancelled');
+  assert.equal(normalizeOrderStatus('canceled', ''), 'cancelled');
+  assert.equal(normalizeOrderStatus('batal', ''), 'cancelled');
+  assert.equal(normalizeOrderStatus('Dibatalkan', ''), 'cancelled');
+  assert.equal(normalizeOrderStatus('void', ''), 'cancelled');
+  assert.equal(normalizeOrderStatus('refunded', ''), 'cancelled');
+  // Legacy row where DB status stayed completed but notes stamped [DIBATALKAN ...]
+  assert.equal(
+    normalizeOrderStatus('completed', '[DIBATALKAN oleh Owner: Salah input item]'),
+    'cancelled'
+  );
+
+  const legacyCancelled = {
+    ...SAMPLE_ORDERS[0],
+    id: 'ord-legacy-cancel',
+    order_number: 'BF-261129-099',
+    status: 'completed' as const,
+    notes: 'Meja 3 · [DIBATALKAN oleh Manager: Batal pelanggan]',
+  };
+  assert.equal(isOrderCancelled(legacyCancelled), true);
+  assert.equal(isOrderRevenueEligible(legacyCancelled), false);
+  assert.equal(isOrderRevenueEligible(SAMPLE_ORDERS[0]), true);
+  assert.equal(isOrderRevenueEligible(SAMPLE_ORDERS[1]), false); // draft
+  assert.equal(isOrderRevenueEligible(SAMPLE_ORDERS[2]), false); // cancelled
+});
+
+test('calculateFinanceDashboardMetrics and buildUnifiedIncomeLedger strictly exclude legacy-cancelled, non-standard cancelled, and cancelled-order-referenced manual incomes', () => {
+  const ordersWithEdgeCases: OrderRecord[] = [
+    ...SAMPLE_ORDERS,
+    {
+      ...SAMPLE_ORDERS[0],
+      id: 'ord-legacy-note-cancel',
+      order_number: 'BF-261129-004',
+      total_amount: 120000,
+      subtotal: 120000,
+      tax_amount: 0,
+      status: 'completed',
+      notes: '[DIBATALKAN oleh Owner: Salah klik]',
+    },
+    {
+      ...SAMPLE_ORDERS[0],
+      id: 'ord-upper-cancel',
+      order_number: 'BF-261129-005',
+      total_amount: 95000,
+      subtotal: 95000,
+      tax_amount: 0,
+      status: 'CANCELLED' as unknown as OrderRecord['status'],
+      notes: '',
+    },
+  ];
+
+  const incomesWithCancelledRef: FinanceIncomeRecord[] = [
+    ...SAMPLE_INCOMES,
+    {
+      id: 'inc-stale-cancelled-ref',
+      category: 'pendapatan_lainnya',
+      source_name: 'Sinkron Manual Pesanan Batal',
+      reference_number: 'BF-261129-003', // matches ord-cancelled!
+      amount: 28000,
+      payment_method: 'cash',
+      recorded_by_name: 'Owner',
+      income_date: '2026-11-29T10:05:00Z',
+    },
+  ];
+
+  const metrics = calculateFinanceDashboardMetrics({
+    orders: ordersWithEdgeCases,
+    purchases: SAMPLE_PURCHASES,
+    financeIncomes: incomesWithCancelledRef,
+    inventory: SAMPLE_INVENTORY,
+    menus: SAMPLE_MENUS,
+    employeeAllowances: SAMPLE_ALLOWANCES,
+    periodFilter: { preset: 'month', now: NOW },
+  });
+
+  // Only the 1 truly completed order (Rp 61.600) is counted; none of the cancelled orders or stale manual ref
+  assert.equal(metrics.posSalesCount, 1);
+  assert.equal(metrics.posSalesNetIncome, 61600);
+  assert.equal(metrics.manualTotalIncome, 5300000);
+  assert.equal(metrics.totalCashInflow, 5361600);
+
+  const ledger = buildUnifiedIncomeLedger({
+    orders: ordersWithEdgeCases,
+    financeIncomes: incomesWithCancelledRef,
+    periodFilter: { preset: 'month', now: NOW },
+  });
+  assert.equal(ledger.length, 3);
+  assert.equal(ledger.some((r) => r.reference === 'BF-261129-003'), false);
+  assert.equal(ledger.some((r) => r.reference === 'BF-261129-004'), false);
+  assert.equal(ledger.some((r) => r.reference === 'BF-261129-005'), false);
 });

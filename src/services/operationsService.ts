@@ -18,6 +18,7 @@ import {
 import {
   getEffectiveStockQuantity,
   getEffectiveStockUnitPrice,
+  isMismatchedUnconvertedUnitForInventory,
 } from '../utils/purchaseUnitConversion';
 
 export type InventoryStockSeverity = 'asset' | 'critical' | 'low' | 'ok';
@@ -50,16 +51,23 @@ export function applyPurchaseToInventory(
   purchaseItems: PurchaseItemRecord[],
   timestampIso = new Date().toISOString()
 ): InventoryItem[] {
-  const aggregated = new Map<string, { totalQty: number; latestPrice: number }>();
+  const inventoryById = new Map(inventory.map((inv) => [inv.id, inv]));
+  const aggregated = new Map<string, { totalQty: number; latestPrice: number | null }>();
 
   for (const line of purchaseItems) {
     if (!line.inventory_item_id) continue;
+    const targetInv = inventoryById.get(line.inventory_item_id);
     const existing = aggregated.get(line.inventory_item_id);
     const effectiveQty = getEffectiveStockQuantity(line);
     const effectivePrice = getEffectiveStockUnitPrice(line);
+    const skipPriceOverwrite =
+      Boolean(targetInv) &&
+      (targetInv!.last_purchase_price > 0) &&
+      isMismatchedUnconvertedUnitForInventory(targetInv!.unit, line);
+
     aggregated.set(line.inventory_item_id, {
       totalQty: Number(((existing?.totalQty ?? 0) + effectiveQty).toFixed(2)),
-      latestPrice: effectivePrice,
+      latestPrice: skipPriceOverwrite ? (existing?.latestPrice ?? null) : effectivePrice,
     });
   }
 
@@ -69,7 +77,8 @@ export function applyPurchaseToInventory(
     return {
       ...inv,
       current_stock: Number((inv.current_stock + entry.totalQty).toFixed(2)),
-      last_purchase_price: entry.latestPrice,
+      last_purchase_price:
+        entry.latestPrice !== null ? entry.latestPrice : inv.last_purchase_price,
       updated_at: timestampIso,
     };
   });

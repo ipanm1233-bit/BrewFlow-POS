@@ -26,6 +26,10 @@ import {
   getDefaultExpenseCategoryForInventory,
   getExpenseCategoryLabel,
 } from '../utils/expenseCategories';
+import {
+  calculateFinanceGroundedValuation,
+  computeSafeInventoryItemValuation,
+} from '../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 
@@ -157,16 +161,32 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
 
   const categorySummary = useMemo(() => {
     const itemsInTab = inventory.filter((i) => i.category_type === activeTab);
-    const totalValuation = itemsInTab.reduce(
-      (sum, item) => sum + item.current_stock * item.last_purchase_price,
-      0
-    );
+    const financeValuation = calculateFinanceGroundedValuation(purchases, inventory);
+    const useFinanceBasis =
+      financeValuation.valuationSource === 'finance_purchases' && activeTab !== 'operational';
+
+    const totalValuation = useFinanceBasis
+      ? activeTab === 'asset'
+        ? financeValuation.totalAssetValue
+        : activeTab === 'raw_material'
+          ? financeValuation.totalRawMaterialValue
+          : financeValuation.totalPackagingValue
+      : itemsInTab.reduce(
+          (sum, item) => sum + computeSafeInventoryItemValuation(item, purchases),
+          0
+        );
+
     const alertCount =
       activeTab === 'asset'
         ? itemsInTab.filter((i) => i.asset_condition && i.asset_condition !== 'Baik').length
         : itemsInTab.filter((i) => i.current_stock <= i.min_stock_threshold).length;
-    return { totalItems: itemsInTab.length, totalValuation, alertCount };
-  }, [inventory, activeTab]);
+    return {
+      totalItems: itemsInTab.length,
+      totalValuation,
+      alertCount,
+      useFinanceBasis,
+    };
+  }, [inventory, purchases, activeTab]);
 
   const menusUsingDeletingItem = useMemo(() => {
     if (!deletingItem) return [];
@@ -413,9 +433,14 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          <div className="flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] px-3.5 py-2">
+          <div
+            data-testid="inventory-category-valuation"
+            className="flex items-center gap-2 rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] px-3.5 py-2"
+          >
             <Boxes className="h-4 w-4 text-[#109A58]" />
-            <span className="text-[#6B7280]">Estimasi Nilai:</span>
+            <span className="text-[#6B7280]">
+              {categorySummary.useFinanceBasis ? 'Nilai Data Keuangan:' : 'Estimasi Nilai:'}
+            </span>
             <span className="font-bold text-[#1A2E26] tabular-nums">
               {formatRupiah(Math.round(categorySummary.totalValuation))}
             </span>

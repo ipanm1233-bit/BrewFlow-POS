@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   canAccessPage,
   canCancelOrders,
+  canDeleteCancelledOrders,
   canDeleteFinanceRecords,
   canEditFinanceRecords,
   canManageEmployees,
@@ -31,6 +32,7 @@ test('owner has full access to all 14 pages and sensitive features', () => {
   assert.equal(canManageVouchers('owner'), true);
   assert.equal(canManageVendors('owner'), true);
   assert.equal(canCancelOrders('owner'), true);
+  assert.equal(canDeleteCancelledOrders('owner'), true);
   assert.equal(canEditFinanceRecords('owner'), true);
   assert.equal(canDeleteFinanceRecords('owner'), true);
 });
@@ -53,6 +55,7 @@ test('manager can access vendors, tv-display, and manage vouchers but cannot see
   assert.equal(canManageVouchers('manager'), true);
   assert.equal(canManageVendors('manager'), true);
   assert.equal(canCancelOrders('manager'), true);
+  assert.equal(canDeleteCancelledOrders('manager'), false);
   assert.equal(canEditFinanceRecords('manager'), false);
   assert.equal(canDeleteFinanceRecords('manager'), false);
 
@@ -70,6 +73,7 @@ test('cashier sees operational front-of-house pages including petty-cash and can
   assert.equal(canManageVouchers('cashier'), false);
   assert.equal(canManageVendors('cashier'), false);
   assert.equal(canCancelOrders('cashier'), false);
+  assert.equal(canDeleteCancelledOrders('cashier'), false);
   assert.equal(canEditFinanceRecords('cashier'), false);
   assert.equal(canDeleteFinanceRecords('cashier'), false);
   assert.equal(canAccessPage('cashier', 'vendors'), false);

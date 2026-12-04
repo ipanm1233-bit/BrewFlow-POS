@@ -56,6 +56,8 @@ export function FinanceDashboardSection({
     .filter(([, value]) => value > 0)
     .sort((a, b) => b[1] - a[1]);
 
+  const isFinanceGroundedValuation = metrics.valuationSource === 'finance_purchases';
+
   const inventorySegments = [
     {
       id: 'asset',
@@ -84,15 +86,19 @@ export function FinanceDashboardSection({
       barColor: 'bg-[#2563EB]',
       badgeClass: 'bg-[#EFF6FF] text-[#2563EB]',
     },
-    {
-      id: 'operational',
-      label: 'Stok Operasional',
-      value: metrics.totalOperationalStockValue,
-      count: metrics.operationalSkuCount,
-      icon: Layers,
-      barColor: 'bg-[#D97706]',
-      badgeClass: 'bg-[#FFFBEB] text-[#B45309]',
-    },
+    ...(!isFinanceGroundedValuation || metrics.totalOperationalStockValue > 0
+      ? [
+          {
+            id: 'operational',
+            label: 'Stok Operasional',
+            value: metrics.totalOperationalStockValue,
+            count: metrics.operationalSkuCount,
+            icon: Layers,
+            barColor: 'bg-[#D97706]',
+            badgeClass: 'bg-[#FFFBEB] text-[#B45309]',
+          },
+        ]
+      : []),
   ];
 
   const maxExpense = Math.max(
@@ -471,11 +477,13 @@ export function FinanceDashboardSection({
                   Total Aset, Bahan Baku &amp; Valuasi Stok
                 </h2>
                 <p className="mt-0.5 text-xs text-[#6B7280]">
-                  Tersinkron real-time dari data Inventori &amp; harga beli terakhir.
+                  {isFinanceGroundedValuation
+                    ? 'Menyesuaikan realisasi total biaya Aset, Bahan Baku & Kemasan di Data Keuangan.'
+                    : 'Estimasi dari data master Inventori & harga beli terakhir.'}
                 </p>
               </div>
-              <span className="rounded-full bg-[#E6F5EE] px-2.5 py-1 text-[11px] font-semibold text-[#109A58]">
-                Real-Time
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-[#E6F5EE] px-2.5 py-1 text-[11px] font-semibold text-[#109A58]">
+                {isFinanceGroundedValuation ? 'Data Keuangan' : 'Master Stok'}
               </span>
             </div>
 
@@ -500,7 +508,9 @@ export function FinanceDashboardSection({
                             {seg.label}
                           </p>
                           <p className="text-[11px] text-[#6B7280]">
-                            {seg.count} item terdaftar · {pct}% dari total valuasi
+                            {seg.count}{' '}
+                            {isFinanceGroundedValuation ? 'transaksi tercatat' : 'item terdaftar'} ·{' '}
+                            {pct}% dari total aset &amp; stok
                           </p>
                         </div>
                       </div>

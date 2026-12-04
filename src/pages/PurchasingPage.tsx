@@ -175,6 +175,8 @@ export function PurchasingPage() {
     prefilledPurchaseVendorId,
     setPrefilledPurchaseVendorId,
     updateRestockRequestStatus,
+    deleteRestockRequest,
+    deleteAllRestockRequests,
     settings,
     addInventoryItem,
     createPurchase,
@@ -191,6 +193,12 @@ export function PurchasingPage() {
   const liveSupabaseEnabled = authMode === 'supabase';
   const [syncingFinanceToInventory, setSyncingFinanceToInventory] = useState(false);
   const [unitConversionModalOpen, setUnitConversionModalOpen] = useState(false);
+  const [pendingDeleteRestock, setPendingDeleteRestock] = useState<
+    | { mode: 'single'; id: string; itemName: string }
+    | { mode: 'all'; ids: string[]; count: number }
+    | null
+  >(null);
+  const [deletingRestockId, setDeletingRestockId] = useState<string | null>(null);
   const unitConversionScan = useMemo(
     () => scanPurchasesForUnitConversion(purchases, inventory, menus),
     [purchases, inventory, menus]
@@ -1525,14 +1533,34 @@ export function PurchasingPage() {
                 Permintaan Restock dari Tim ({openRestockRequests.length})
               </h2>
             </div>
-            <p className="text-[11px] text-[#92400E]">
-              Klik &quot;Isi ke Form&quot; untuk langsung mencatat pembelian &amp; menyelesaikan permintaan.
-            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <p className="text-[11px] text-[#92400E]">
+                Klik &quot;Isi ke Form&quot; untuk langsung mencatat pembelian &amp; menyelesaikan permintaan.
+              </p>
+              <button
+                type="button"
+                data-testid="delete-all-restock-btn"
+                aria-label="Hapus semua permintaan restock"
+                disabled={deletingRestockId !== null}
+                onClick={() =>
+                  setPendingDeleteRestock({
+                    mode: 'all',
+                    ids: openRestockRequests.map((r) => r.id),
+                    count: openRestockRequests.length,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-full border border-[#EF4444]/35 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Hapus Semua</span>
+              </button>
+            </div>
           </div>
           <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
             {openRestockRequests.map((req) => (
               <div
                 key={req.id}
+                data-testid={`restock-card-${req.id}`}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F59E0B]/30 bg-white px-3.5 py-2.5"
               >
                 <div className="min-w-0">
@@ -1578,6 +1606,23 @@ export function PurchasingPage() {
                       Tandai Dipesan
                     </button>
                   )}
+                  <button
+                    type="button"
+                    data-testid={`delete-restock-${req.id}`}
+                    aria-label={`Hapus permintaan restock ${req.item_name}`}
+                    title="Hapus permintaan restock"
+                    disabled={deletingRestockId === req.id}
+                    onClick={() =>
+                      setPendingDeleteRestock({
+                        mode: 'single',
+                        id: req.id,
+                        itemName: req.item_name,
+                      })
+                    }
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#E5E7EB] bg-white text-[#9CA3AF] transition-colors hover:border-[#EF4444]/40 hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
             ))}
@@ -3398,6 +3443,64 @@ export function PurchasingPage() {
             window.setTimeout(() => setSavedMsg(null), 7000);
           } else {
             setErrorMsg(res.error ?? 'Gagal menghapus data pengeluaran.');
+          }
+        }}
+      />
+
+      {/* Delete Restock Request(s) Confirmation */}
+      <ConfirmDialog
+        open={Boolean(pendingDeleteRestock)}
+        variant="danger"
+        title={
+          pendingDeleteRestock?.mode === 'all'
+            ? `Hapus ${pendingDeleteRestock.count} Permintaan Restock?`
+            : 'Hapus Permintaan Restock?'
+        }
+        description={
+          pendingDeleteRestock?.mode === 'all' ? (
+            <span>
+              Seluruh <strong>{pendingDeleteRestock.count} kartu permintaan restock</strong> dari
+              tim akan dihapus permanen dari tampilan maupun database.
+            </span>
+          ) : pendingDeleteRestock ? (
+            <span>
+              Permintaan restock untuk <strong>{pendingDeleteRestock.itemName}</strong> akan dihapus
+              permanen dari tampilan maupun database.
+            </span>
+          ) : null
+        }
+        confirmLabel={
+          pendingDeleteRestock?.mode === 'all' ? 'Ya, Hapus Semua' : 'Ya, Hapus Permintaan'
+        }
+        onCancel={() => setPendingDeleteRestock(null)}
+        onConfirm={async () => {
+          if (!pendingDeleteRestock) return;
+          const target = pendingDeleteRestock;
+          setPendingDeleteRestock(null);
+          if (target.mode === 'single') {
+            setDeletingRestockId(target.id);
+            const res = await deleteRestockRequest(target.id);
+            setDeletingRestockId(null);
+            if (res.ok) {
+              setSavedMsg(
+                `Permintaan restock "${target.itemName}" berhasil dihapus dari tampilan & database.`
+              );
+              window.setTimeout(() => setSavedMsg(null), 5000);
+            } else {
+              setErrorMsg(res.error ?? 'Gagal menghapus permintaan restock dari database.');
+            }
+          } else {
+            setDeletingRestockId('__all__');
+            const res = await deleteAllRestockRequests(target.ids);
+            setDeletingRestockId(null);
+            if (res.ok) {
+              setSavedMsg(
+                `${res.deletedCount} permintaan restock berhasil dihapus dari tampilan & database.`
+              );
+              window.setTimeout(() => setSavedMsg(null), 5000);
+            } else {
+              setErrorMsg(res.error ?? 'Gagal menghapus daftar permintaan restock dari database.');
+            }
           }
         }}
       />

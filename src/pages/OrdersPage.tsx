@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Ban, CheckCircle2, Printer, ReceiptText, Search, X } from 'lucide-react';
+import { AlertTriangle, Ban, CheckCircle2, Printer, ReceiptText, Search, Trash2, X } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ExcelImportModal } from '../components/common/ExcelImportModal';
@@ -11,9 +11,10 @@ import { useStore } from '../context/StoreContext';
 import { printOrderReceipt } from '../services/thermalPrinterService';
 import type { OrderRecord, OrderStatus, OrderType, PaymentMethod } from '../types';
 import { buildOrdersExcelData } from '../utils/excelExport';
+import { isOrderCancelled, normalizeOrderStatus } from '../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
-import { canCancelOrders } from '../utils/rbac';
+import { canCancelOrders, canDeleteCancelledOrders } from '../utils/rbac';
 
 interface OrdersPageProps {
   searchQuery: string;
@@ -21,7 +22,8 @@ interface OrdersPageProps {
 
 export function OrdersPage({ searchQuery }: OrdersPageProps) {
   const { user } = useAuth();
-  const { orders, settings, cancelOrder } = useStore();
+  const { orders, settings, cancelOrder, deleteCancelledOrder, deleteAllCancelledOrders } =
+    useStore();
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | OrderType>('all');
@@ -36,7 +38,19 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
   const [cancellingOrder, setCancellingOrder] = useState<OrderRecord | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelBusy, setCancelBusy] = useState(false);
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+
+  // Owner-only cancelled order permanent deletion state
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { mode: 'single'; order: OrderRecord }
+    | { mode: 'all'; orders: OrderRecord[] }
+    | null
+  >(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const [feedbackMsg, setFeedbackMsg] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const combinedSearch = (localSearch || searchQuery).trim().toLowerCase();
 
@@ -44,10 +58,16 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
     setCurrentPage(1);
   }, [combinedSearch, statusFilter, paymentFilter, typeFilter]);
 
+  const cancelledOrders = useMemo(
+    () => orders.filter((order) => isOrderCancelled(order)),
+    [orders]
+  );
+
   const filteredOrders = useMemo(() => {
     const q = combinedSearch;
     return orders.filter((order) => {
-      const matchesStatus = statusFilter === 'all' || order.status === statusFilter;
+      const normalizedStatus = normalizeOrderStatus(order.status, order.notes);
+      const matchesStatus = statusFilter === 'all' || normalizedStatus === statusFilter;
       const matchesPayment = paymentFilter === 'all' || order.payment_method === paymentFilter;
       const matchesType = typeFilter === 'all' || order.order_type === typeFilter;
       const matchesSearch =
@@ -72,6 +92,14 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
     type === 'dine_in' ? 'Dine-in' : type === 'takeaway' ? 'Takeaway' : 'Delivery';
 
   const userCanCancelOrders = user ? canCancelOrders(user.role) : false;
+  const userCanDeleteCancelled = user ? canDeleteCancelledOrders(user.role) : false;
+
+  const showFeedback = (type: 'success' | 'error', text: string, durationMs = 5500) => {
+    setFeedbackMsg({ type, text });
+    window.setTimeout(() => {
+      setFeedbackMsg((prev) => (prev?.text === text ? null : prev));
+    }, durationMs);
+  };
 
   const handleConfirmCancelOrder = async () => {
     if (!cancellingOrder || !user || !userCanCancelOrders) return;
@@ -87,17 +115,73 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
     setCancellingOrder(null);
     setCancelReason('');
     if (!res.ok) {
-      setFeedbackMsg(res.error || `Gagal membatalkan pesanan ${orderNumber}.`);
-      window.setTimeout(() => setFeedbackMsg(null), 6000);
+      showFeedback('error', res.error || `Gagal membatalkan pesanan ${orderNumber}.`, 7000);
       return;
     }
     if (selectedOrder?.id === cancellingOrder.id) {
       setSelectedOrder((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
     }
-    setFeedbackMsg(
+    showFeedback(
+      'success',
       `Pesanan ${orderNumber} berhasil dibatalkan dan stok/poin/voucher terkait telah dipulihkan.`
     );
-    window.setTimeout(() => setFeedbackMsg(null), 5000);
+  };
+
+  const handleConfirmDeleteCancelled = async () => {
+    if (!deleteTarget || !user || !userCanDeleteCancelled) return;
+    setDeleteBusy(true);
+    if (deleteTarget.mode === 'single') {
+      const targetOrder = deleteTarget.order;
+      const res = await deleteCancelledOrder({
+        orderId: targetOrder.id,
+        deletedByName: user.full_name,
+        deletedByRole: user.role,
+      });
+      setDeleteBusy(false);
+      setDeleteTarget(null);
+      if (!res.ok) {
+        showFeedback(
+          'error',
+          res.error || `Gagal menghapus pesanan dibatalkan ${targetOrder.order_number}.`,
+          7500
+        );
+        return;
+      }
+      if (selectedOrder?.id === targetOrder.id) {
+        setSelectedOrder(null);
+        setPrintMsg(null);
+      }
+      showFeedback(
+        'success',
+        `Pesanan dibatalkan ${targetOrder.order_number} berhasil dihapus permanen dari sistem dan database.`
+      );
+      return;
+    }
+
+    const targetIds = deleteTarget.orders.map((o) => o.id);
+    const res = await deleteAllCancelledOrders({
+      orderIds: targetIds,
+      deletedByName: user.full_name,
+      deletedByRole: user.role,
+    });
+    setDeleteBusy(false);
+    setDeleteTarget(null);
+    if (!res.ok) {
+      showFeedback(
+        'error',
+        res.error || 'Gagal menghapus daftar pesanan dibatalkan dari database.',
+        7500
+      );
+      return;
+    }
+    if (selectedOrder && targetIds.includes(selectedOrder.id)) {
+      setSelectedOrder(null);
+      setPrintMsg(null);
+    }
+    showFeedback(
+      'success',
+      `${res.deletedCount} pesanan dibatalkan berhasil dihapus permanen dari sistem dan database.`
+    );
   };
 
   return (
@@ -133,12 +217,23 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
             ))}
           </div>
 
+          {userCanDeleteCancelled && cancelledOrders.length > 0 && (
+            <button
+              type="button"
+              data-testid="delete-all-cancelled-orders-btn"
+              onClick={() => setDeleteTarget({ mode: 'all', orders: cancelledOrders })}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3.5 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#FEE2E2] whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Hapus Semua Batal ({cancelledOrders.length})</span>
+            </button>
+          )}
+
           <ExcelImportModal
             mode="orders"
             testId="import-orders-excel"
             onImported={(msg) => {
-              setFeedbackMsg(msg);
-              window.setTimeout(() => setFeedbackMsg(null), 6000);
+              showFeedback('success', msg, 6000);
             }}
           />
 
@@ -161,19 +256,31 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
 
       {feedbackMsg && (
         <div
-          role="status"
+          role={feedbackMsg.type === 'error' ? 'alert' : 'status'}
           data-testid="orders-feedback-banner"
-          className="flex items-center justify-between gap-3 rounded-xl border border-[#109A58]/30 bg-[#E6F5EE] px-4 py-3 text-xs font-semibold text-[#109A58]"
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-semibold ${
+            feedbackMsg.type === 'error'
+              ? 'border-[#EF4444]/30 bg-[#FEF2F2] text-[#DC2626]'
+              : 'border-[#109A58]/30 bg-[#E6F5EE] text-[#109A58]'
+          }`}
         >
           <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{feedbackMsg}</span>
+            {feedbackMsg.type === 'error' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            )}
+            <span>{feedbackMsg.text}</span>
           </span>
           <button
             type="button"
             onClick={() => setFeedbackMsg(null)}
             aria-label="Tutup pesan status pesanan"
-            className="text-[#109A58] hover:text-[#0D8A4E]"
+            className={
+              feedbackMsg.type === 'error'
+                ? 'text-[#DC2626] hover:text-[#B91C1C]'
+                : 'text-[#109A58] hover:text-[#0D8A4E]'
+            }
           >
             <X className="h-4 w-4" />
           </button>
@@ -266,77 +373,93 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
-                {paginatedOrders.items.map((order) => (
-                  <tr key={order.id} className="hover:bg-[#F4F6F5]/50">
-                    <td className="px-5 py-3.5 font-mono text-xs font-semibold text-[#1A2E26]">
-                      {order.order_number}
-                    </td>
-                    <td className="px-5 py-3.5 text-xs text-[#6B7280] tabular-nums">
-                      {formatDateTime(order.created_at)}
-                    </td>
-                    <td className="px-5 py-3.5 text-xs text-[#1A2E26]">
-                      <span className="font-medium">{order.customer_name || 'Walk-in Guest'}</span>
-                      <span className="ml-1.5 text-[#6B7280]">
-                        · {typeLabel(order.order_type)}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5 text-xs text-[#6B7280]">{order.cashier_name}</td>
-                    <td className="px-5 py-3.5 text-xs text-[#1A2E26]">
-                      {paymentLabel(order.payment_method)}
-                    </td>
-                    <td className="px-5 py-3.5 text-xs font-semibold">
-                      <span
-                        className={
-                          order.status === 'completed'
-                            ? 'text-[#109A58]'
-                            : order.status === 'cancelled'
-                              ? 'text-[#EF4444]'
-                              : 'text-[#F59E0B]'
-                        }
-                      >
-                        {order.status === 'completed'
-                          ? 'Selesai'
-                          : order.status === 'cancelled'
-                            ? 'Dibatalkan'
-                            : 'Draft'}
-                      </span>
-                    </td>
-                    <td
-                      className={`px-5 py-3.5 text-right text-xs font-bold tabular-nums ${
-                        order.status === 'cancelled'
-                          ? 'text-[#9CA3AF] line-through'
-                          : 'text-[#1A2E26]'
-                      }`}
-                    >
-                      {formatRupiah(order.total_amount)}
-                    </td>
-                    <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedOrder(order)}
-                          className="text-xs font-semibold text-[#109A58] hover:underline"
+                {paginatedOrders.items.map((order) => {
+                  const normalizedStatus = normalizeOrderStatus(order.status, order.notes);
+                  const isCancelled = normalizedStatus === 'cancelled';
+                  return (
+                    <tr key={order.id} className="hover:bg-[#F4F6F5]/50">
+                      <td className="px-5 py-3.5 font-mono text-xs font-semibold text-[#1A2E26]">
+                        {order.order_number}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-[#6B7280] tabular-nums">
+                        {formatDateTime(order.created_at)}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-[#1A2E26]">
+                        <span className="font-medium">{order.customer_name || 'Walk-in Guest'}</span>
+                        <span className="ml-1.5 text-[#6B7280]">
+                          · {typeLabel(order.order_type)}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-[#6B7280]">{order.cashier_name}</td>
+                      <td className="px-5 py-3.5 text-xs text-[#1A2E26]">
+                        {paymentLabel(order.payment_method)}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs font-semibold">
+                        <span
+                          className={
+                            normalizedStatus === 'completed'
+                              ? 'text-[#109A58]'
+                              : isCancelled
+                                ? 'text-[#EF4444]'
+                                : 'text-[#F59E0B]'
+                          }
                         >
-                          Lihat Struk
-                        </button>
-                        {userCanCancelOrders && order.status !== 'cancelled' && (
+                          {normalizedStatus === 'completed'
+                            ? 'Selesai'
+                            : isCancelled
+                              ? 'Dibatalkan'
+                              : 'Draft'}
+                        </span>
+                      </td>
+                      <td
+                        className={`px-5 py-3.5 text-right text-xs font-bold tabular-nums ${
+                          isCancelled
+                            ? 'text-[#9CA3AF] line-through'
+                            : 'text-[#1A2E26]'
+                        }`}
+                      >
+                        {formatRupiah(order.total_amount)}
+                      </td>
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3">
                           <button
                             type="button"
-                            data-testid={`cancel-order-btn-${order.id}`}
-                            onClick={() => {
-                              setCancellingOrder(order);
-                              setCancelReason('');
-                            }}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#EF4444] hover:underline"
+                            onClick={() => setSelectedOrder(order)}
+                            className="text-xs font-semibold text-[#109A58] hover:underline"
                           >
-                            <Ban className="h-3 w-3" />
-                            <span>Batalkan</span>
+                            Lihat Struk
                           </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {userCanCancelOrders && !isCancelled && (
+                            <button
+                              type="button"
+                              data-testid={`cancel-order-btn-${order.id}`}
+                              onClick={() => {
+                                setCancellingOrder(order);
+                                setCancelReason('');
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#EF4444] hover:underline"
+                            >
+                              <Ban className="h-3 w-3" />
+                              <span>Batalkan</span>
+                            </button>
+                          )}
+                          {userCanDeleteCancelled && isCancelled && (
+                            <button
+                              type="button"
+                              data-testid={`delete-cancelled-order-btn-${order.id}`}
+                              aria-label={`Hapus pesanan dibatalkan ${order.order_number}`}
+                              onClick={() => setDeleteTarget({ mode: 'single', order })}
+                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#DC2626] hover:bg-[#FEF2F2]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Hapus</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -412,10 +535,23 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
             )}
 
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-              {selectedOrder.status === 'cancelled' ? (
-                <span className="rounded-full bg-[#FEF2F2] px-3 py-1 text-xs font-semibold text-[#DC2626]">
-                  Status: Dibatalkan
-                </span>
+              {isOrderCancelled(selectedOrder) ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-[#FEF2F2] px-3 py-1 text-xs font-semibold text-[#DC2626]">
+                    Status: Dibatalkan
+                  </span>
+                  {userCanDeleteCancelled && (
+                    <button
+                      type="button"
+                      data-testid="modal-delete-cancelled-order-btn"
+                      onClick={() => setDeleteTarget({ mode: 'single', order: selectedOrder })}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#FCA5A5] bg-[#FEF2F2] px-3.5 text-xs font-semibold text-[#DC2626] hover:bg-[#FEE2E2]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Hapus Permanen</span>
+                    </button>
+                  )}
+                </div>
               ) : userCanCancelOrders ? (
                 <button
                   type="button"
@@ -517,6 +653,50 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
           setCancelReason('');
         }}
         onConfirm={handleConfirmCancelOrder}
+      />
+
+      {/* Owner-Only Cancelled Order Permanent Deletion Dialog */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        variant="danger"
+        title={
+          deleteTarget?.mode === 'all'
+            ? `Hapus ${deleteTarget.orders.length} Pesanan Dibatalkan?`
+            : 'Hapus Permanen Pesanan Dibatalkan?'
+        }
+        description={
+          deleteTarget?.mode === 'single' ? (
+            <span>
+              Pesanan dibatalkan{' '}
+              <strong className="font-mono text-[#1A2E26]">
+                {deleteTarget.order.order_number}
+              </strong>{' '}
+              senilai{' '}
+              <strong className="text-[#1A2E26]">
+                {formatRupiah(deleteTarget.order.total_amount)}
+              </strong>{' '}
+              akan dihapus permanen dari daftar pesanan dan database. Tindakan ini tidak dapat
+              dibatalkan.
+            </span>
+          ) : deleteTarget?.mode === 'all' ? (
+            <span>
+              Sebanyak <strong>{deleteTarget.orders.length} pesanan berstatus Dibatalkan</strong>{' '}
+              akan dihapus permanen dari daftar pesanan dan database. Pesanan selesai dan draft
+              tidak akan terpengaruh.
+            </span>
+          ) : null
+        }
+        confirmLabel={
+          deleteTarget?.mode === 'all'
+            ? `Ya, Hapus ${deleteTarget.orders.length} Pesanan Batal`
+            : 'Ya, Hapus Permanen'
+        }
+        cancelLabel="Batal"
+        isBusy={deleteBusy}
+        onCancel={() => {
+          if (!deleteBusy) setDeleteTarget(null);
+        }}
+        onConfirm={handleConfirmDeleteCancelled}
       />
     </div>
   );

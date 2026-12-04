@@ -225,6 +225,25 @@ export function getEffectiveStockUnitPrice(item: PurchaseItemRecord): number {
 }
 
 /**
+ * Returns true when an inventory item uses a fine-grained base HPP unit (ml/gr)
+ * while an incoming purchase line still carries an unconverted container/bulk unit
+ * (e.g. pcs, galon, liter, kg, botol, pack). In this state, overwriting the inventory's
+ * per-ml/gr `last_purchase_price` with the per-container price would inflate stock
+ * valuation and HPP by 1,000x-19,000x.
+ */
+export function isMismatchedUnconvertedUnitForInventory(
+  inventoryUnit: string,
+  line: PurchaseItemRecord
+): boolean {
+  if (hasPurchaseItemConversion(line)) return false;
+  const invUnitNorm = normalizeUnitToken(inventoryUnit);
+  if (invUnitNorm !== 'ml' && invUnitNorm !== 'gr') return false;
+  const lineUnitNorm = normalizeUnitToken(line.unit);
+  if (lineUnitNorm === invUnitNorm) return false;
+  return isContainerOrBulkUnit(lineUnitNorm);
+}
+
+/**
  * Extracts explicit package net size embedded in an item name, e.g.:
  * - "Susu Fresh Milk 1L" -> { size: 1000, unit: 'ml' }
  * - "Air Galon 19L" -> { size: 19000, unit: 'ml' }

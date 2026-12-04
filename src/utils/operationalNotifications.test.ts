@@ -9,6 +9,8 @@ import {
   mergeIncomingOperationalNotifications,
   mergeIncomingRestockRequests,
   normalizeVendorWhatsAppPhone,
+  reconcileRemoteOperationalNotifications,
+  reconcileRemoteRestockRequests,
   shouldAlertDeviceForNotification,
 } from './operationalNotifications';
 
@@ -256,4 +258,103 @@ test('buildVendorOrderMessage and buildVendorWhatsAppUrl generate formatted PO t
 
   const url = buildVendorWhatsAppUrl('0812-8800-1122', msg);
   assert.ok(url?.startsWith('https://wa.me/6281288001122?text='));
+});
+
+test('reconcileRemoteOperationalNotifications removes DB-deleted UUID notifications and blocks stale poll resurrection', () => {
+  const persistedA: AppNotification = {
+    id: '550e8400-e29b-41d4-a716-446655440010',
+    type: 'restock_request',
+    title: 'Permintaan Restock A',
+    message: 'Susu menipis',
+    targetPage: 'purchasing',
+    targetRoles: ['owner'],
+    timestamp: '10:00',
+    createdAt: '2026-12-01T03:00:00.000Z',
+    unread: true,
+  };
+  const persistedB: AppNotification = {
+    id: '550e8400-e29b-41d4-a716-446655440011',
+    type: 'owner_message',
+    title: 'Pesan B',
+    message: 'Cek mesin kopi',
+    targetPage: 'pos',
+    targetRoles: ['owner', 'cashier'],
+    timestamp: '10:05',
+    createdAt: '2026-12-01T03:05:00.000Z',
+    unread: true,
+  };
+  const optimisticLocal: AppNotification = {
+    id: 'ops-notif-1764578500000-zz99',
+    type: 'owner_message',
+    title: 'Draft Lokal',
+    message: 'Belum selesai sync',
+    targetPage: 'pos',
+    targetRoles: ['owner'],
+    timestamp: '10:06',
+    createdAt: '2026-12-01T03:06:00.000Z',
+    unread: true,
+  };
+
+  // Remote deleted persistedA (only persistedB returned), and persistedB is in local deletedIds (in-flight delete)
+  const { merged } = reconcileRemoteOperationalNotifications(
+    [persistedA, persistedB, optimisticLocal],
+    [persistedB],
+    { deletedIds: new Set([persistedB.id]) }
+  );
+
+  // persistedA removed because absent in remote; persistedB blocked by deletedIds; optimisticLocal kept
+  assert.deepEqual(
+    merged.map((n) => n.id),
+    [optimisticLocal.id]
+  );
+
+  // When remote returns empty array [], all persisted UUID rows are cleared cleanly
+  const cleared = reconcileRemoteOperationalNotifications([persistedA, persistedB], []);
+  assert.equal(cleared.merged.length, 0);
+});
+
+test('reconcileRemoteRestockRequests propagates remote deletions and suppresses stale poll resurrection', () => {
+  const reqA: RestockRequestRecord = {
+    id: '660e8400-e29b-41d4-a716-446655440020',
+    inventory_item_id: 'inv-1',
+    item_name: 'Susu Fresh Milk',
+    unit: 'ml',
+    current_stock: 500,
+    requested_quantity: 5000,
+    urgency: 'urgent',
+    requested_by_id: 'emp-1',
+    requested_by_name: 'Kasir Rina',
+    requested_by_role: 'cashier',
+    status: 'pending',
+    created_at: '2026-12-01T03:00:00.000Z',
+    updated_at: '2026-12-01T03:00:00.000Z',
+  };
+  const reqB: RestockRequestRecord = {
+    ...reqA,
+    id: '660e8400-e29b-41d4-a716-446655440021',
+    item_name: 'Cup 16oz',
+    unit: 'pcs',
+    created_at: '2026-12-01T03:05:00.000Z',
+    updated_at: '2026-12-01T03:05:00.000Z',
+  };
+  const localDraft: RestockRequestRecord = {
+    ...reqA,
+    id: 'req-1764578600000-ab12',
+    item_name: 'Sirup Vanilla',
+    created_at: '2026-12-01T03:06:00.000Z',
+    updated_at: '2026-12-01T03:06:00.000Z',
+  };
+
+  // Remote deleted reqA; reqB was just deleted locally; localDraft hasn't synced yet
+  const reconciled = reconcileRemoteRestockRequests([reqA, reqB, localDraft], [reqB], {
+    deletedIds: new Set([reqB.id]),
+  });
+  assert.deepEqual(
+    reconciled.map((r) => r.id),
+    [localDraft.id]
+  );
+
+  // Remote empty snapshot removes all previously synced restock cards
+  const emptied = reconcileRemoteRestockRequests([reqA, reqB], []);
+  assert.equal(emptied.length, 0);
 });

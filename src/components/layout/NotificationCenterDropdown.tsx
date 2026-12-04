@@ -11,6 +11,7 @@ import {
   PackagePlus,
   Send,
   ShoppingBag,
+  Trash2,
   Truck,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -50,6 +51,8 @@ export function NotificationCenterDropdown({
     updateRestockRequestStatus,
     markNotificationRead,
     markAllNotificationsRead,
+    deleteNotification,
+    deleteAllNotifications,
   } = useStore();
 
   const [mode, setMode] = useState<PanelMode>('feed');
@@ -57,7 +60,13 @@ export function NotificationCenterDropdown({
   const [permission, setPermission] = useState<NotificationPermissionState>(() =>
     getBrowserNotificationPermission()
   );
-  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null);
+  const [isDeletingAll, setIsDeletingAll] = useState(false);
 
   // Owner -> Cashier message draft
   const [msgTarget, setMsgTarget] = useState<'cashier' | 'manager' | 'all'>('cashier');
@@ -109,9 +118,15 @@ export function NotificationCenterDropdown({
         playSound: true,
         fromUserGesture: true,
       });
-      setActionFeedback('Notifikasi perangkat berhasil diaktifkan.');
+      setActionFeedback({
+        type: 'success',
+        text: 'Notifikasi perangkat berhasil diaktifkan.',
+      });
     } else if (next === 'denied') {
-      setActionFeedback('Izin notifikasi ditolak browser. Aktifkan melalui pengaturan situs browser.');
+      setActionFeedback({
+        type: 'error',
+        text: 'Izin notifikasi ditolak browser. Aktifkan melalui pengaturan situs browser.',
+      });
     }
   };
 
@@ -138,7 +153,10 @@ export function NotificationCenterDropdown({
     setMsgTitle('');
     setMsgBody('');
     setMode('feed');
-    setActionFeedback('Pesan berhasil dikirim ke perangkat penerima.');
+    setActionFeedback({
+      type: 'success',
+      text: 'Pesan berhasil dikirim ke perangkat penerima.',
+    });
     window.setTimeout(() => setActionFeedback(null), 4000);
   };
 
@@ -157,7 +175,10 @@ export function NotificationCenterDropdown({
     });
     setRestockNote('');
     setMode('feed');
-    setActionFeedback('Permintaan restock berhasil dikirim ke perangkat Owner & Manager.');
+    setActionFeedback({
+      type: 'success',
+      text: 'Permintaan restock berhasil dikirim ke perangkat Owner & Manager.',
+    });
     window.setTimeout(() => setActionFeedback(null), 4000);
   };
 
@@ -168,6 +189,47 @@ export function NotificationCenterDropdown({
       onClose();
     } else if (notif.type === 'low_stock') {
       setMode('request_restock');
+    }
+  };
+
+  const handleDeleteSingleNotification = async (notif: AppNotification) => {
+    if (deletingNotifId || isDeletingAll) return;
+    setDeletingNotifId(notif.id);
+    const res = await deleteNotification(notif.id);
+    setDeletingNotifId(null);
+    if (!res.ok) {
+      setActionFeedback({
+        type: 'error',
+        text: res.error ?? 'Gagal menghapus notifikasi dari database.',
+      });
+    } else {
+      setActionFeedback({
+        type: 'success',
+        text: 'Notifikasi dihapus dari tampilan & database.',
+      });
+      window.setTimeout(() => setActionFeedback(null), 3000);
+    }
+  };
+
+  const handleConfirmDeleteAllNotifications = async () => {
+    if (isDeletingAll || filteredNotifications.length === 0) return;
+    setIsDeletingAll(true);
+    const targetIds =
+      feedFilter === 'all' ? undefined : filteredNotifications.map((n) => n.id);
+    const res = await deleteAllNotifications(user.role, targetIds);
+    setIsDeletingAll(false);
+    setConfirmClearAll(false);
+    if (!res.ok) {
+      setActionFeedback({
+        type: 'error',
+        text: res.error ?? 'Gagal menghapus kumpulan notifikasi dari database.',
+      });
+    } else if (res.deletedCount > 0) {
+      setActionFeedback({
+        type: 'success',
+        text: `${res.deletedCount} notifikasi berhasil dihapus dari tampilan & database.`,
+      });
+      window.setTimeout(() => setActionFeedback(null), 3500);
     }
   };
 
@@ -222,16 +284,31 @@ export function NotificationCenterDropdown({
               {unreadCount} belum dibaca · {roleNotifications.length} total
             </p>
           </div>
-          {unreadCount > 0 && (
-            <button
-              type="button"
-              onClick={() => markAllNotificationsRead(user.role)}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[#109A58] hover:bg-[#E6F5EE]"
-            >
-              <CheckCheck className="h-3.5 w-3.5" />
-              <span>Tandai dibaca</span>
-            </button>
-          )}
+          <div className="flex items-center gap-1">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={() => markAllNotificationsRead(user.role)}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[#109A58] hover:bg-[#E6F5EE] whitespace-nowrap"
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+                <span>Tandai dibaca</span>
+              </button>
+            )}
+            {mode === 'feed' && filteredNotifications.length > 0 && (
+              <button
+                type="button"
+                data-testid="notif-delete-all-btn"
+                aria-label="Hapus semua notifikasi"
+                disabled={isDeletingAll}
+                onClick={() => setConfirmClearAll((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[#DC2626] hover:bg-[#FEF2F2] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Hapus semua</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Browser/PWA Push Permission Strip */}
@@ -324,10 +401,47 @@ export function NotificationCenterDropdown({
 
       {actionFeedback && (
         <div
-          role="status"
-          className="mx-3 mt-2.5 rounded-xl border border-[#109A58]/30 bg-[#E6F5EE] px-3 py-2 text-[11px] font-semibold text-[#109A58]"
+          role={actionFeedback.type === 'error' ? 'alert' : 'status'}
+          className={`mx-3 mt-2.5 rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+            actionFeedback.type === 'error'
+              ? 'border-[#EF4444]/35 bg-[#FEF2F2] text-[#B91C1C]'
+              : 'border-[#109A58]/30 bg-[#E6F5EE] text-[#109A58]'
+          }`}
         >
-          {actionFeedback}
+          {actionFeedback.text}
+        </div>
+      )}
+
+      {mode === 'feed' && confirmClearAll && filteredNotifications.length > 0 && (
+        <div
+          role="region"
+          aria-label="Konfirmasi hapus semua notifikasi"
+          data-testid="notif-delete-all-confirm"
+          className="mx-3 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EF4444]/35 bg-[#FEF2F2] px-3 py-2"
+        >
+          <p className="text-[11px] font-medium text-[#991B1B]">
+            Hapus <strong>{filteredNotifications.length} notifikasi</strong> dari tampilan &amp;
+            database?
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isDeletingAll}
+              onClick={() => setConfirmClearAll(false)}
+              className="rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B7280] hover:text-[#1A2E26]"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              data-testid="notif-confirm-delete-all-btn"
+              disabled={isDeletingAll}
+              onClick={() => void handleConfirmDeleteAllNotifications()}
+              className="rounded-lg bg-[#DC2626] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
+            >
+              {isDeletingAll ? 'Menghapus...' : 'Ya, Hapus'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -346,7 +460,10 @@ export function NotificationCenterDropdown({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setFeedFilter(tab.id)}
+                onClick={() => {
+                  setFeedFilter(tab.id);
+                  setConfirmClearAll(false);
+                }}
                 className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
                   feedFilter === tab.id
                     ? 'bg-[#1A2E26] text-white'
@@ -374,38 +491,52 @@ export function NotificationCenterDropdown({
                 return (
                   <div
                     key={notif.id}
+                    data-testid={`notif-item-${notif.id}`}
                     className={`px-3 py-3 transition-colors ${
                       notif.unread ? 'bg-[#F4FBF7]/70' : 'bg-white'
                     } hover:bg-[#F4F6F5]`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => handleClickNotif(notif)}
-                      className="flex w-full items-start gap-3 text-left"
-                    >
-                      <div
-                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${style.bg}`}
+                    <div className="flex items-start gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleClickNotif(notif)}
+                        className="flex min-w-0 flex-1 items-start gap-3 text-left"
                       >
-                        {style.icon}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="text-xs font-semibold text-[#1A2E26]">{notif.title}</p>
-                          <span className="shrink-0 text-[10px] text-[#6B7280]">
-                            {notif.timestamp}
-                          </span>
+                        <div
+                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${style.bg}`}
+                        >
+                          {style.icon}
                         </div>
-                        <p className="mt-0.5 text-xs leading-relaxed text-[#6B7280]">
-                          {notif.message}
-                        </p>
-                      </div>
-                      {notif.unread && (
-                        <span
-                          aria-label="Belum dibaca"
-                          className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[#109A58]"
-                        />
-                      )}
-                    </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-xs font-semibold text-[#1A2E26]">{notif.title}</p>
+                            <span className="shrink-0 text-[10px] text-[#6B7280]">
+                              {notif.timestamp}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs leading-relaxed text-[#6B7280]">
+                            {notif.message}
+                          </p>
+                        </div>
+                        {notif.unread && (
+                          <span
+                            aria-label="Belum dibaca"
+                            className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[#109A58]"
+                          />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`notif-delete-item-${notif.id}`}
+                        aria-label={`Hapus notifikasi ${notif.title}`}
+                        title="Hapus notifikasi"
+                        disabled={deletingNotifId === notif.id || isDeletingAll}
+                        onClick={() => void handleDeleteSingleNotification(notif)}
+                        className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#9CA3AF] transition-colors hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
 
                     {/* Owner / Manager quick action on Cashier Restock Request */}
                     {isOwnerOrManager && linkedReq && linkedReq.status === 'pending' && (

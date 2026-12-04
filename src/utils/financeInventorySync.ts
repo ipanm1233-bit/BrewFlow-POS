@@ -13,6 +13,7 @@ import {
   getEffectiveStockQuantity,
   getEffectiveStockUnit,
   getEffectiveStockUnitPrice,
+  isMismatchedUnconvertedUnitForInventory,
 } from './purchaseUnitConversion';
 
 export interface UnlinkedInventoryPurchaseSummary {
@@ -254,7 +255,14 @@ export function reconcilePurchasesToInventory(
       if (targetItem) {
         targetItem.current_stock = Number((targetItem.current_stock + qty).toFixed(2));
         const targetTs = new Date(targetItem.updated_at).getTime() || 0;
-        if (unitPrice > 0 && (purchaseTs >= targetTs || targetItem.last_purchase_price <= 0)) {
+        const skipPriceOverwrite =
+          targetItem.last_purchase_price > 0 &&
+          isMismatchedUnconvertedUnitForInventory(targetItem.unit, line);
+        if (
+          !skipPriceOverwrite &&
+          unitPrice > 0 &&
+          (purchaseTs >= targetTs || targetItem.last_purchase_price <= 0)
+        ) {
           targetItem.last_purchase_price = Number(unitPrice.toFixed(2));
         }
         if (purchaseTs >= targetTs) {

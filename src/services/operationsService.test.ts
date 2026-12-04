@@ -292,4 +292,20 @@ test('buildStoreSettingsSupabasePayload constructs 3-tier fallback payloads with
   assert.equal(fallbackHours.fullPayload.whatsapp_periodic_recap_hours, 5);
 });
 
+test('applyPurchaseToInventory preserves ml/gr HPP price when unconverted pcs/package purchase arrives', () => {
+  const unconvertedMilkLine: PurchaseItemRecord[] = [
+    {
+      inventory_item_id: 'inv-milk', // seedInventory has unit: 'ml', last_purchase_price: 22
+      item_name: 'Susu Fresh Milk',
+      unit: 'pcs', // container unit without stock_conversion_factor
+      quantity: 12,
+      unit_price: 20000, // Rp 20.000 per liter carton, NOT per ml!
+    },
+  ];
+  const after = applyPurchaseToInventory(seedInventory, unconvertedMilkLine, '2026-11-26T11:00:00Z');
+  const milk = after.find((i) => i.id === 'inv-milk');
+  assert.equal(milk?.last_purchase_price, 22); // Must NOT become 20000 Rp/ml!
+});
+
+
 

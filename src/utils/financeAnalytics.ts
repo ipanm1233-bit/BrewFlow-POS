@@ -6,10 +6,16 @@ import type {
   InventoryItem,
   MenuItem,
   OrderRecord,
+  PurchaseItemRecord,
   PurchaseRecord,
 } from '../types';
 import { getExpenseCategory, getExpenseCategoryLabel } from './expenseCategories';
 import { calculateMenuHpp } from './posCalculations';
+import {
+  getEffectiveStockQuantity,
+  getPurchaseLineNetTotal,
+  isMismatchedUnconvertedUnitForInventory,
+} from './purchaseUnitConversion';
 
 export interface FinanceIncomeCategoryDef {
   id: FinanceIncomeCategoryId;
@@ -109,6 +115,53 @@ export function isTimestampInFinancePeriod(iso: string, filter: FinancePeriodFil
   return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth();
 }
 
+const CANCELLED_STATUS_TOKENS = new Set([
+  'cancelled',
+  'canceled',
+  'void',
+  'voided',
+  'batal',
+  'dibatalkan',
+  'refunded',
+  'refund',
+]);
+
+const CANCELLED_NOTE_PATTERN = /\[DIBATALKAN\b|\bdibatalkan\s+oleh\b/i;
+
+/**
+ * Normalizes raw order status (including legacy DB rows where cancellation was only stamped
+ * into `notes` as `[DIBATALKAN oleh ...]`, or imported casing/Indonesian labels) into
+ * strict `'completed' | 'draft' | 'cancelled'`.
+ */
+export function normalizeOrderStatus(
+  rawStatus?: string | null,
+  notes?: string | null
+): 'draft' | 'completed' | 'cancelled' {
+  const token = String(rawStatus ?? '').trim().toLowerCase();
+  if (CANCELLED_STATUS_TOKENS.has(token)) {
+    return 'cancelled';
+  }
+  if (notes && CANCELLED_NOTE_PATTERN.test(notes)) {
+    return 'cancelled';
+  }
+  if (token === 'draft' || token === 'pending') {
+    return 'draft';
+  }
+  return 'completed';
+}
+
+export function isOrderCancelled(
+  order: Pick<OrderRecord, 'status' | 'notes'>
+): boolean {
+  return normalizeOrderStatus(order.status, order.notes) === 'cancelled';
+}
+
+export function isOrderRevenueEligible(
+  order: Pick<OrderRecord, 'status' | 'notes'>
+): boolean {
+  return normalizeOrderStatus(order.status, order.notes) === 'completed';
+}
+
 export interface UnifiedIncomeRow {
   id: string;
   sourceType: 'pos_auto' | 'manual';
@@ -169,7 +222,8 @@ export interface FinanceDashboardMetrics {
   /** Net Cash Flow: Total Pemasukan (Kasir + Non-Penjualan + Modal/Investor) - Total Pengeluaran */
   netCashFlow: number;
 
-  // Valuasi Aset & Stok Real-Time (Integrated from Inventori)
+  // Valuasi Aset & Stok (Anchored to Data Keuangan purchases when available, fallback to Inventori)
+  valuationSource: 'finance_purchases' | 'inventory_fallback';
   totalAssetValue: number;
   assetSkuCount: number;
   totalRawMaterialValue: number;
@@ -186,6 +240,194 @@ export interface FinanceDashboardMetrics {
   incomeByPaymentMethod: Record<string, number>;
 }
 
+export interface FinanceGroundedValuationSummary {
+  valuationSource: 'finance_purchases' | 'inventory_fallback';
+  totalAssetValue: number;
+  assetSkuCount: number;
+  totalRawMaterialValue: number;
+  rawMaterialSkuCount: number;
+  totalPackagingValue: number;
+  packagingSkuCount: number;
+  totalOperationalStockValue: number;
+  operationalSkuCount: number;
+  totalInventoryValuation: number;
+  lowStockSkuCount: number;
+}
+
+/**
+ * Pure helper: computes a safe Rupiah valuation for a single inventory row without
+ * inflating by 1,000x-19,000x when `current_stock` is in ml/gr while `last_purchase_price`
+ * still holds a per-container/per-invoice price.
+ */
+export function computeSafeInventoryItemValuation(
+  item: InventoryItem,
+  purchases: PurchaseRecord[] = []
+): number {
+  const lowerName = item.name.trim().toLowerCase();
+  const matchedLines: PurchaseItemRecord[] = [];
+
+  for (const purchase of purchases) {
+    for (const line of purchase.items) {
+      const sameId = Boolean(line.inventory_item_id && line.inventory_item_id === item.id);
+      const sameName = Boolean(
+        !line.inventory_item_id && line.item_name.trim().toLowerCase() === lowerName
+      );
+      if (sameId || sameName) {
+        matchedLines.push(line);
+      }
+    }
+  }
+
+  if (matchedLines.length > 0) {
+    let totalFinanceCost = 0;
+    let totalFinanceStockQty = 0;
+    let hasMismatchedUnit = false;
+
+    for (const line of matchedLines) {
+      totalFinanceCost += getPurchaseLineNetTotal(line);
+      totalFinanceStockQty += getEffectiveStockQuantity(line);
+      if (isMismatchedUnconvertedUnitForInventory(item.unit, line)) {
+        hasMismatchedUnit = true;
+      }
+    }
+
+    if (item.category_type === 'asset' || hasMismatchedUnit) {
+      return Math.round(Math.max(0, totalFinanceCost));
+    }
+
+    if (totalFinanceStockQty > 0 && totalFinanceCost > 0) {
+      const weightedUnitCost = totalFinanceCost / totalFinanceStockQty;
+      const safeStock = Math.max(0, Number(item.current_stock) || 0);
+      return Math.round(safeStock * weightedUnitCost);
+    }
+
+    return Math.round(Math.max(0, totalFinanceCost));
+  }
+
+  return Math.round(
+    Math.max(0, Number(item.current_stock) || 0) *
+      Math.max(0, Number(item.last_purchase_price) || 0)
+  );
+}
+
+/**
+ * Pure helper: computes Total Aset & Stok grounded directly in actual Data Keuangan
+ * (`purchases` cumulative all-time `total_cost` per stock/asset category) whenever
+ * Finance contains at least one Aset / Bahan Baku / Kemasan purchase.
+ *
+ * This guarantees Total Aset & Stok always matches recorded financial spending rather
+ * than multiplying `current_stock (ml/gr) × last_purchase_price (Rp/kemasan)`.
+ * Falls back cleanly to inventory snapshot valuation only when no Finance stock/asset
+ * purchases exist yet.
+ */
+export function calculateFinanceGroundedValuation(
+  purchases: PurchaseRecord[],
+  inventory: InventoryItem[]
+): FinanceGroundedValuationSummary {
+  let lowStockSkuCount = 0;
+  for (const item of inventory) {
+    if (item.category_type !== 'asset' && item.current_stock <= item.min_stock_threshold) {
+      lowStockSkuCount += 1;
+    }
+  }
+
+  let finAssetVal = 0;
+  let finAssetTxCount = 0;
+  let finRawVal = 0;
+  let finRawTxCount = 0;
+  let finPackVal = 0;
+  let finPackTxCount = 0;
+
+  for (const p of purchases) {
+    const cost = Math.max(0, Number(p.total_cost) || 0);
+    const catDef = getExpenseCategory(p.expense_category);
+    if (catDef.id === 'pembelian_asset') {
+      finAssetVal += cost;
+      finAssetTxCount += 1;
+    } else if (catDef.id === 'pembelian_bahan_baku') {
+      finRawVal += cost;
+      finRawTxCount += 1;
+    } else if (catDef.id === 'kemasan_perlengkapan') {
+      finPackVal += cost;
+      finPackTxCount += 1;
+    } else if (catDef.group === 'stock_asset') {
+      finRawVal += cost;
+      finRawTxCount += 1;
+    }
+  }
+
+  const hasFinanceStockOrAssetPurchases =
+    finAssetTxCount + finRawTxCount + finPackTxCount > 0;
+
+  if (hasFinanceStockOrAssetPurchases) {
+    const totalAssetValue = Math.round(finAssetVal);
+    const totalRawMaterialValue = Math.round(finRawVal);
+    const totalPackagingValue = Math.round(finPackVal);
+    const totalOperationalStockValue = 0;
+    return {
+      valuationSource: 'finance_purchases',
+      totalAssetValue,
+      assetSkuCount: finAssetTxCount,
+      totalRawMaterialValue,
+      rawMaterialSkuCount: finRawTxCount,
+      totalPackagingValue,
+      packagingSkuCount: finPackTxCount,
+      totalOperationalStockValue,
+      operationalSkuCount: 0,
+      totalInventoryValuation:
+        totalAssetValue + totalRawMaterialValue + totalPackagingValue + totalOperationalStockValue,
+      lowStockSkuCount,
+    };
+  }
+
+  let totalAssetValue = 0;
+  let assetSkuCount = 0;
+  let totalRawMaterialValue = 0;
+  let rawMaterialSkuCount = 0;
+  let totalPackagingValue = 0;
+  let packagingSkuCount = 0;
+  let totalOperationalStockValue = 0;
+  let operationalSkuCount = 0;
+
+  for (const item of inventory) {
+    const val = computeSafeInventoryItemValuation(item, purchases);
+    switch (item.category_type) {
+      case 'asset':
+        totalAssetValue += val;
+        assetSkuCount += 1;
+        break;
+      case 'raw_material':
+        totalRawMaterialValue += val;
+        rawMaterialSkuCount += 1;
+        break;
+      case 'packaging':
+        totalPackagingValue += val;
+        packagingSkuCount += 1;
+        break;
+      case 'operational':
+        totalOperationalStockValue += val;
+        operationalSkuCount += 1;
+        break;
+    }
+  }
+
+  return {
+    valuationSource: 'inventory_fallback',
+    totalAssetValue: Math.round(totalAssetValue),
+    assetSkuCount,
+    totalRawMaterialValue: Math.round(totalRawMaterialValue),
+    rawMaterialSkuCount,
+    totalPackagingValue: Math.round(totalPackagingValue),
+    packagingSkuCount,
+    totalOperationalStockValue: Math.round(totalOperationalStockValue),
+    operationalSkuCount,
+    totalInventoryValuation: Math.round(
+      totalAssetValue + totalRawMaterialValue + totalPackagingValue + totalOperationalStockValue
+    ),
+    lowStockSkuCount,
+  };
+}
+
 export function calculateFinanceDashboardMetrics(params: {
   orders: OrderRecord[];
   purchases: PurchaseRecord[];
@@ -198,15 +440,25 @@ export function calculateFinanceDashboardMetrics(params: {
   const filter: FinancePeriodFilter = params.periodFilter ?? { preset: 'month' };
   const allowances = params.employeeAllowances ?? [];
 
+  const cancelledOrderNumbers = new Set(
+    params.orders
+      .filter((o) => isOrderCancelled(o))
+      .map((o) => o.order_number.trim().toUpperCase())
+      .filter(Boolean)
+  );
+
   const completedOrders = params.orders.filter(
-    (o) => o.status === 'completed' && isTimestampInFinancePeriod(o.created_at, filter)
+    (o) => isOrderRevenueEligible(o) && isTimestampInFinancePeriod(o.created_at, filter)
   );
   const periodPurchases = params.purchases.filter((p) =>
     isTimestampInFinancePeriod(p.purchase_date, filter)
   );
-  const periodIncomes = params.financeIncomes.filter((inc) =>
-    isTimestampInFinancePeriod(inc.income_date, filter)
-  );
+  const periodIncomes = params.financeIncomes.filter((inc) => {
+    if (!isTimestampInFinancePeriod(inc.income_date, filter)) return false;
+    const refKey = (inc.reference_number ?? '').trim().toUpperCase();
+    if (refKey && cancelledOrderNumbers.has(refKey)) return false;
+    return true;
+  });
   const periodAllowances = allowances.filter((a) =>
     isTimestampInFinancePeriod(a.consumed_at, filter)
   );
@@ -360,47 +612,8 @@ export function calculateFinanceDashboardMetrics(params: {
   // Net Cash Flow (Arus Kas Bersih): Total Kas Masuk - Total Kas Keluar
   const netCashFlow = Math.round(totalCashInflow - totalCashOutflow);
 
-  // Real-time Inventory & Asset Valuations (always current snapshot from Inventori)
-  let totalAssetValue = 0;
-  let assetSkuCount = 0;
-  let totalRawMaterialValue = 0;
-  let rawMaterialSkuCount = 0;
-  let totalPackagingValue = 0;
-  let packagingSkuCount = 0;
-  let totalOperationalStockValue = 0;
-  let operationalSkuCount = 0;
-  let lowStockSkuCount = 0;
-
-  for (const item of params.inventory) {
-    const val =
-      Math.max(0, Number(item.current_stock) || 0) *
-      Math.max(0, Number(item.last_purchase_price) || 0);
-    if (item.category_type !== 'asset' && item.current_stock <= item.min_stock_threshold) {
-      lowStockSkuCount += 1;
-    }
-    switch (item.category_type) {
-      case 'asset':
-        totalAssetValue += val;
-        assetSkuCount += 1;
-        break;
-      case 'raw_material':
-        totalRawMaterialValue += val;
-        rawMaterialSkuCount += 1;
-        break;
-      case 'packaging':
-        totalPackagingValue += val;
-        packagingSkuCount += 1;
-        break;
-      case 'operational':
-        totalOperationalStockValue += val;
-        operationalSkuCount += 1;
-        break;
-    }
-  }
-
-  const totalInventoryValuation = Math.round(
-    totalAssetValue + totalRawMaterialValue + totalPackagingValue + totalOperationalStockValue
-  );
+  // Finance-grounded Aset & Stok Valuation (all-time cumulative Data Keuangan)
+  const valuation = calculateFinanceGroundedValuation(params.purchases, params.inventory);
 
   const expenseBreakdown = Array.from(breakdownMap.values()).sort((a, b) => b.total - a.total);
 
@@ -430,16 +643,17 @@ export function calculateFinanceDashboardMetrics(params: {
     employeeAllowanceHpp,
     operatingNetProfit,
     netCashFlow,
-    totalAssetValue: Math.round(totalAssetValue),
-    assetSkuCount,
-    totalRawMaterialValue: Math.round(totalRawMaterialValue),
-    rawMaterialSkuCount,
-    totalPackagingValue: Math.round(totalPackagingValue),
-    packagingSkuCount,
-    totalOperationalStockValue: Math.round(totalOperationalStockValue),
-    operationalSkuCount,
-    totalInventoryValuation,
-    lowStockSkuCount,
+    valuationSource: valuation.valuationSource,
+    totalAssetValue: valuation.totalAssetValue,
+    assetSkuCount: valuation.assetSkuCount,
+    totalRawMaterialValue: valuation.totalRawMaterialValue,
+    rawMaterialSkuCount: valuation.rawMaterialSkuCount,
+    totalPackagingValue: valuation.totalPackagingValue,
+    packagingSkuCount: valuation.packagingSkuCount,
+    totalOperationalStockValue: valuation.totalOperationalStockValue,
+    operationalSkuCount: valuation.operationalSkuCount,
+    totalInventoryValuation: valuation.totalInventoryValuation,
+    lowStockSkuCount: valuation.lowStockSkuCount,
     expenseBreakdown,
     incomeByPaymentMethod,
   };
@@ -453,8 +667,15 @@ export function buildUnifiedIncomeLedger(params: {
   const filter = params.periodFilter ?? { preset: 'all' };
   const rows: UnifiedIncomeRow[] = [];
 
+  const cancelledOrderNumbers = new Set(
+    params.orders
+      .filter((o) => isOrderCancelled(o))
+      .map((o) => o.order_number.trim().toUpperCase())
+      .filter(Boolean)
+  );
+
   for (const order of params.orders) {
-    if (order.status !== 'completed') continue;
+    if (!isOrderRevenueEligible(order)) continue;
     if (!isTimestampInFinancePeriod(order.created_at, filter)) continue;
     const orderTotal = Math.max(0, Number(order.total_amount) || 0);
     if (orderTotal <= 0) continue;
@@ -483,6 +704,8 @@ export function buildUnifiedIncomeLedger(params: {
 
   for (const inc of params.financeIncomes) {
     if (!isTimestampInFinancePeriod(inc.income_date, filter)) continue;
+    const refKey = (inc.reference_number ?? '').trim().toUpperCase();
+    if (refKey && cancelledOrderNumbers.has(refKey)) continue;
     const methodLabel =
       inc.payment_method === 'cash'
         ? 'Tunai'

@@ -21,6 +21,7 @@ import {
   buildUnifiedIncomeLedger,
   FINANCE_INCOME_CATEGORIES,
   getFinanceIncomeCategory,
+  isOrderCancelled,
   type UnifiedIncomeRow,
 } from '../../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../../utils/format';
@@ -110,6 +111,11 @@ export function FinanceIncomeSection({
   );
 
   const selectedCategoryDef = useMemo(() => getFinanceIncomeCategory(category), [category]);
+
+  const cancelledOrdersCount = useMemo(
+    () => orders.filter((o) => isOrderCancelled(o)).length,
+    [orders]
+  );
 
   const unifiedLedger = useMemo(
     () =>
@@ -234,8 +240,9 @@ export function FinanceIncomeSection({
           <p className="mt-1.5 text-xl font-bold text-[#109A58] tabular-nums">
             {formatRupiah(summary.posTotal)}
           </p>
-          <p className="mt-1 text-[11px] text-[#065F46]/80">
+          <p className="mt-1 text-[11px] text-[#065F46]/80" data-testid="income-pos-subtext">
             {summary.posCount} pesanan selesai masuk otomatis
+            {cancelledOrdersCount > 0 && ` · ${cancelledOrdersCount} pesanan batal dikecualikan`}
           </p>
         </div>
 

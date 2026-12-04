@@ -132,7 +132,10 @@ import {
   reconcilePurchasesToInventory,
   type UnlinkedInventoryPurchaseSummary,
 } from '../utils/financeInventorySync';
-import { getFinanceIncomeCategoryLabel } from '../utils/financeAnalytics';
+import {
+  getFinanceIncomeCategoryLabel,
+  isOrderCancelled,
+} from '../utils/financeAnalytics';
 import {
   DEFAULT_MEMBERSHIP_PROGRAM,
   isNewMemberPromoEligible,
@@ -209,13 +212,19 @@ import {
 } from '../lib/supabase';
 import {
   canCancelOrders,
+  canDeleteCancelledOrders,
   canDeleteFinanceRecords,
   canEditFinanceRecords,
 } from '../utils/rbac';
 import {
   cancelOrderInSupabase,
+  deleteOperationalNotificationFromSupabase,
+  deleteOperationalNotificationsBulkFromSupabase,
   deleteOrderFromSupabase,
+  deleteOrdersBulkFromSupabase,
   deletePettyCashTransactionFromSupabase,
+  deleteRestockRequestFromSupabase,
+  deleteRestockRequestsBulkFromSupabase,
   deleteStoreVideoFromSupabase,
   deleteVendorFromSupabase,
   deleteVoucherFromSupabase,
@@ -250,6 +259,8 @@ import {
 import {
   mergeIncomingOperationalNotifications,
   mergeIncomingRestockRequests,
+  reconcileRemoteOperationalNotifications,
+  reconcileRemoteRestockRequests,
 } from '../utils/operationalNotifications';
 import { evaluateVoucherOnCart, normalizeVoucherCode } from '../utils/vouchers';
 import {
@@ -411,6 +422,10 @@ interface StoreContextValue {
     handledByName: string,
     handledByRole?: UserRole
   ) => void;
+  deleteRestockRequest: (requestId: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteAllRestockRequests: (
+    requestIds?: string[]
+  ) => Promise<{ ok: boolean; error?: string; deletedCount: number }>;
   sendOperationalMessage: (input: {
     title: string;
     message: string;
@@ -423,6 +438,11 @@ interface StoreContextValue {
   isLocallyDispatchedNotification: (notificationId: string) => boolean;
   markNotificationRead: (notificationId: string) => void;
   markAllNotificationsRead: (role: UserRole) => void;
+  deleteNotification: (notificationId: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteAllNotifications: (
+    role: UserRole,
+    notificationIds?: string[]
+  ) => Promise<{ ok: boolean; error?: string; deletedCount: number }>;
   addVoucher: (input: Omit<VoucherRecord, 'id' | 'used_count' | 'created_at'>) => Promise<{ ok: boolean; voucher?: VoucherRecord; error?: string }>;
   addVoucherBatch: (
     codes: string[],
@@ -458,6 +478,16 @@ interface StoreContextValue {
     notes?: string;
   }) => { ok: boolean; shift?: CashierShiftRecord; error?: string };
   deleteDraftOrder: (orderId: string) => void;
+  deleteCancelledOrder: (input: {
+    orderId: string;
+    deletedByName: string;
+    deletedByRole: UserRole;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  deleteAllCancelledOrders: (input: {
+    orderIds?: string[];
+    deletedByName: string;
+    deletedByRole: UserRole;
+  }) => Promise<{ ok: boolean; error?: string; deletedCount: number }>;
   cancelOrder: (input: {
     orderId: string;
     reason?: string;
@@ -890,6 +920,7 @@ function loadInitialVouchers(): VoucherRecord[] {
 const VENDORS_STORAGE_KEY = 'brewflow_vendors_v1';
 const RESTOCK_REQUESTS_STORAGE_KEY = 'brewflow_restock_requests_v1';
 const OPS_NOTIFICATIONS_STORAGE_KEY = 'brewflow_ops_notifications_v1';
+const DISMISSED_AUTO_NOTIFS_STORAGE_KEY = 'brewflow_dismissed_auto_notifs_v1';
 const EMPLOYEE_ALLOWANCES_STORAGE_KEY = 'brewflow_employee_allowances_v1';
 const EMPLOYEE_ALLOWANCE_QUOTAS_STORAGE_KEY = 'brewflow_employee_allowance_quotas_v1';
 const MENU_BUNDLES_STORAGE_KEY = 'brewflow_menu_bundles_v1';
@@ -1213,6 +1244,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     loadInitialOpsNotifications
   );
   const [readAutoNotifIds, setReadAutoNotifIds] = useState<Set<string>>(() => new Set());
+  const [dismissedAutoNotifIds, setDismissedAutoNotifIds] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem(DISMISSED_AUTO_NOTIFS_STORAGE_KEY);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.map((id) => String(id))) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
   const [purchases, setPurchases] = useState<PurchaseRecord[]>(() =>
     applyPurchaseMeta(INITIAL_PURCHASES)
   );
@@ -1283,6 +1324,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const persistDismissedAutoNotifs = useCallback((next: Set<string>) => {
+    try {
+      window.localStorage.setItem(
+        DISMISSED_AUTO_NOTIFS_STORAGE_KEY,
+        JSON.stringify(Array.from(next))
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
   const persistCashierShifts = useCallback((next: CashierShiftRecord[]) => {
     try {
       window.localStorage.setItem(CASHIER_SHIFTS_STORAGE_KEY, JSON.stringify(next.slice(0, 120)));
@@ -1313,6 +1365,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const locallyDispatchedNotifIdsRef = useRef<Set<string>>(new Set());
+  const deletedNotifIdsRef = useRef<Set<string>>(new Set());
+  const deletedRestockIdsRef = useRef<Set<string>>(new Set());
 
   const isLocallyDispatchedNotification = useCallback((notificationId: string): boolean => {
     return locallyDispatchedNotifIdsRef.current.has(notificationId);
@@ -1338,6 +1392,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       void insertOperationalNotificationToSupabase(created).then((sync) => {
         if (sync.synced && sync.id) {
           locallyDispatchedNotifIdsRef.current.add(sync.id);
+          if (deletedNotifIdsRef.current.has(created.id)) {
+            deletedNotifIdsRef.current.add(sync.id);
+            void deleteOperationalNotificationFromSupabase(sync.id);
+            return;
+          }
           setCustomNotifications((prev) => {
             const next = prev.map((n) => (n.id === created.id ? { ...n, id: sync.id! } : n));
             persistOpsNotifications(next);
@@ -1353,6 +1412,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // Sync operational notifications & restock requests across tabs AND across devices (Kasir <-> Owner)
   useEffect(() => {
     const unsubscribe = subscribeOperationalBroadcast((incoming) => {
+      if (deletedNotifIdsRef.current.has(incoming.id)) return;
       setCustomNotifications((prev) => {
         const { merged } = mergeIncomingOperationalNotifications(prev, [incoming], 60);
         return merged;
@@ -1364,6 +1424,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         try {
           const parsed = JSON.parse(event.newValue) as AppNotification[];
           if (Array.isArray(parsed)) setCustomNotifications(parsed);
+        } catch {
+          // Ignore malformed storage payload
+        }
+      }
+      if (event.key === DISMISSED_AUTO_NOTIFS_STORAGE_KEY && event.newValue) {
+        try {
+          const parsed = JSON.parse(event.newValue);
+          if (Array.isArray(parsed)) {
+            setDismissedAutoNotifIds(new Set(parsed.map((id) => String(id))));
+          }
         } catch {
           // Ignore malformed storage payload
         }
@@ -1405,20 +1475,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const latest = await fetchLatestOperationalSyncFromSupabase();
         if (cancelled || !latest) return;
 
-        if (latest.notifications && latest.notifications.length > 0) {
+        if (latest.notifications !== undefined) {
           setCustomNotifications((prev) => {
-            const { merged } = mergeIncomingOperationalNotifications(
+            const { merged } = reconcileRemoteOperationalNotifications(
               prev,
               latest.notifications!,
-              60
+              {
+                deletedIds: deletedNotifIdsRef.current,
+                limit: 60,
+                remoteFetchLimit: 60,
+              }
             );
             persistOpsNotifications(merged);
             return merged;
           });
         }
-        if (latest.restockRequests && latest.restockRequests.length > 0) {
+        if (latest.restockRequests !== undefined) {
           setRestockRequests((prev) => {
-            const merged = mergeIncomingRestockRequests(prev, latest.restockRequests!, 100);
+            const merged = reconcileRemoteRestockRequests(prev, latest.restockRequests!, {
+              deletedIds: deletedRestockIdsRef.current,
+              limit: 100,
+              remoteFetchLimit: 60,
+            });
             persistRestockRequests(merged);
             return merged;
           });
@@ -1464,9 +1542,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             'postgres_changes',
             { event: '*', schema: 'public', table: 'operational_notifications' },
             (payload) => {
+              if (payload.eventType === 'DELETE') {
+                const oldRow = payload.old as Record<string, unknown> | null;
+                const deletedId = oldRow?.id ? String(oldRow.id) : null;
+                if (!deletedId) return;
+                deletedNotifIdsRef.current.add(deletedId);
+                setCustomNotifications((prev) => {
+                  const next = prev.filter((n) => n.id !== deletedId);
+                  persistOpsNotifications(next);
+                  return next;
+                });
+                return;
+              }
               const row = payload.new as Record<string, unknown> | null;
               if (!row || !row.id) return;
               const mapped = mapOperationalNotificationRow(row);
+              if (deletedNotifIdsRef.current.has(mapped.id)) return;
               setCustomNotifications((prev) => {
                 const { merged } = mergeIncomingOperationalNotifications(prev, [mapped], 60);
                 persistOpsNotifications(merged);
@@ -1478,9 +1569,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             'postgres_changes',
             { event: '*', schema: 'public', table: 'restock_requests' },
             (payload) => {
+              if (payload.eventType === 'DELETE') {
+                const oldRow = payload.old as Record<string, unknown> | null;
+                const deletedId = oldRow?.id ? String(oldRow.id) : null;
+                if (!deletedId) return;
+                deletedRestockIdsRef.current.add(deletedId);
+                setRestockRequests((prev) => {
+                  const next = prev.filter((r) => r.id !== deletedId);
+                  persistRestockRequests(next);
+                  return next;
+                });
+                return;
+              }
               const row = payload.new as Record<string, unknown> | null;
               if (!row || !row.id) return;
               const mapped = mapRestockRequestRow(row);
+              if (deletedRestockIdsRef.current.has(mapped.id)) return;
               setRestockRequests((prev) => {
                 const merged = mergeIncomingRestockRequests(prev, [mapped], 100);
                 persistRestockRequests(merged);
@@ -1692,6 +1796,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
       void insertRestockRequestToSupabase(created).then((sync) => {
         if (sync.synced && sync.id) {
+          if (deletedRestockIdsRef.current.has(created.id)) {
+            deletedRestockIdsRef.current.add(sync.id);
+            void deleteRestockRequestFromSupabase(sync.id);
+            return;
+          }
           setRestockRequests((prev) => {
             const next = prev.map((r) => (r.id === created.id ? { ...r, id: sync.id! } : r));
             persistRestockRequests(next);
@@ -1784,6 +1893,83 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [restockRequests, persistRestockRequests, pushOperationalNotification]
   );
 
+  const deleteRestockRequest = useCallback(
+    async (requestId: string): Promise<{ ok: boolean; error?: string }> => {
+      const target = restockRequests.find((r) => r.id === requestId);
+      deletedRestockIdsRef.current.add(requestId);
+      setRestockRequests((prev) => {
+        const next = prev.filter((r) => r.id !== requestId);
+        persistRestockRequests(next);
+        return next;
+      });
+      const sync = await deleteRestockRequestFromSupabase(requestId);
+      if (!sync.synced) {
+        deletedRestockIdsRef.current.delete(requestId);
+        if (target) {
+          setRestockRequests((prev) => {
+            if (prev.some((r) => r.id === target.id)) return prev;
+            const next = [target, ...prev].sort(
+              (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0)
+            );
+            persistRestockRequests(next);
+            return next;
+          });
+        }
+        return {
+          ok: false,
+          error: sync.error || 'Gagal menghapus permintaan restock dari database.',
+        };
+      }
+      return { ok: true };
+    },
+    [restockRequests, persistRestockRequests]
+  );
+
+  const deleteAllRestockRequests = useCallback(
+    async (
+      requestIds?: string[]
+    ): Promise<{ ok: boolean; error?: string; deletedCount: number }> => {
+      const idSet = requestIds ? new Set(requestIds) : null;
+      const targets = idSet
+        ? restockRequests.filter((r) => idSet.has(r.id))
+        : [...restockRequests];
+      if (targets.length === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+      const targetIds = targets.map((r) => r.id);
+      for (const id of targetIds) {
+        deletedRestockIdsRef.current.add(id);
+      }
+      const targetIdSet = new Set(targetIds);
+      setRestockRequests((prev) => {
+        const next = prev.filter((r) => !targetIdSet.has(r.id));
+        persistRestockRequests(next);
+        return next;
+      });
+      const sync = await deleteRestockRequestsBulkFromSupabase(targetIds);
+      if (!sync.synced) {
+        for (const id of targetIds) {
+          deletedRestockIdsRef.current.delete(id);
+        }
+        setRestockRequests((prev) => {
+          const existingIds = new Set(prev.map((r) => r.id));
+          const restored = [...prev, ...targets.filter((t) => !existingIds.has(t.id))].sort(
+            (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0)
+          );
+          persistRestockRequests(restored);
+          return restored;
+        });
+        return {
+          ok: false,
+          error: sync.error || 'Gagal menghapus daftar permintaan restock dari database.',
+          deletedCount: 0,
+        };
+      }
+      return { ok: true, deletedCount: targets.length };
+    },
+    [restockRequests, persistRestockRequests]
+  );
+
   const sendOperationalMessage = useCallback(
     (input: {
       title: string;
@@ -1846,6 +2032,47 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [inventory, opnameSchedules, persistOpsNotifications]
   );
 
+  const deleteNotification = useCallback(
+    async (notificationId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (notificationId.startsWith('notif-opname-') || notificationId.startsWith('notif-stock-')) {
+        setDismissedAutoNotifIds((prev) => {
+          const next = new Set(prev);
+          next.add(notificationId);
+          persistDismissedAutoNotifs(next);
+          return next;
+        });
+        return { ok: true };
+      }
+      const target = customNotifications.find((n) => n.id === notificationId);
+      deletedNotifIdsRef.current.add(notificationId);
+      setCustomNotifications((prev) => {
+        const next = prev.filter((n) => n.id !== notificationId);
+        persistOpsNotifications(next);
+        return next;
+      });
+      const sync = await deleteOperationalNotificationFromSupabase(notificationId);
+      if (!sync.synced) {
+        deletedNotifIdsRef.current.delete(notificationId);
+        if (target) {
+          setCustomNotifications((prev) => {
+            if (prev.some((n) => n.id === target.id)) return prev;
+            const next = [target, ...prev].sort(
+              (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+            );
+            persistOpsNotifications(next);
+            return next;
+          });
+        }
+        return {
+          ok: false,
+          error: sync.error || 'Gagal menghapus notifikasi dari database.',
+        };
+      }
+      return { ok: true };
+    },
+    [customNotifications, persistDismissedAutoNotifs, persistOpsNotifications]
+  );
+
   const lowStockItems = useMemo(
     () =>
       inventory.filter(
@@ -1865,6 +2092,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const autoItems: AppNotification[] = [];
     for (const schedule of dueOpnameSchedules) {
       const id = `notif-opname-${schedule.id}`;
+      if (dismissedAutoNotifIds.has(id)) continue;
       autoItems.push({
         id,
         type: 'opname',
@@ -1878,6 +2106,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
     for (const inv of lowStockItems) {
       const id = `notif-stock-${inv.id}`;
+      if (dismissedAutoNotifIds.has(id)) continue;
       const isDepleted = inv.current_stock <= 0;
       autoItems.push({
         id,
@@ -1893,7 +2122,81 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
     }
     return [...customNotifications, ...autoItems];
-  }, [customNotifications, dueOpnameSchedules, lowStockItems, readAutoNotifIds]);
+  }, [customNotifications, dismissedAutoNotifIds, dueOpnameSchedules, lowStockItems, readAutoNotifIds]);
+
+  const deleteAllNotifications = useCallback(
+    async (
+      role: UserRole,
+      notificationIds?: string[]
+    ): Promise<{ ok: boolean; error?: string; deletedCount: number }> => {
+      const idFilter = notificationIds ? new Set(notificationIds) : null;
+      const visibleTargets = notifications.filter((n) => {
+        const visibleToRole = !n.targetRoles || n.targetRoles.length === 0 || n.targetRoles.includes(role);
+        if (!visibleToRole) return false;
+        return idFilter ? idFilter.has(n.id) : true;
+      });
+      if (visibleTargets.length === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+
+      const autoIds = visibleTargets
+        .filter((n) => n.id.startsWith('notif-opname-') || n.id.startsWith('notif-stock-'))
+        .map((n) => n.id);
+      const customTargets = visibleTargets.filter(
+        (n) => !n.id.startsWith('notif-opname-') && !n.id.startsWith('notif-stock-')
+      );
+
+      if (autoIds.length > 0) {
+        setDismissedAutoNotifIds((prev) => {
+          const next = new Set(prev);
+          for (const id of autoIds) next.add(id);
+          persistDismissedAutoNotifs(next);
+          return next;
+        });
+      }
+
+      if (customTargets.length === 0) {
+        return { ok: true, deletedCount: autoIds.length };
+      }
+
+      const customTargetIds = customTargets.map((n) => n.id);
+      for (const id of customTargetIds) {
+        deletedNotifIdsRef.current.add(id);
+      }
+      const customTargetIdSet = new Set(customTargetIds);
+      setCustomNotifications((prev) => {
+        const next = prev.filter((n) => !customTargetIdSet.has(n.id));
+        persistOpsNotifications(next);
+        return next;
+      });
+
+      const sync = await deleteOperationalNotificationsBulkFromSupabase(customTargetIds);
+      if (!sync.synced) {
+        for (const id of customTargetIds) {
+          deletedNotifIdsRef.current.delete(id);
+        }
+        setCustomNotifications((prev) => {
+          const existingIds = new Set(prev.map((n) => n.id));
+          const restored = [
+            ...prev,
+            ...customTargets.filter((t) => !existingIds.has(t.id)),
+          ].sort(
+            (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+          );
+          persistOpsNotifications(restored);
+          return restored;
+        });
+        return {
+          ok: false,
+          error: sync.error || 'Gagal menghapus kumpulan notifikasi dari database.',
+          deletedCount: autoIds.length,
+        };
+      }
+
+      return { ok: true, deletedCount: autoIds.length + customTargets.length };
+    },
+    [notifications, persistDismissedAutoNotifs, persistOpsNotifications]
+  );
 
   const [lastPeriodicRecapAt, setLastPeriodicRecapAt] = useState<string | null>(() => {
     try {
@@ -2446,6 +2749,116 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setOrders((prev) => prev.filter((o) => !(o.id === orderId && o.status === 'draft')));
     void deleteOrderFromSupabase(orderId);
   }, []);
+
+  const deleteCancelledOrder = useCallback(
+    async (input: {
+      orderId: string;
+      deletedByName: string;
+      deletedByRole: UserRole;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!canDeleteCancelledOrders(input.deletedByRole)) {
+        return {
+          ok: false,
+          error: 'Akses ditolak: hanya Owner yang dapat menghapus data pesanan dibatalkan.',
+        };
+      }
+      const target = orders.find((o) => o.id === input.orderId);
+      if (!target) {
+        return { ok: false, error: 'Data pesanan tidak ditemukan.' };
+      }
+      if (!isOrderCancelled(target)) {
+        return {
+          ok: false,
+          error: 'Hanya pesanan berstatus Dibatalkan yang dapat dihapus secara permanen.',
+        };
+      }
+
+      const isLocalOrPendingOffline =
+        target.sync_status === 'pending_sync' || target.sync_status === 'local' || !isUuid(target.id);
+      if (isLocalOrPendingOffline) {
+        await removePendingOrder(target.id);
+        const remainingPending = await getPendingOrders();
+        setPendingOfflineOrdersCount(remainingPending.length);
+      }
+
+      setOrders((prev) => prev.filter((o) => o.id !== target.id));
+
+      const sync = await deleteOrderFromSupabase(target.id);
+      if (!sync.synced) {
+        setOrders((prev) => {
+          if (prev.some((o) => o.id === target.id)) return prev;
+          return [target, ...prev].sort(
+            (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0)
+          );
+        });
+        return {
+          ok: false,
+          error: sync.error || 'Gagal menghapus pesanan dibatalkan dari database.',
+        };
+      }
+      return { ok: true };
+    },
+    [orders]
+  );
+
+  const deleteAllCancelledOrders = useCallback(
+    async (input: {
+      orderIds?: string[];
+      deletedByName: string;
+      deletedByRole: UserRole;
+    }): Promise<{ ok: boolean; error?: string; deletedCount: number }> => {
+      if (!canDeleteCancelledOrders(input.deletedByRole)) {
+        return {
+          ok: false,
+          error: 'Akses ditolak: hanya Owner yang dapat menghapus data pesanan dibatalkan.',
+          deletedCount: 0,
+        };
+      }
+      const idSet = input.orderIds ? new Set(input.orderIds) : null;
+      const targets = orders.filter(
+        (o) => isOrderCancelled(o) && (!idSet || idSet.has(o.id))
+      );
+      if (targets.length === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+
+      let removedPending = false;
+      for (const target of targets) {
+        const isLocalOrPendingOffline =
+          target.sync_status === 'pending_sync' || target.sync_status === 'local' || !isUuid(target.id);
+        if (isLocalOrPendingOffline) {
+          await removePendingOrder(target.id);
+          removedPending = true;
+        }
+      }
+      if (removedPending) {
+        const remainingPending = await getPendingOrders();
+        setPendingOfflineOrdersCount(remainingPending.length);
+      }
+
+      const targetIds = targets.map((o) => o.id);
+      const targetIdSet = new Set(targetIds);
+      setOrders((prev) => prev.filter((o) => !targetIdSet.has(o.id)));
+
+      const sync = await deleteOrdersBulkFromSupabase(targetIds);
+      if (!sync.synced) {
+        setOrders((prev) => {
+          const existingIds = new Set(prev.map((o) => o.id));
+          return [...prev, ...targets.filter((t) => !existingIds.has(t.id))].sort(
+            (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0)
+          );
+        });
+        return {
+          ok: false,
+          error: sync.error || 'Gagal menghapus daftar pesanan dibatalkan dari database.',
+          deletedCount: 0,
+        };
+      }
+
+      return { ok: true, deletedCount: targets.length };
+    },
+    [orders]
+  );
 
   const cancelOrder = useCallback(
     async (input: {
@@ -6287,10 +6700,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteVendor,
       submitRestockRequest,
       updateRestockRequestStatus,
+      deleteRestockRequest,
+      deleteAllRestockRequests,
       sendOperationalMessage,
       isLocallyDispatchedNotification,
       markNotificationRead,
       markAllNotificationsRead,
+      deleteNotification,
+      deleteAllNotifications,
       addVoucher,
       addVoucherBatch,
       updateVoucher,
@@ -6305,6 +6722,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       startCashierShift,
       closeCashierShift,
       deleteDraftOrder,
+      deleteCancelledOrder,
+      deleteAllCancelledOrders,
       cancelOrder,
       importOrdersBulk,
       importFinanceBulk,
@@ -6408,10 +6827,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteVendor,
       submitRestockRequest,
       updateRestockRequestStatus,
+      deleteRestockRequest,
+      deleteAllRestockRequests,
       sendOperationalMessage,
       isLocallyDispatchedNotification,
       markNotificationRead,
       markAllNotificationsRead,
+      deleteNotification,
+      deleteAllNotifications,
       addVoucher,
       addVoucherBatch,
       updateVoucher,
@@ -6426,6 +6849,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       startCashierShift,
       closeCashierShift,
       deleteDraftOrder,
+      deleteCancelledOrder,
+      deleteAllCancelledOrders,
       cancelOrder,
       importOrdersBulk,
       importFinanceBulk,

@@ -174,6 +174,94 @@ export function mergeIncomingRestockRequests(
   return next.slice(0, limit);
 }
 
+const UUID_LIKE_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isPersistedRemoteId(id: string): boolean {
+  return UUID_LIKE_RE.test(id);
+}
+
+/**
+ * Reconciles an authoritative remote snapshot of operational notifications from Supabase
+ * into local state:
+ * - Drops any notifications present in `deletedIds` (prevents stale poll resurrection).
+ * - Removes persisted remote UUID notifications that no longer exist in the remote snapshot
+ *   (so deletions from another device or the database propagate cleanly, even when remote is `[]`).
+ * - Preserves unsynced optimistic local drafts (`ops-notif-...`) until matched with a remote row.
+ */
+export function reconcileRemoteOperationalNotifications(
+  existing: AppNotification[],
+  remote: AppNotification[],
+  options?: {
+    deletedIds?: ReadonlySet<string>;
+    limit?: number;
+    remoteFetchLimit?: number;
+  }
+): { merged: AppNotification[]; newlyAdded: AppNotification[] } {
+  const deletedIds = options?.deletedIds;
+  const limit = options?.limit ?? 60;
+  const remoteFetchLimit = options?.remoteFetchLimit ?? 60;
+
+  const filteredRemote = deletedIds
+    ? remote.filter((item) => !deletedIds.has(item.id))
+    : remote;
+  const remoteIds = new Set(filteredRemote.map((item) => item.id));
+  const remoteTruncated = remote.length >= remoteFetchLimit;
+  const oldestRemoteMs =
+    remoteTruncated && remote.length > 0
+      ? Math.min(...remote.map((item) => getNotifTimeMs(item)))
+      : 0;
+
+  const retainedExisting = existing.filter((item) => {
+    if (deletedIds?.has(item.id)) return false;
+    if (!isPersistedRemoteId(item.id)) return true; // Keep unsynced optimistic local item
+    if (remoteIds.has(item.id)) return true;
+    // If remote snapshot was capped at `remoteFetchLimit`, keep older rows outside the window
+    if (remoteTruncated && getNotifTimeMs(item) < oldestRemoteMs) return true;
+    return false;
+  });
+
+  return mergeIncomingOperationalNotifications(retainedExisting, filteredRemote, limit);
+}
+
+/**
+ * Reconciles an authoritative remote snapshot of restock requests from Supabase into local state,
+ * removing persisted UUID requests deleted from the database while keeping unsynced local drafts.
+ */
+export function reconcileRemoteRestockRequests(
+  existing: RestockRequestRecord[],
+  remote: RestockRequestRecord[],
+  options?: {
+    deletedIds?: ReadonlySet<string>;
+    limit?: number;
+    remoteFetchLimit?: number;
+  }
+): RestockRequestRecord[] {
+  const deletedIds = options?.deletedIds;
+  const limit = options?.limit ?? 100;
+  const remoteFetchLimit = options?.remoteFetchLimit ?? 60;
+
+  const filteredRemote = deletedIds
+    ? remote.filter((item) => !deletedIds.has(item.id))
+    : remote;
+  const remoteIds = new Set(filteredRemote.map((item) => item.id));
+  const remoteTruncated = remote.length >= remoteFetchLimit;
+  const oldestRemoteMs =
+    remoteTruncated && remote.length > 0
+      ? Math.min(...remote.map((item) => Date.parse(item.created_at) || 0))
+      : 0;
+
+  const retainedExisting = existing.filter((item) => {
+    if (deletedIds?.has(item.id)) return false;
+    if (!isPersistedRemoteId(item.id)) return true; // Keep unsynced optimistic local draft
+    if (remoteIds.has(item.id)) return true;
+    if (remoteTruncated && (Date.parse(item.created_at) || 0) < oldestRemoteMs) return true;
+    return false;
+  });
+
+  return mergeIncomingRestockRequests(retainedExisting, filteredRemote, limit);
+}
+
 /**
  * Normalizes an Indonesian phone/WhatsApp number to digits starting with 62 for wa.me links.
  */

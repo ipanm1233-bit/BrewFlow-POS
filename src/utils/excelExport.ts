@@ -35,8 +35,13 @@ import {
 import { summarizeMonthlyEmployeeAllowances } from './employeeAllowance';
 import {
   calculateFinanceDashboardMetrics,
+  calculateFinanceGroundedValuation,
+  computeSafeInventoryItemValuation,
   getFinanceIncomeCategory,
   getFinanceIncomeCategoryLabel,
+  isOrderCancelled,
+  isOrderRevenueEligible,
+  normalizeOrderStatus,
 } from './financeAnalytics';
 import {
   calculateMonthlyPettyCashSummary,
@@ -247,12 +252,14 @@ export function buildOrdersExcelData(params: {
 }): ExcelExportPayload {
   const { orders, startDate, endDate, statusFilter = 'all', shopName } = params;
   const filtered = orders.filter((o) => {
-    if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+    const normalized = normalizeOrderStatus(o.status, o.notes);
+    if (statusFilter !== 'all' && normalized !== statusFilter) return false;
     return isIsoDateInRange(o.created_at, startDate, endDate);
   });
 
-  const completed = filtered.filter((o) => o.status === 'completed');
-  const drafts = filtered.filter((o) => o.status === 'draft');
+  const completed = filtered.filter((o) => isOrderRevenueEligible(o));
+  const drafts = filtered.filter((o) => normalizeOrderStatus(o.status, o.notes) === 'draft');
+  const cancelled = filtered.filter((o) => isOrderCancelled(o));
   const totalSubtotal = completed.reduce((s, o) => s + o.subtotal, 0);
   const totalDiscount = completed.reduce((s, o) => s + o.discount_amount, 0);
   const totalVoucherDiscount = completed.reduce((s, o) => s + (o.voucher_discount_amount ?? 0), 0);
@@ -265,17 +272,29 @@ export function buildOrdersExcelData(params: {
   }
 
   const periodLabel = formatPeriodLabel(startDate, endDate);
+  const formatOrderStatusLabel = (o: OrderRecord) => {
+    const st = normalizeOrderStatus(o.status, o.notes);
+    return st === 'completed' ? 'Selesai' : st === 'cancelled' ? 'Dibatalkan' : 'Draft';
+  };
 
   const summaryRows: Array<Record<string, string | number>> = [
     { Keterangan: 'Nama Outlet', Nilai: shopName || 'BrewFlow Coffee' },
     { Keterangan: 'Periode Laporan', Nilai: periodLabel },
     {
       Keterangan: 'Filter Status',
-      Nilai: statusFilter === 'all' ? 'Semua' : statusFilter === 'completed' ? 'Selesai' : 'Draft',
+      Nilai:
+        statusFilter === 'all'
+          ? 'Semua'
+          : statusFilter === 'completed'
+            ? 'Selesai'
+            : statusFilter === 'cancelled'
+              ? 'Dibatalkan'
+              : 'Draft',
     },
     { Keterangan: 'Total Transaksi Tercatat', Nilai: filtered.length },
     { Keterangan: 'Transaksi Selesai', Nilai: completed.length },
     { Keterangan: 'Transaksi Draft', Nilai: drafts.length },
+    { Keterangan: 'Transaksi Dibatalkan', Nilai: cancelled.length },
     { Keterangan: 'Total Penjualan Kotor / Subtotal (Rp)', Nilai: totalSubtotal },
     { Keterangan: 'Total Diskon Member & Voucher (Rp)', Nilai: totalDiscount },
     { Keterangan: 'Total Potongan Voucher Rush Hour (Rp)', Nilai: totalVoucherDiscount },
@@ -289,7 +308,7 @@ export function buildOrdersExcelData(params: {
   const orderRows: Array<Record<string, string | number>> = filtered.map((o) => ({
     'No. Order': o.order_number,
     'Tanggal & Jam': formatDateTimeId(o.created_at),
-    Status: o.status === 'completed' ? 'Selesai' : 'Draft',
+    Status: formatOrderStatusLabel(o),
     'Tipe Pesanan': formatOrderTypeLabel(o.order_type),
     Meja: o.table_number || '-',
     Pelanggan: o.customer_name || 'Walk-in Guest',
@@ -311,7 +330,7 @@ export function buildOrdersExcelData(params: {
       detailRows.push({
         'No. Order': o.order_number,
         'Tanggal & Jam': formatDateTimeId(o.created_at),
-        Status: o.status === 'completed' ? 'Selesai' : 'Draft',
+        Status: formatOrderStatusLabel(o),
         'Nama Menu': item.menu_name,
         Qty: item.quantity,
         'Harga Satuan (Rp)': item.unit_price,
@@ -352,7 +371,7 @@ export function buildMenuHppExcelData(params: {
 
   // Aggregate sales per menu in the selected period (completed orders only)
   const periodCompletedOrders = orders.filter(
-    (o) => o.status === 'completed' && isIsoDateInRange(o.created_at, startDate, endDate)
+    (o) => isOrderRevenueEligible(o) && isIsoDateInRange(o.created_at, startDate, endDate)
   );
   const salesByMenu = new Map<string, { qty: number; revenue: number }>();
   for (const o of periodCompletedOrders) {
@@ -528,10 +547,8 @@ export function buildInventoryExcelData(params: {
     }
   }
 
-  const totalValuation = inventory.reduce(
-    (sum, item) => sum + Math.round(item.current_stock * item.last_purchase_price),
-    0
-  );
+  const financeValuation = calculateFinanceGroundedValuation(purchases, inventory);
+  const totalValuation = financeValuation.totalInventoryValuation;
   const lowStockCount = inventory.filter(
     (item) => item.category_type !== 'asset' && item.current_stock <= item.min_stock_threshold
   ).length;
@@ -571,7 +588,7 @@ export function buildInventoryExcelData(params: {
       'Batas Minimal': item.min_stock_threshold,
       'Status / Kondisi': status,
       'Harga Beli Terakhir (Rp)': item.last_purchase_price,
-      'Valuasi Stok (Rp)': Math.round(item.current_stock * item.last_purchase_price),
+      'Valuasi Stok (Rp)': computeSafeInventoryItemValuation(item, purchases),
       'Masuk Pembelian (Periode)': inboundQtyMap.get(item.id) ?? 0,
       'Selisih Opname (Periode)': opnameVarianceMap.get(item.id) ?? 0,
       'Terakhir Diperbarui': formatDateTimeId(item.updated_at),
@@ -771,7 +788,7 @@ export function buildFinanceExcelData(params: {
   } = params;
 
   const filteredOrders = orders.filter(
-    (o) => o.status === 'completed' && isIsoDateInRange(o.created_at, startDate, endDate)
+    (o) => isOrderRevenueEligible(o) && isIsoDateInRange(o.created_at, startDate, endDate)
   );
   const filteredIncomes = financeIncomes.filter((inc) =>
     isIsoDateInRange(inc.income_date, startDate, endDate)
@@ -1094,8 +1111,8 @@ export function buildMonthlyOwnerReportData(params: {
   const { startDate, endDate, monthLabel } = getMonthDateBounds(yearMonth);
 
   const monthOrders = orders.filter((o) => isIsoDateInRange(o.created_at, startDate, endDate));
-  const completedOrders = monthOrders.filter((o) => o.status === 'completed');
-  const cancelledOrders = monthOrders.filter((o) => o.status === 'cancelled');
+  const completedOrders = monthOrders.filter((o) => isOrderRevenueEligible(o));
+  const cancelledOrders = monthOrders.filter((o) => isOrderCancelled(o));
 
   const menuById = new Map(menus.map((m) => [m.id, m]));
   let grossSales = 0;
@@ -1370,12 +1387,10 @@ export function buildMonthlyOwnerReportData(params: {
   }
 
   let lowStockCount = 0;
-  let totalStockValuation = 0;
   const stockRows: Array<Record<string, string | number>> = inventory.map((inv) => {
     const isLow = inv.category_type !== 'asset' && inv.current_stock <= inv.min_stock_threshold;
     if (isLow) lowStockCount += 1;
-    const val = Math.round(inv.current_stock * inv.last_purchase_price);
-    totalStockValuation += val;
+    const val = computeSafeInventoryItemValuation(inv, purchases);
     return {
       SKU: inv.sku,
       'Nama Item': inv.name,
@@ -1397,6 +1412,10 @@ export function buildMonthlyOwnerReportData(params: {
       'Selisih Opname Bulan Ini': opnameVarByItem.get(inv.id) ?? 0,
     };
   });
+  const totalStockValuation = calculateFinanceGroundedValuation(
+    purchases,
+    inventory
+  ).totalInventoryValuation;
 
   const metrics: MonthlyOwnerReportMetrics = {
     yearMonth,

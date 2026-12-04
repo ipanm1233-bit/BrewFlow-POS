@@ -82,6 +82,11 @@ CREATE POLICY "Manager/Owner update restock_requests"
   USING (public.is_active_manager_or_owner())
   WITH CHECK (public.is_active_manager_or_owner());
 
+DROP POLICY IF EXISTS "Manager/Owner delete restock_requests" ON public.restock_requests;
+CREATE POLICY "Manager/Owner delete restock_requests"
+  ON public.restock_requests FOR DELETE TO anon, authenticated
+  USING (public.is_active_manager_or_owner());
+
 DROP POLICY IF EXISTS "Staff read operational_notifications" ON public.operational_notifications;
 CREATE POLICY "Staff read operational_notifications"
   ON public.operational_notifications FOR SELECT TO anon, authenticated
@@ -106,6 +111,21 @@ CREATE POLICY "Staff update operational_notifications"
   ON public.operational_notifications FOR UPDATE TO anon, authenticated
   USING (public.is_active_employee())
   WITH CHECK (public.is_active_employee());
+
+DROP POLICY IF EXISTS "Manager/Owner delete operational_notifications" ON public.operational_notifications;
+DROP POLICY IF EXISTS "Staff delete operational_notifications" ON public.operational_notifications;
+CREATE POLICY "Staff delete operational_notifications"
+  ON public.operational_notifications FOR DELETE TO anon, authenticated
+  USING (
+    public.is_active_manager_or_owner()
+    OR (
+      public.is_active_employee()
+      AND (
+        target_roles ? public.get_current_employee_role()
+        OR target_roles ? 'all'
+      )
+    )
+  );
 
 -- 5. Pastikan kolom pengaturan WhatsApp terbaru ada di `store_settings`
 ALTER TABLE IF EXISTS public.store_settings ADD COLUMN IF NOT EXISTS whatsapp_gateway_provider text DEFAULT 'fonnte';
