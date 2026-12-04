@@ -20,7 +20,7 @@
   html {
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
-    touch-action: manipulation;
+    touch-action: pan-x pan-y;
     overscroll-behavior-y: contain;
   }
 
@@ -31,6 +31,7 @@
     font-family: var(--font-sans);
     background-color: #F4F6F5;
     color: #1A2E26;
+    touch-action: pan-x pan-y;
   }
 
   button,
@@ -38,7 +39,7 @@
   input,
   select,
   textarea {
-    touch-action: manipulation;
+    touch-action: pan-x pan-y;
   }
 
   button:not(:disabled),
@@ -48,8 +49,32 @@
   }
 }
 
-/* Prevent iOS Safari & Android Chrome auto-zoom on focused form inputs on mobile */
-@media (max-width: 767px) {
+/* Lock pinch-zoom and overscroll bounce when running as an installed PWA */
+@media (display-mode: standalone),
+  (display-mode: fullscreen),
+  (display-mode: minimal-ui),
+  (display-mode: window-controls-overlay) {
+  html,
+  body,
+  #root {
+    touch-action: pan-x pan-y;
+    overscroll-behavior: none;
+  }
+
+  * {
+    touch-action: pan-x pan-y;
+  }
+}
+
+html[data-pwa-installed="true"],
+html[data-pwa-installed="true"] body,
+html[data-pwa-installed="true"] #root,
+html[data-pwa-installed="true"] * {
+  touch-action: pan-x pan-y;
+}
+
+/* Prevent iOS Safari, iPadOS & Android Chrome auto-zoom on focused form inputs */
+@media (max-width: 767px), (pointer: coarse) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
   select,
   textarea {
