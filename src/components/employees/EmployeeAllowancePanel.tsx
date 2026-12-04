@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Coffee,
   Plus,
   Trash2,
+  Users,
   UtensilsCrossed,
   Wallet,
 } from 'lucide-react';
@@ -18,11 +19,12 @@ import {
 } from '../../utils/employeeAllowance';
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { calculateMenuHpp } from '../../utils/posCalculations';
+import { getRoleDisplayLabel } from '../../utils/rbac';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { SearchableSelect } from '../common/SearchableSelect';
 
 export function EmployeeAllowancePanel() {
-  const { user } = useAuth();
+  const { user, canSeeHPP } = useAuth();
   const {
     employees,
     categories,
@@ -44,6 +46,18 @@ export function EmployeeAllowancePanel() {
   const [notes, setNotes] = useState<string>('');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [deletingLog, setDeletingLog] = useState<EmployeeAllowanceLog | null>(null);
+
+  useEffect(() => {
+    if ((!selectedEmployeeId || !activeEmployees.some((e) => e.id === selectedEmployeeId)) && activeEmployees[0]) {
+      setSelectedEmployeeId(activeEmployees[0].id);
+    }
+  }, [activeEmployees, selectedEmployeeId]);
+
+  useEffect(() => {
+    if ((!selectedMenuId || !menus.some((m) => m.id === selectedMenuId)) && menus[0]) {
+      setSelectedMenuId(menus[0].id);
+    }
+  }, [menus, selectedMenuId]);
 
   const currentMonthKey = useMemo(() => {
     const now = new Date();
@@ -108,18 +122,30 @@ export function EmployeeAllowancePanel() {
           </p>
         </div>
 
-        <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
-          <div className="flex items-center gap-2 text-xs text-[#6B7280]">
-            <Wallet className="h-4 w-4 text-[#D97706]" />
-            <span>Total Beban HPP Jatah (Bulan Ini)</span>
+        {canSeeHPP ? (
+          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+            <div className="flex items-center gap-2 text-xs text-[#6B7280]">
+              <Wallet className="h-4 w-4 text-[#D97706]" />
+              <span>Total Beban HPP Jatah (Bulan Ini)</span>
+            </div>
+            <p
+              data-testid="allowance-monthly-hpp"
+              className="mt-1.5 text-xl font-bold text-[#D97706] tabular-nums"
+            >
+              {formatRupiah(monthlySummary.totalHppCost)}
+            </p>
           </div>
-          <p
-            data-testid="allowance-monthly-hpp"
-            className="mt-1.5 text-xl font-bold text-[#D97706] tabular-nums"
-          >
-            {formatRupiah(monthlySummary.totalHppCost)}
-          </p>
-        </div>
+        ) : (
+          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4">
+            <div className="flex items-center gap-2 text-xs text-[#6B7280]">
+              <Users className="h-4 w-4 text-[#109A58]" />
+              <span>Total Klaim Jatah Bulan Ini</span>
+            </div>
+            <p className="mt-1.5 text-xl font-bold text-[#1A2E26] tabular-nums">
+              {monthlySummary.totalDrinkQty + monthlySummary.totalFoodQty} item
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Record Allowance Claim Form */}
@@ -132,8 +158,9 @@ export function EmployeeAllowancePanel() {
             Catat Pengambilan Jatah Makanan &amp; Minuman Karyawan
           </h2>
           <p className="mt-0.5 text-xs text-[#6B7280]">
-            Setiap klaim otomatis mengurangi bahan baku (BOM) di inventori dan dicatat sebagai
-            beban HPP internal (bukan omzet kasir).
+            {canSeeHPP
+              ? 'Setiap klaim otomatis mengurangi bahan baku (BOM) di inventori dan dicatat sebagai beban HPP internal (bukan omzet kasir).'
+              : 'Setiap klaim otomatis mengurangi bahan baku (BOM) di inventori sesuai kuota harian masing-masing karyawan.'}
           </p>
         </div>
 
@@ -165,7 +192,7 @@ export function EmployeeAllowancePanel() {
             >
               {activeEmployees.map((emp) => (
                 <option key={emp.id} value={emp.id}>
-                  {emp.full_name} ({emp.role})
+                  {emp.full_name} ({getRoleDisplayLabel(emp.role)})
                 </option>
               ))}
             </SearchableSelect>
@@ -220,13 +247,22 @@ export function EmployeeAllowancePanel() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E7EB] pt-3">
-          <p className="text-xs text-[#6B7280]">
-            Estimasi Beban HPP:{' '}
-            <strong className="text-[#1A2E26] tabular-nums">
-              {formatRupiah(estimatedUnitHpp * parsedQty)}
-            </strong>{' '}
-            ({parsedQty} × {formatRupiah(estimatedUnitHpp)})
-          </p>
+          {canSeeHPP ? (
+            <p className="text-xs text-[#6B7280]">
+              Estimasi Beban HPP:{' '}
+              <strong className="text-[#1A2E26] tabular-nums">
+                {formatRupiah(estimatedUnitHpp * parsedQty)}
+              </strong>{' '}
+              ({parsedQty} × {formatRupiah(estimatedUnitHpp)})
+            </p>
+          ) : (
+            <p className="text-xs text-[#6B7280]">
+              Jenis menu:{' '}
+              <strong className="text-[#1A2E26]">
+                {selectedMenuKind === 'food' ? 'Makanan' : 'Minuman'} ({parsedQty}x)
+              </strong>
+            </p>
+          )}
           <button
             type="submit"
             data-testid="allowance-submit-claim"
@@ -242,11 +278,12 @@ export function EmployeeAllowancePanel() {
       <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white">
         <div className="border-b border-[#E5E7EB] px-5 py-3.5">
           <h3 className="text-sm font-semibold text-[#1A2E26]">
-            Pengaturan Kuota Harian &amp; Batas Bulanan per Karyawan
+            Pengaturan Kuota Harian{canSeeHPP ? ' & Batas Bulanan' : ''} per Karyawan
           </h3>
           <p className="text-[11px] text-[#6B7280]">
-            Owner dapat menyesuaikan kuota makanan/minuman harian dan batas anggaran HPP bulanan
-            (isi 0 untuk tanpa batas anggaran bulanan).
+            {canSeeHPP
+              ? 'Owner & Head Barista dapat menyesuaikan kuota makanan/minuman harian karyawan (isi 0 pada batas HPP untuk tanpa batas anggaran bulanan).'
+              : 'Head Barista dapat menyesuaikan kuota makanan/minuman harian dan status aktif jatah setiap karyawan.'}
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -256,7 +293,7 @@ export function EmployeeAllowancePanel() {
                 <th className="px-4 py-3">Karyawan</th>
                 <th className="px-3 py-3 text-center">Kuota Makanan / Hari</th>
                 <th className="px-3 py-3 text-center">Kuota Minuman / Hari</th>
-                <th className="px-3 py-3 text-right">Batas HPP / Bulan (Rp)</th>
+                {canSeeHPP && <th className="px-3 py-3 text-right">Batas HPP / Bulan (Rp)</th>}
                 <th className="px-4 py-3 text-right">Terpakai Hari Ini</th>
                 <th className="px-4 py-3 text-center">Status</th>
               </tr>
@@ -270,13 +307,16 @@ export function EmployeeAllowancePanel() {
                   <tr key={emp.id} className="hover:bg-[#F4F6F5]/40">
                     <td className="px-4 py-3">
                       <p className="font-semibold text-[#1A2E26]">{emp.full_name}</p>
-                      <p className="text-[11px] text-[#6B7280]">{emp.position || emp.role}</p>
+                      <p className="text-[11px] text-[#6B7280]">
+                        {emp.position || getRoleDisplayLabel(emp.role)}
+                      </p>
                     </td>
                     <td className="px-3 py-3 text-center">
                       <input
                         type="number"
                         min={0}
                         max={10}
+                        data-testid={`allowance-food-quota-${emp.id}`}
                         aria-label={`Kuota makanan harian ${emp.full_name}`}
                         value={quota.daily_food_quota}
                         onChange={(e) =>
@@ -292,6 +332,7 @@ export function EmployeeAllowancePanel() {
                         type="number"
                         min={0}
                         max={10}
+                        data-testid={`allowance-drink-quota-${emp.id}`}
                         aria-label={`Kuota minuman harian ${emp.full_name}`}
                         value={quota.daily_drink_quota}
                         onChange={(e) =>
@@ -302,29 +343,33 @@ export function EmployeeAllowancePanel() {
                         className="h-8 w-16 rounded-lg border border-[#E5E7EB] px-2 text-center font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
                       />
                     </td>
-                    <td className="px-3 py-3 text-right">
-                      <input
-                        type="number"
-                        min={0}
-                        step={25000}
-                        aria-label={`Batas anggaran HPP bulanan ${emp.full_name}`}
-                        value={quota.monthly_budget_limit ?? 0}
-                        onChange={(e) =>
-                          setEmployeeAllowanceQuota(emp.id, {
-                            monthly_budget_limit: Number(e.target.value) || 0,
-                          })
-                        }
-                        className="h-8 w-28 rounded-lg border border-[#E5E7EB] px-2 text-right font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
-                      />
-                    </td>
+                    {canSeeHPP && (
+                      <td className="px-3 py-3 text-right">
+                        <input
+                          type="number"
+                          min={0}
+                          step={25000}
+                          aria-label={`Batas anggaran HPP bulanan ${emp.full_name}`}
+                          value={quota.monthly_budget_limit ?? 0}
+                          onChange={(e) =>
+                            setEmployeeAllowanceQuota(emp.id, {
+                              monthly_budget_limit: Number(e.target.value) || 0,
+                            })
+                          }
+                          className="h-8 w-28 rounded-lg border border-[#E5E7EB] px-2 text-right font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                        />
+                      </td>
+                    )}
                     <td className="px-4 py-3 text-right tabular-nums">
                       <span className="font-medium text-[#1A2E26]">
                         {usage.todayFoodUsed}/{quota.daily_food_quota} mkn · {usage.todayDrinkUsed}/
                         {quota.daily_drink_quota} mnm
                       </span>
-                      <p className="text-[10px] text-[#6B7280]">
-                        Bulan ini: {formatRupiah(usage.monthTotalHpp)}
-                      </p>
+                      {canSeeHPP && (
+                        <p className="text-[10px] text-[#6B7280]">
+                          Bulan ini: {formatRupiah(usage.monthTotalHpp)}
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-center">
                       <button
@@ -369,7 +414,7 @@ export function EmployeeAllowancePanel() {
                   <th className="px-4 py-3">Karyawan</th>
                   <th className="px-4 py-3">Menu &amp; Jenis</th>
                   <th className="px-3 py-3 text-right">Qty</th>
-                  <th className="px-4 py-3 text-right">Beban HPP</th>
+                  {canSeeHPP && <th className="px-4 py-3 text-right">Beban HPP</th>}
                   <th className="px-4 py-3">Catatan</th>
                   <th className="px-4 py-3 text-right">Aksi</th>
                 </tr>
@@ -392,9 +437,11 @@ export function EmployeeAllowancePanel() {
                     <td className="px-3 py-3 text-right font-semibold tabular-nums">
                       {log.quantity}x
                     </td>
-                    <td className="px-4 py-3 text-right font-semibold text-[#D97706] tabular-nums whitespace-nowrap">
-                      {formatRupiah(log.total_hpp)}
-                    </td>
+                    {canSeeHPP && (
+                      <td className="px-4 py-3 text-right font-semibold text-[#D97706] tabular-nums whitespace-nowrap">
+                        {formatRupiah(log.total_hpp)}
+                      </td>
+                    )}
                     <td className="px-4 py-3 text-[#6B7280]">{log.notes || '—'}</td>
                     <td className="px-4 py-3 text-right">
                       <button

@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS public.employees (
   email text NOT NULL UNIQUE,
   username text UNIQUE,
   password_hash text,
-  role text NOT NULL CHECK (role IN ('owner', 'manager', 'cashier')) DEFAULT 'cashier',
+  role text NOT NULL CHECK (role IN ('owner', 'manager', 'head_barista', 'cashier')) DEFAULT 'cashier',
   phone_number text DEFAULT '-',
   is_active boolean NOT NULL DEFAULT true,
   shift text DEFAULT 'Shift Pagi (07:00 - 15:00)',
@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS public.employees (
 
 ALTER TABLE public.employees ADD COLUMN IF NOT EXISTS username text;
 ALTER TABLE public.employees ADD COLUMN IF NOT EXISTS password_hash text;
+ALTER TABLE public.employees DROP CONSTRAINT IF EXISTS employees_role_check;
+ALTER TABLE public.employees
+  ADD CONSTRAINT employees_role_check
+  CHECK (role IN ('owner', 'manager', 'head_barista', 'cashier'));
 
 CREATE UNIQUE INDEX IF NOT EXISTS employees_username_lower_unique_idx
   ON public.employees (lower(trim(username)))
@@ -176,7 +180,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-  SELECT public.get_current_employee_role() IN ('owner', 'manager', 'cashier');
+  SELECT public.get_current_employee_role() IN ('owner', 'manager', 'head_barista', 'cashier');
 $$;
 
 CREATE OR REPLACE FUNCTION public.is_active_manager_or_owner()
@@ -187,6 +191,26 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
   SELECT public.get_current_employee_role() IN ('owner', 'manager');
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_active_head_barista_or_owner()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT public.get_current_employee_role() IN ('owner', 'head_barista');
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_active_calibration_manager()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT public.get_current_employee_role() IN ('owner', 'manager', 'head_barista');
 $$;
 
 CREATE OR REPLACE FUNCTION public.is_active_owner()
@@ -503,22 +527,38 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
+  v_role text;
   v_rows jsonb;
 BEGIN
-  IF NOT public.is_active_owner() THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Hanya Owner aktif yang dapat membaca seluruh daftar karyawan.');
+  v_role := public.get_current_employee_role();
+  IF v_role NOT IN ('owner', 'head_barista') THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Hanya Owner atau Head Barista aktif yang dapat membaca daftar karyawan.');
   END IF;
 
-  SELECT coalesce(
-    jsonb_agg(
-      (to_jsonb(e) - 'password_hash')
-      || jsonb_build_object('has_password', (e.password_hash IS NOT NULL AND e.password_hash <> ''))
-      ORDER BY e.created_at ASC
-    ),
-    '[]'::jsonb
-  )
-  INTO v_rows
-  FROM public.employees e;
+  IF v_role = 'owner' THEN
+    SELECT coalesce(
+      jsonb_agg(
+        (to_jsonb(e) - 'password_hash')
+        || jsonb_build_object('has_password', (e.password_hash IS NOT NULL AND e.password_hash <> ''))
+        ORDER BY e.created_at ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_rows
+    FROM public.employees e;
+  ELSE
+    -- Head Barista hanya membutuhkan direktori staf untuk pengaturan shift & jatah (tanpa gaji/kredensial)
+    SELECT coalesce(
+      jsonb_agg(
+        (to_jsonb(e) - 'password_hash' - 'monthly_salary' - 'emergency_contact' - 'notes')
+        || jsonb_build_object('monthly_salary', 0, 'has_password', false)
+        ORDER BY e.created_at ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_rows
+    FROM public.employees e;
+  END IF;
 
   RETURN jsonb_build_object('ok', true, 'employees', v_rows);
 END;
@@ -562,7 +602,7 @@ BEGIN
   v_clean_prev_email := nullif(lower(trim(coalesce(p_previous_email, ''))), '');
   v_clean_username := nullif(lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', ''))), '');
   v_clean_role := CASE
-    WHEN lower(trim(coalesce(p_role, ''))) IN ('owner', 'manager', 'cashier') THEN lower(trim(p_role))
+    WHEN lower(trim(coalesce(p_role, ''))) IN ('owner', 'manager', 'head_barista', 'cashier') THEN lower(trim(p_role))
     ELSE 'cashier'
   END;
 
@@ -1953,12 +1993,243 @@ BEGIN
 END;
 $$;
 
+-- 10c. Tabel Jadwal Shifting Karyawan, Jatah Karyawan, dan Kalibrasi Shift Pembukaan
+CREATE TABLE IF NOT EXISTS public.employee_shift_schedules (
+  id text PRIMARY KEY,
+  employee_id text NOT NULL,
+  employee_name text NOT NULL DEFAULT 'Karyawan',
+  date date NOT NULL,
+  shift_label text NOT NULL,
+  start_time text NOT NULL DEFAULT '07:00',
+  end_time text NOT NULL DEFAULT '15:00',
+  station text NOT NULL DEFAULT 'Barista & Kasir',
+  type text NOT NULL DEFAULT 'work' CHECK (type IN ('work', 'off', 'sick')),
+  notes text DEFAULT '',
+  created_by text NOT NULL DEFAULT 'Owner',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS employee_shift_schedules_date_idx
+  ON public.employee_shift_schedules (date DESC, employee_id);
+
+CREATE TABLE IF NOT EXISTS public.employee_allowance_quotas (
+  employee_id text PRIMARY KEY,
+  daily_drink_quota integer NOT NULL DEFAULT 1,
+  daily_food_quota integer NOT NULL DEFAULT 1,
+  monthly_budget_limit numeric(12,2) NOT NULL DEFAULT 0,
+  is_active boolean NOT NULL DEFAULT true,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.employee_allowance_logs (
+  id text PRIMARY KEY,
+  employee_id text NOT NULL,
+  employee_name text NOT NULL,
+  menu_id text NOT NULL,
+  menu_name text NOT NULL,
+  category_kind text NOT NULL DEFAULT 'drink' CHECK (category_kind IN ('drink', 'food')),
+  quantity integer NOT NULL DEFAULT 1 CHECK (quantity > 0),
+  unit_hpp numeric(12,2) NOT NULL DEFAULT 0,
+  total_hpp numeric(12,2) NOT NULL DEFAULT 0,
+  selling_price_value numeric(12,2) NOT NULL DEFAULT 0,
+  notes text DEFAULT '',
+  recorded_by_name text NOT NULL DEFAULT 'Owner',
+  consumed_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS employee_allowance_logs_consumed_idx
+  ON public.employee_allowance_logs (consumed_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.shift_calibrations (
+  id text PRIMARY KEY,
+  shift_id text NOT NULL,
+  shift_number text NOT NULL,
+  menu_id text NOT NULL,
+  menu_name text NOT NULL,
+  inventory_item_id text NOT NULL,
+  inventory_item_name text NOT NULL,
+  inventory_unit text NOT NULL DEFAULT 'gram',
+  dose_grams numeric(10,2) NOT NULL CHECK (dose_grams > 0),
+  shots_count integer NOT NULL DEFAULT 1 CHECK (shots_count > 0),
+  total_grams numeric(10,2) NOT NULL CHECK (total_grams > 0),
+  deducted_stock_qty numeric(12,4) NOT NULL CHECK (deducted_stock_qty > 0),
+  yield_ml numeric(10,2),
+  extraction_seconds numeric(10,2),
+  grind_setting text DEFAULT '',
+  taste_result text NOT NULL DEFAULT 'balanced' CHECK (taste_result IN ('under', 'balanced', 'over')),
+  notes text DEFAULT '',
+  barista_id text DEFAULT '',
+  barista_name text NOT NULL,
+  barista_role text NOT NULL DEFAULT 'head_barista',
+  stock_before numeric(12,4) NOT NULL DEFAULT 0,
+  stock_after numeric(12,4) NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS shift_calibrations_shift_idx
+  ON public.shift_calibrations (shift_id, created_at DESC);
+
+CREATE OR REPLACE FUNCTION public.record_shift_calibration_atomic(p_payload jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_id text;
+  v_inv_id uuid;
+  v_inv_row public.inventory_items%ROWTYPE;
+  v_deduct numeric(12,4);
+  v_stock_before numeric(12,4);
+  v_stock_after numeric(12,4);
+  v_taste text;
+BEGIN
+  IF NOT public.is_active_employee() THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Hanya staf aktif yang dapat mencatat kalibrasi shift.');
+  END IF;
+
+  v_id := coalesce(nullif(trim(p_payload ->> 'id'), ''), 'cal-' || replace(gen_random_uuid()::text, '-', ''));
+  v_deduct := coalesce((p_payload ->> 'deducted_stock_qty')::numeric, 0);
+  IF v_deduct <= 0 THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Jumlah pemakaian biji kopi harus lebih dari 0.');
+  END IF;
+
+  v_taste := CASE
+    WHEN lower(trim(coalesce(p_payload ->> 'taste_result', ''))) IN ('under', 'balanced', 'over')
+      THEN lower(trim(p_payload ->> 'taste_result'))
+    ELSE 'balanced'
+  END;
+
+  BEGIN
+    v_inv_id := (p_payload ->> 'inventory_item_id')::uuid;
+  EXCEPTION
+    WHEN others THEN
+      RETURN jsonb_build_object('ok', false, 'error', 'ID stok biji kopi tidak valid.');
+  END;
+
+  SELECT * INTO v_inv_row
+  FROM public.inventory_items
+  WHERE id = v_inv_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Stok biji kopi tidak ditemukan di database.');
+  END IF;
+
+  v_stock_before := coalesce(v_inv_row.current_stock, 0);
+  IF v_stock_before + 0.0001 < v_deduct THEN
+    RETURN jsonb_build_object(
+      'ok', false,
+      'error', format('Stok "%s" tidak mencukupi (%s %s tersisa, butuh %s %s).', v_inv_row.name, v_stock_before, v_inv_row.unit, v_deduct, v_inv_row.unit)
+    );
+  END IF;
+
+  v_stock_after := greatest(0, round((v_stock_before - v_deduct)::numeric, 4));
+
+  UPDATE public.inventory_items
+  SET current_stock = v_stock_after,
+      updated_at = now()
+  WHERE id = v_inv_id;
+
+  INSERT INTO public.shift_calibrations (
+    id, shift_id, shift_number, menu_id, menu_name,
+    inventory_item_id, inventory_item_name, inventory_unit,
+    dose_grams, shots_count, total_grams, deducted_stock_qty,
+    yield_ml, extraction_seconds, grind_setting, taste_result,
+    notes, barista_id, barista_name, barista_role,
+    stock_before, stock_after, created_at
+  )
+  VALUES (
+    v_id,
+    coalesce(p_payload ->> 'shift_id', ''),
+    coalesce(p_payload ->> 'shift_number', ''),
+    coalesce(p_payload ->> 'menu_id', ''),
+    coalesce(p_payload ->> 'menu_name', ''),
+    v_inv_id::text,
+    coalesce(nullif(trim(p_payload ->> 'inventory_item_name'), ''), v_inv_row.name),
+    coalesce(nullif(trim(p_payload ->> 'inventory_unit'), ''), v_inv_row.unit),
+    coalesce((p_payload ->> 'dose_grams')::numeric, 18),
+    greatest(1, coalesce((p_payload ->> 'shots_count')::integer, 1)),
+    coalesce((p_payload ->> 'total_grams')::numeric, v_deduct),
+    v_deduct,
+    NULLIF(p_payload ->> 'yield_ml', '')::numeric,
+    NULLIF(p_payload ->> 'extraction_seconds', '')::numeric,
+    coalesce(p_payload ->> 'grind_setting', ''),
+    v_taste,
+    coalesce(p_payload ->> 'notes', ''),
+    coalesce(p_payload ->> 'barista_id', ''),
+    coalesce(nullif(trim(p_payload ->> 'barista_name'), ''), 'Barista'),
+    coalesce(nullif(trim(p_payload ->> 'barista_role'), ''), public.get_current_employee_role()),
+    v_stock_before,
+    v_stock_after,
+    coalesce(NULLIF(p_payload ->> 'created_at', '')::timestamptz, now())
+  )
+  ON CONFLICT (id) DO NOTHING;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'id', v_id,
+    'stock_before', v_stock_before,
+    'stock_after', v_stock_after
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.delete_shift_calibration_atomic(p_calibration_id text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_cal public.shift_calibrations%ROWTYPE;
+  v_inv_id uuid;
+  v_new_stock numeric(12,4);
+BEGIN
+  IF NOT public.is_active_calibration_manager() THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Hanya Owner, Manager, atau Head Barista yang dapat menghapus catatan kalibrasi.');
+  END IF;
+
+  SELECT * INTO v_cal
+  FROM public.shift_calibrations
+  WHERE id = p_calibration_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Catatan kalibrasi tidak ditemukan.');
+  END IF;
+
+  BEGIN
+    v_inv_id := v_cal.inventory_item_id::uuid;
+    UPDATE public.inventory_items
+    SET current_stock = round((coalesce(current_stock, 0) + coalesce(v_cal.deducted_stock_qty, 0))::numeric, 4),
+        updated_at = now()
+    WHERE id = v_inv_id
+    RETURNING current_stock INTO v_new_stock;
+  EXCEPTION
+    WHEN others THEN
+      v_new_stock := NULL;
+  END;
+
+  DELETE FROM public.shift_calibrations WHERE id = p_calibration_id;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'restored_qty', v_cal.deducted_stock_qty,
+    'new_stock', v_new_stock
+  );
+END;
+$$;
+
 -- Izinkan eksekusi fungsi helper & RPC oleh anon/authenticated (validasi role dilakukan di dalam fungsi)
 GRANT EXECUTE ON FUNCTION public.get_app_session_token() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_current_employee_role() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_current_employee_id() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.is_active_employee() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.is_active_manager_or_owner() TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.is_active_head_barista_or_owner() TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.is_active_calibration_manager() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.is_active_owner() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_my_employee_profile() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.authenticate_employee_username(text, text) TO anon, authenticated;
@@ -1975,10 +2246,12 @@ GRANT EXECUTE ON FUNCTION public.get_pos_store_settings() TO anon, authenticated
 REVOKE EXECUTE ON FUNCTION public.next_order_number() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.checkout_order_atomic(jsonb) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cancel_order_atomic(uuid, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_shift_calibration_atomic(jsonb) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.delete_shift_calibration_atomic(text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_owner_alert_emails() TO anon, authenticated;
 
 -- -----------------------------------------------------------------------------
--- 11. STRICT RLS PER-ROLE (OWNER vs MANAGER vs CASHIER)
+-- 11. STRICT RLS PER-ROLE (OWNER vs MANAGER vs HEAD BARISTA vs CASHIER)
 -- -----------------------------------------------------------------------------
 DO $$
 DECLARE
@@ -2008,7 +2281,11 @@ BEGIN
     'whatsapp_logs',
     'cashier_shifts',
     'petty_cash_transactions',
-    'petty_cash_weekly_budgets'
+    'petty_cash_weekly_budgets',
+    'employee_shift_schedules',
+    'employee_allowance_quotas',
+    'employee_allowance_logs',
+    'shift_calibrations'
   ]
   LOOP
     EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO anon, authenticated', t);
@@ -2265,6 +2542,43 @@ DROP POLICY IF EXISTS "Manager/Owner delete petty_cash_weekly_budgets" ON public
 CREATE POLICY "Manager/Owner delete petty_cash_weekly_budgets"
   ON public.petty_cash_weekly_budgets FOR DELETE TO anon, authenticated USING (public.is_active_manager_or_owner());
 
+DROP POLICY IF EXISTS "Staff read employee_shift_schedules" ON public.employee_shift_schedules;
+CREATE POLICY "Staff read employee_shift_schedules"
+  ON public.employee_shift_schedules FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Owner/HeadBarista manage employee_shift_schedules" ON public.employee_shift_schedules;
+CREATE POLICY "Owner/HeadBarista manage employee_shift_schedules"
+  ON public.employee_shift_schedules FOR ALL TO anon, authenticated
+  USING (public.is_active_head_barista_or_owner())
+  WITH CHECK (public.is_active_head_barista_or_owner());
+
+DROP POLICY IF EXISTS "Staff read employee_allowance_quotas" ON public.employee_allowance_quotas;
+CREATE POLICY "Staff read employee_allowance_quotas"
+  ON public.employee_allowance_quotas FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Owner/HeadBarista manage employee_allowance_quotas" ON public.employee_allowance_quotas;
+CREATE POLICY "Owner/HeadBarista manage employee_allowance_quotas"
+  ON public.employee_allowance_quotas FOR ALL TO anon, authenticated
+  USING (public.is_active_head_barista_or_owner())
+  WITH CHECK (public.is_active_head_barista_or_owner());
+
+DROP POLICY IF EXISTS "Staff read employee_allowance_logs" ON public.employee_allowance_logs;
+CREATE POLICY "Staff read employee_allowance_logs"
+  ON public.employee_allowance_logs FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Owner/HeadBarista manage employee_allowance_logs" ON public.employee_allowance_logs;
+CREATE POLICY "Owner/HeadBarista manage employee_allowance_logs"
+  ON public.employee_allowance_logs FOR ALL TO anon, authenticated
+  USING (public.is_active_head_barista_or_owner())
+  WITH CHECK (public.is_active_head_barista_or_owner());
+
+DROP POLICY IF EXISTS "Staff read shift_calibrations" ON public.shift_calibrations;
+CREATE POLICY "Staff read shift_calibrations"
+  ON public.shift_calibrations FOR SELECT TO anon, authenticated USING (public.is_active_employee());
+DROP POLICY IF EXISTS "Staff insert shift_calibrations" ON public.shift_calibrations;
+CREATE POLICY "Staff insert shift_calibrations"
+  ON public.shift_calibrations FOR INSERT TO anon, authenticated WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Manager/HeadBarista/Owner delete shift_calibrations" ON public.shift_calibrations;
+CREATE POLICY "Manager/HeadBarista/Owner delete shift_calibrations"
+  ON public.shift_calibrations FOR DELETE TO anon, authenticated USING (public.is_active_calibration_manager());
+
 -- Aktifkan publikasi Realtime untuk tabel sinkronisasi lintas perangkat
 DO $$
 DECLARE
@@ -2276,7 +2590,11 @@ BEGIN
       'restock_requests',
       'cashier_shifts',
       'petty_cash_transactions',
-      'petty_cash_weekly_budgets'
+      'petty_cash_weekly_budgets',
+      'employee_shift_schedules',
+      'employee_allowance_quotas',
+      'employee_allowance_logs',
+      'shift_calibrations'
     ]
     LOOP
       IF NOT EXISTS (

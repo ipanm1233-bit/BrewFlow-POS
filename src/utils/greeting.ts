@@ -22,6 +22,7 @@ export interface CashierGreetingModel {
 const ROLE_DISPLAY_LABELS: Record<UserRole, string> = {
   owner: 'Owner',
   manager: 'Manager',
+  head_barista: 'Head Barista',
   cashier: 'Kasir',
 };
 

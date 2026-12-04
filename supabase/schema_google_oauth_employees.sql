@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS public.employees (
   email text NOT NULL UNIQUE,
   username text UNIQUE,
   password_hash text,
-  role text NOT NULL CHECK (role IN ('owner', 'manager', 'cashier')) DEFAULT 'cashier',
+  role text NOT NULL CHECK (role IN ('owner', 'manager', 'head_barista', 'cashier')) DEFAULT 'cashier',
   phone_number text DEFAULT '-',
   is_active boolean NOT NULL DEFAULT true,
   shift text DEFAULT 'Shift Pagi (07:00 - 15:00)',
@@ -178,7 +178,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-  SELECT public.get_current_employee_role() IN ('owner', 'manager', 'cashier');
+  SELECT public.get_current_employee_role() IN ('owner', 'manager', 'head_barista', 'cashier');
 $$;
 
 CREATE OR REPLACE FUNCTION public.is_active_manager_or_owner()
@@ -522,22 +522,37 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
+  v_role text;
   v_rows jsonb;
 BEGIN
-  IF NOT public.is_active_owner() THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Hanya Owner aktif yang dapat membaca seluruh daftar karyawan.');
+  v_role := public.get_current_employee_role();
+  IF v_role NOT IN ('owner', 'head_barista') THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Hanya Owner atau Head Barista aktif yang dapat membaca daftar karyawan.');
   END IF;
 
-  SELECT coalesce(
-    jsonb_agg(
-      (to_jsonb(e) - 'password_hash')
-      || jsonb_build_object('has_password', (e.password_hash IS NOT NULL AND e.password_hash <> ''))
-      ORDER BY e.created_at ASC
-    ),
-    '[]'::jsonb
-  )
-  INTO v_rows
-  FROM public.employees e;
+  IF v_role = 'owner' THEN
+    SELECT coalesce(
+      jsonb_agg(
+        (to_jsonb(e) - 'password_hash')
+        || jsonb_build_object('has_password', (e.password_hash IS NOT NULL AND e.password_hash <> ''))
+        ORDER BY e.created_at ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_rows
+    FROM public.employees e;
+  ELSE
+    SELECT coalesce(
+      jsonb_agg(
+        (to_jsonb(e) - 'password_hash' - 'monthly_salary' - 'emergency_contact' - 'notes')
+        || jsonb_build_object('monthly_salary', 0, 'has_password', false)
+        ORDER BY e.created_at ASC
+      ),
+      '[]'::jsonb
+    )
+    INTO v_rows
+    FROM public.employees e;
+  END IF;
 
   RETURN jsonb_build_object('ok', true, 'employees', v_rows);
 END;
@@ -581,7 +596,7 @@ BEGIN
   v_clean_prev_email := nullif(lower(trim(coalesce(p_previous_email, ''))), '');
   v_clean_username := nullif(lower(trim(regexp_replace(coalesce(p_username, ''), '^@+', ''))), '');
   v_clean_role := CASE
-    WHEN lower(trim(coalesce(p_role, ''))) IN ('owner', 'manager', 'cashier') THEN lower(trim(p_role))
+    WHEN lower(trim(coalesce(p_role, ''))) IN ('owner', 'manager', 'head_barista', 'cashier') THEN lower(trim(p_role))
     ELSE 'cashier'
   END;
 

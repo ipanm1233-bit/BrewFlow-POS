@@ -16,6 +16,7 @@ import type {
 } from '../../types';
 import { formatDateTime, formatRupiah } from '../../utils/format';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../../utils/pagination';
+import { getRoleDisplayLabel } from '../../utils/rbac';
 import { DataTablePagination } from '../common/DataTablePagination';
 import { SearchableSelect } from '../common/SearchableSelect';
 
@@ -24,9 +25,7 @@ interface FinanceActivityLogSectionProps {
 }
 
 function getRoleLabel(role: UserRole): string {
-  if (role === 'owner') return 'Owner';
-  if (role === 'manager') return 'Manager';
-  return 'Kasir';
+  return getRoleDisplayLabel(role);
 }
 
 export function FinanceActivityLogSection({ logs }: FinanceActivityLogSectionProps) {

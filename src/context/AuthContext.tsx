@@ -28,7 +28,10 @@ import {
 } from '../utils/googleAuth';
 import {
   canAccessPage as checkCanAccessPage,
+  canManageEmployeeAccounts,
+  canManageEmployeeAllowances,
   canManageEmployees,
+  canManageEmployeeShifts,
   canManageInventory,
   canManageOpnameSchedules,
   canViewHPP,
@@ -112,6 +115,9 @@ interface AuthContextValue {
   isOwner: boolean;
   canSeeHPP: boolean;
   canSeeEmployees: boolean;
+  canManageEmployeeAccounts: boolean;
+  canManageEmployeeShifts: boolean;
+  canManageEmployeeAllowances: boolean;
   canSeeOpnameScheduleSettings: boolean;
   canManageInventory: boolean;
 }
@@ -940,6 +946,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isOwner: user?.role === 'owner',
       canSeeHPP: user ? canViewHPP(user.role) : false,
       canSeeEmployees: user ? canManageEmployees(user.role) : false,
+      canManageEmployeeAccounts: user ? canManageEmployeeAccounts(user.role) : false,
+      canManageEmployeeShifts: user ? canManageEmployeeShifts(user.role) : false,
+      canManageEmployeeAllowances: user ? canManageEmployeeAllowances(user.role) : false,
       canSeeOpnameScheduleSettings: user ? canManageOpnameSchedules(user.role) : false,
       canManageInventory: user ? canManageInventory(user.role) : false,
     }),

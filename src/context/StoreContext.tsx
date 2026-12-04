@@ -17,6 +17,7 @@ import { mergeClientCatalog80s } from '../data/clientCatalog80s';
 import type {
   AppNotification,
   AssetCondition,
+  CalibrationTasteResult,
   CartItem,
   CashDenominationCount,
   CashierShiftRecord,
@@ -63,6 +64,7 @@ import type {
   RedemptionLimitConfig,
   RestockRequestRecord,
   RestockRequestStatus,
+  ShiftCalibrationRecord,
   StockOpnameDetailItem,
   StockOpnameLog,
   StockOpnameSchedule,
@@ -222,10 +224,18 @@ import {
   canCancelOrders,
   canDeleteCancelledOrders,
   canDeleteFinanceRecords,
+  canDeleteShiftCalibrations,
   canEditFinanceRecords,
 } from '../utils/rbac';
 import {
+  applyCalibrationStockDeduction,
+  restoreCalibrationStock,
+  validateShiftCalibrationInput,
+} from '../utils/shiftCalibration';
+import {
   cancelOrderInSupabase,
+  deleteEmployeeAllowanceLogFromSupabase,
+  deleteEmployeeShiftScheduleFromSupabase,
   deleteOperationalNotificationFromSupabase,
   deleteOperationalNotificationsBulkFromSupabase,
   deleteOrderFromSupabase,
@@ -233,12 +243,14 @@ import {
   deletePettyCashTransactionFromSupabase,
   deleteRestockRequestFromSupabase,
   deleteRestockRequestsBulkFromSupabase,
+  deleteShiftCalibrationInSupabase,
   deleteStoreVideoFromSupabase,
   deleteVendorFromSupabase,
   deleteVoucherFromSupabase,
   fetchLatestOperationalSyncFromSupabase,
   hydrateAllTablesFromSupabase,
   incrementVoucherUsageInSupabase,
+  insertEmployeeAllowanceLogToSupabase,
   insertOperationalNotificationToSupabase,
   insertPettyCashTransactionToSupabase,
   insertRestockRequestToSupabase,
@@ -256,9 +268,13 @@ import {
   mergeIncomingPettyCashWeeklyBudgets,
   persistMemberRedemptionToSupabase,
   persistMembershipProgramToSupabase,
+  recordShiftCalibrationInSupabase,
   updateCustomerPointsInSupabase,
   updateRestockRequestStatusInSupabase,
   upsertCashierShiftToSupabase,
+  upsertEmployeeAllowanceQuotaToSupabase,
+  upsertEmployeeShiftScheduleToSupabase,
+  upsertEmployeeShiftSchedulesBulkToSupabase,
   upsertPettyCashWeeklyBudgetToSupabase,
   upsertStoreVideoToSupabase,
   upsertVendorToSupabase,
@@ -404,6 +420,7 @@ interface StoreContextValue {
   employeeAllowances: EmployeeAllowanceLog[];
   employeeAllowanceQuotas: Record<string, EmployeeAllowanceQuota>;
   employeeShiftSchedules: EmployeeShiftSchedule[];
+  shiftCalibrations: ShiftCalibrationRecord[];
   employeesSyncStatus: 'idle' | 'synced' | 'local_only' | 'error';
   employeesSyncError: string | null;
   settings: StoreSettings;
@@ -680,6 +697,29 @@ interface StoreContextValue {
     skippedCount: number;
     skippedReasons: string[];
   };
+  recordShiftCalibration: (input: {
+    menuId: string;
+    inventoryItemId: string;
+    doseGrams: number;
+    shotsCount: number;
+    yieldMl?: number;
+    extractionSeconds?: number;
+    grindSetting?: string;
+    tasteResult: CalibrationTasteResult;
+    notes?: string;
+    baristaId?: string;
+    baristaName: string;
+    baristaRole: UserRole;
+  }) => Promise<{
+    ok: boolean;
+    message: string;
+    calibration?: ShiftCalibrationRecord;
+    syncedToSupabase?: boolean;
+  }>;
+  deleteShiftCalibration: (input: {
+    calibrationId: string;
+    actorRole: UserRole;
+  }) => Promise<{ ok: boolean; message: string; syncedToSupabase?: boolean }>;
   updatePurchase: (input: {
     purchaseId: string;
     patch: {
@@ -969,6 +1009,7 @@ const DISMISSED_AUTO_NOTIFS_STORAGE_KEY = 'brewflow_dismissed_auto_notifs_v1';
 const EMPLOYEE_ALLOWANCES_STORAGE_KEY = 'brewflow_employee_allowances_v1';
 const EMPLOYEE_ALLOWANCE_QUOTAS_STORAGE_KEY = 'brewflow_employee_allowance_quotas_v1';
 const EMPLOYEE_SHIFT_SCHEDULES_STORAGE_KEY = 'brewflow_employee_shift_schedules_v1';
+const SHIFT_CALIBRATIONS_STORAGE_KEY = 'brewflow_shift_calibrations_v1';
 const MENU_BUNDLES_STORAGE_KEY = 'brewflow_menu_bundles_v1';
 const PURCHASE_META_STORAGE_KEY = 'brewflow_purchase_meta_v1';
 const FINANCE_INCOMES_STORAGE_KEY = 'brewflow_finance_incomes_v1';
@@ -1100,6 +1141,17 @@ function loadInitialEmployeeShiftSchedules(): EmployeeShiftSchedule[] {
     const raw = window.localStorage.getItem(EMPLOYEE_SHIFT_SCHEDULES_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as EmployeeShiftSchedule[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadInitialShiftCalibrations(): ShiftCalibrationRecord[] {
+  try {
+    const raw = window.localStorage.getItem(SHIFT_CALIBRATIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as ShiftCalibrationRecord[];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -1342,6 +1394,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   >(loadInitialEmployeeAllowanceQuotas);
   const [employeeShiftSchedules, setEmployeeShiftSchedules] = useState<EmployeeShiftSchedule[]>(
     loadInitialEmployeeShiftSchedules
+  );
+  const [shiftCalibrations, setShiftCalibrations] = useState<ShiftCalibrationRecord[]>(
+    loadInitialShiftCalibrations
   );
   const [employeesSyncStatus, setEmployeesSyncStatus] = useState<
     'idle' | 'synced' | 'local_only' | 'error'
@@ -4035,6 +4090,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const setEmployeeAllowanceQuota = useCallback(
     (employeeId: string, patch: Partial<Omit<EmployeeAllowanceQuota, 'employee_id'>>) => {
+      let savedQuota: EmployeeAllowanceQuota | null = null;
       setEmployeeAllowanceQuotas((prev) => {
         const base = prev[employeeId] ?? createDefaultAllowanceQuota(employeeId);
         const updated: EmployeeAllowanceQuota = {
@@ -4052,10 +4108,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ),
           updated_at: new Date().toISOString(),
         };
+        savedQuota = updated;
         const next = { ...prev, [employeeId]: updated };
         persistEmployeeAllowanceQuotas(next);
         return next;
       });
+      if (savedQuota) {
+        void upsertEmployeeAllowanceQuotaToSupabase(savedQuota);
+      }
     },
     [persistEmployeeAllowanceQuotas]
   );
@@ -4125,6 +4185,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistEmployeeAllowances(next);
         return next;
       });
+      void insertEmployeeAllowanceLogToSupabase(log);
 
       // Deduct BOM ingredients functionally so stock reflects employee meal/drink consumption without stale-closure races
       if (menu.recipes.length > 0) {
@@ -4242,6 +4303,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistEmployeeAllowances(next);
         return next;
       });
+      createdLogs.forEach((createdLog) => {
+        void insertEmployeeAllowanceLogToSupabase(createdLog);
+      });
 
       if (!input.skipInventoryDeduction && deductionItems.length > 0) {
         setInventory((prev) => computeRecipeStockDeductions(deductionItems, prev).updatedInventory);
@@ -4252,7 +4316,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         type: 'new_order',
         title: `Klaim Jatah Karyawan · ${emp.full_name}`,
         message: `${emp.full_name} mengambil jatah via POS${input.orderNumber ? ` (${input.orderNumber})` : ''}: ${itemsLabel}. Stok bahan otomatis disesuaikan.`,
-        targetRoles: ['owner', 'manager'],
+        targetRoles: ['owner', 'manager', 'head_barista'],
         senderName: input.recordedByName,
         targetPage: 'employees',
       });
@@ -4282,6 +4346,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistEmployeeAllowances(next);
         return next;
       });
+      void deleteEmployeeAllowanceLogFromSupabase(logId);
     },
     [persistEmployeeAllowances]
   );
@@ -4289,6 +4354,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const persistEmployeeShiftSchedules = useCallback((next: EmployeeShiftSchedule[]) => {
     try {
       window.localStorage.setItem(EMPLOYEE_SHIFT_SCHEDULES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const persistShiftCalibrations = useCallback((next: ShiftCalibrationRecord[]) => {
+    try {
+      window.localStorage.setItem(SHIFT_CALIBRATIONS_STORAGE_KEY, JSON.stringify(next));
     } catch {
       // Ignore storage quota errors
     }
@@ -4328,6 +4401,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistEmployeeShiftSchedules(next);
         return next;
       });
+      void upsertEmployeeShiftScheduleToSupabase(created);
       return {
         ok: true,
         shift: created,
@@ -4391,6 +4465,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistEmployeeShiftSchedules(next);
         return next;
       });
+      void upsertEmployeeShiftScheduleToSupabase(updated);
       return {
         ok: true,
         shift: updated,
@@ -4408,6 +4483,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistEmployeeShiftSchedules(next);
         return next;
       });
+      void deleteEmployeeShiftScheduleFromSupabase(shiftId);
     },
     [persistEmployeeShiftSchedules]
   );
@@ -4421,31 +4497,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const shiftA = employeeShiftSchedules.find((s) => s.id === shiftAId)!;
       const shiftB = employeeShiftSchedules.find((s) => s.id === shiftBId)!;
       const nowIso = new Date().toISOString();
+      const swappedA: EmployeeShiftSchedule = {
+        ...shiftA,
+        employee_id: shiftB.employee_id,
+        employee_name: shiftB.employee_name,
+        updated_at: nowIso,
+      };
+      const swappedB: EmployeeShiftSchedule = {
+        ...shiftB,
+        employee_id: shiftA.employee_id,
+        employee_name: shiftA.employee_name,
+        updated_at: nowIso,
+      };
       setEmployeeShiftSchedules((prev) => {
         const next = prev
           .map((item) => {
-            if (item.id === shiftA.id) {
-              return {
-                ...item,
-                employee_id: shiftB.employee_id,
-                employee_name: shiftB.employee_name,
-                updated_at: nowIso,
-              };
-            }
-            if (item.id === shiftB.id) {
-              return {
-                ...item,
-                employee_id: shiftA.employee_id,
-                employee_name: shiftA.employee_name,
-                updated_at: nowIso,
-              };
-            }
+            if (item.id === shiftA.id) return swappedA;
+            if (item.id === shiftB.id) return swappedB;
             return item;
           })
           .sort((a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time));
         persistEmployeeShiftSchedules(next);
         return next;
       });
+      void upsertEmployeeShiftSchedulesBulkToSupabase([swappedA, swappedB]);
       return check;
     },
     [employeeShiftSchedules, employees, persistEmployeeShiftSchedules]
@@ -4475,6 +4550,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           persistEmployeeShiftSchedules(next);
           return next;
         });
+        void upsertEmployeeShiftSchedulesBulkToSupabase(createdBatch);
       }
       return {
         addedCount: plan.validShiftsToAdd.length,
@@ -4485,6 +4561,156 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
     },
     [employeeShiftSchedules, employees, persistEmployeeShiftSchedules]
+  );
+
+  const recordShiftCalibration = useCallback(
+    async (input: {
+      menuId: string;
+      inventoryItemId: string;
+      doseGrams: number;
+      shotsCount: number;
+      yieldMl?: number;
+      extractionSeconds?: number;
+      grindSetting?: string;
+      tasteResult: CalibrationTasteResult;
+      notes?: string;
+      baristaId?: string;
+      baristaName: string;
+      baristaRole: UserRole;
+    }): Promise<{
+      ok: boolean;
+      message: string;
+      calibration?: ShiftCalibrationRecord;
+      syncedToSupabase?: boolean;
+    }> => {
+      const validation = validateShiftCalibrationInput(
+        {
+          shift: activeCashierShift,
+          menuId: input.menuId,
+          inventoryItemId: input.inventoryItemId,
+          doseGrams: input.doseGrams,
+          shotsCount: input.shotsCount,
+          yieldMl: input.yieldMl,
+          extractionSeconds: input.extractionSeconds,
+          tasteResult: input.tasteResult,
+        },
+        inventory,
+        menus
+      );
+
+      if (!validation.ok || !activeCashierShift) {
+        return {
+          ok: false,
+          message: validation.error || 'Data kalibrasi belum valid.',
+        };
+      }
+
+      const menu = menus.find((m) => m.id === input.menuId)!;
+      const beanItem = inventory.find((i) => i.id === input.inventoryItemId)!;
+      const nowIso = new Date().toISOString();
+      const calibration: ShiftCalibrationRecord = {
+        id: `cal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        shift_id: activeCashierShift.id,
+        shift_number: activeCashierShift.shift_number,
+        menu_id: menu.id,
+        menu_name: menu.name,
+        inventory_item_id: beanItem.id,
+        inventory_item_name: beanItem.name,
+        inventory_unit: beanItem.unit,
+        dose_grams: Number(input.doseGrams),
+        shots_count: Math.floor(Number(input.shotsCount)),
+        total_grams: validation.totalGrams,
+        deducted_stock_qty: validation.deductedStockQty,
+        yield_ml: input.yieldMl !== undefined ? Number(input.yieldMl) : undefined,
+        extraction_seconds:
+          input.extractionSeconds !== undefined ? Number(input.extractionSeconds) : undefined,
+        grind_setting: input.grindSetting?.trim() || undefined,
+        taste_result: input.tasteResult,
+        notes: input.notes?.trim() || undefined,
+        barista_id: input.baristaId,
+        barista_name: input.baristaName,
+        barista_role: input.baristaRole,
+        stock_before: validation.stockBefore,
+        stock_after: validation.stockAfter,
+        created_at: nowIso,
+      };
+
+      // Optimistically update local coffee bean stock and calibration log
+      setInventory((prev) =>
+        applyCalibrationStockDeduction(prev, beanItem.id, validation.deductedStockQty)
+      );
+      setShiftCalibrations((prev) => {
+        const next = [calibration, ...prev];
+        persistShiftCalibrations(next);
+        return next;
+      });
+
+      const syncRes = await recordShiftCalibrationInSupabase(calibration);
+      if (syncRes.mode === 'supabase' && syncRes.synced && typeof syncRes.stockAfter === 'number') {
+        const authoritativeStock = syncRes.stockAfter;
+        setInventory((prev) =>
+          prev.map((item) =>
+            item.id === beanItem.id
+              ? { ...item, current_stock: authoritativeStock, updated_at: new Date().toISOString() }
+              : item
+          )
+        );
+      }
+
+      return {
+        ok: true,
+        calibration,
+        syncedToSupabase: syncRes.synced,
+        message:
+          syncRes.mode === 'supabase' && !syncRes.synced
+            ? `Kalibrasi ${menu.name} (${validation.totalGrams}g ${beanItem.name}) dicatat & stok lokal terpotong, namun sinkronisasi database tertunda: ${syncRes.error ?? 'periksa SQL terbaru'}.`
+            : `Kalibrasi ${menu.name} berhasil dicatat. Stok ${beanItem.name} berkurang ${validation.deductedStockQty} ${beanItem.unit} (sisa ${validation.stockAfter} ${beanItem.unit}).`,
+      };
+    },
+    [activeCashierShift, inventory, menus, persistShiftCalibrations]
+  );
+
+  const deleteShiftCalibration = useCallback(
+    async (input: {
+      calibrationId: string;
+      actorRole: UserRole;
+    }): Promise<{ ok: boolean; message: string; syncedToSupabase?: boolean }> => {
+      if (!canDeleteShiftCalibrations(input.actorRole)) {
+        return {
+          ok: false,
+          message: 'Hanya Owner, Manager, atau Head Barista yang dapat menghapus catatan kalibrasi.',
+        };
+      }
+      const target = shiftCalibrations.find((c) => c.id === input.calibrationId);
+      if (!target) {
+        return { ok: false, message: 'Catatan kalibrasi tidak ditemukan.' };
+      }
+
+      let restoredStockAfter: number | undefined;
+      setInventory((prev) => {
+        const next = restoreCalibrationStock(
+          prev,
+          target.inventory_item_id,
+          target.deducted_stock_qty
+        );
+        restoredStockAfter = next.find((i) => i.id === target.inventory_item_id)?.current_stock;
+        return next;
+      });
+
+      setShiftCalibrations((prev) => {
+        const next = prev.filter((item) => item.id !== target.id);
+        persistShiftCalibrations(next);
+        return next;
+      });
+
+      const syncRes = await deleteShiftCalibrationInSupabase(target, restoredStockAfter);
+      return {
+        ok: true,
+        syncedToSupabase: syncRes.synced,
+        message: `Catatan kalibrasi ${target.menu_name} dihapus & stok ${target.inventory_item_name} (+${target.deducted_stock_qty} ${target.inventory_unit}) telah dipulihkan.`,
+      };
+    },
+    [persistShiftCalibrations, shiftCalibrations]
   );
 
   const persistFinanceIncomes = useCallback((next: FinanceIncomeRecord[]) => {
@@ -5746,6 +5972,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           setPettyCashWeeklyBudgets(hydrated.pettyCashWeeklyBudgets);
           persistPettyCashBudgets(hydrated.pettyCashWeeklyBudgets);
         }
+        if (hydrated.employeeShiftSchedules) {
+          setEmployeeShiftSchedules(hydrated.employeeShiftSchedules);
+          persistEmployeeShiftSchedules(hydrated.employeeShiftSchedules);
+        }
+        if (hydrated.employeeAllowanceQuotas) {
+          setEmployeeAllowanceQuotas((prev) => {
+            const merged = { ...prev, ...hydrated.employeeAllowanceQuotas };
+            persistEmployeeAllowanceQuotas(merged);
+            return merged;
+          });
+        }
+        if (hydrated.employeeAllowances) {
+          setEmployeeAllowances(hydrated.employeeAllowances);
+          persistEmployeeAllowances(hydrated.employeeAllowances);
+        }
+        if (hydrated.shiftCalibrations) {
+          setShiftCalibrations(hydrated.shiftCalibrations);
+          persistShiftCalibrations(hydrated.shiftCalibrations);
+        }
       }
 
       // Extract employees from SECURITY DEFINER RPC first (works for both Google OAuth & Username sessions).
@@ -6961,6 +7206,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       employeeAllowances,
       employeeAllowanceQuotas,
       employeeShiftSchedules,
+      shiftCalibrations,
       employeesSyncStatus,
       employeesSyncError,
       settings,
@@ -7045,6 +7291,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteEmployeeShift,
       swapEmployeeShifts,
       copyPreviousWeekShifts,
+      recordShiftCalibration,
+      deleteShiftCalibration,
       addFinanceIncome,
       updateFinanceIncome,
       deleteFinanceIncome,
@@ -7094,6 +7342,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       employeeAllowances,
       employeeAllowanceQuotas,
       employeeShiftSchedules,
+      shiftCalibrations,
       employeesSyncStatus,
       employeesSyncError,
       settings,
@@ -7178,6 +7427,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteEmployeeShift,
       swapEmployeeShifts,
       copyPreviousWeekShifts,
+      recordShiftCalibration,
+      deleteShiftCalibration,
       addFinanceIncome,
       updateFinanceIncome,
       deleteFinanceIncome,

@@ -13,22 +13,22 @@ export const NAV_ITEMS: NavItemConfig[] = [
   {
     id: 'dashboard',
     label: 'Dashboard',
-    allowedRoles: ['owner', 'manager', 'cashier'],
+    allowedRoles: ['owner', 'manager', 'head_barista', 'cashier'],
   },
   {
     id: 'pos',
     label: 'Kasir / POS',
-    allowedRoles: ['owner', 'manager', 'cashier'],
+    allowedRoles: ['owner', 'manager', 'head_barista', 'cashier'],
   },
   {
     id: 'orders',
     label: 'Pesanan',
-    allowedRoles: ['owner', 'manager', 'cashier'],
+    allowedRoles: ['owner', 'manager', 'head_barista', 'cashier'],
   },
   {
     id: 'vouchers',
     label: 'Voucher & Rush Hour',
-    allowedRoles: ['owner', 'manager', 'cashier'],
+    allowedRoles: ['owner', 'manager', 'head_barista', 'cashier'],
   },
   {
     id: 'menu-hpp',
@@ -60,22 +60,22 @@ export const NAV_ITEMS: NavItemConfig[] = [
   {
     id: 'stock-opname',
     label: 'Stock Opname',
-    allowedRoles: ['owner', 'manager'],
+    allowedRoles: ['owner', 'manager', 'head_barista'],
   },
   {
     id: 'membership',
     label: 'Membership',
-    allowedRoles: ['owner', 'manager', 'cashier'],
+    allowedRoles: ['owner', 'manager', 'head_barista', 'cashier'],
   },
   {
     id: 'tv-display',
     label: 'Display TV Store',
-    allowedRoles: ['owner', 'manager', 'cashier'],
+    allowedRoles: ['owner', 'manager', 'head_barista', 'cashier'],
   },
   {
     id: 'employees',
     label: 'Karyawan',
-    allowedRoles: ['owner'],
+    allowedRoles: ['owner', 'head_barista'],
   },
   {
     id: 'settings',
@@ -102,8 +102,32 @@ export function canViewHPP(role: UserRole): boolean {
   return role === 'owner';
 }
 
+/**
+ * Can open the Employees module (Owner: full access; Head Barista: shift & allowance only).
+ */
 export function canManageEmployees(role: UserRole): boolean {
+  return role === 'owner' || role === 'head_barista';
+}
+
+/**
+ * Can add, edit, delete, or change credentials/roles/salaries of employee master records.
+ */
+export function canManageEmployeeAccounts(role: UserRole): boolean {
   return role === 'owner';
+}
+
+/**
+ * Can manage weekly employee shift schedules (Owner & Head Barista).
+ */
+export function canManageEmployeeShifts(role: UserRole): boolean {
+  return role === 'owner' || role === 'head_barista';
+}
+
+/**
+ * Can manage employee meal & drink allowances and quotas (Owner & Head Barista).
+ */
+export function canManageEmployeeAllowances(role: UserRole): boolean {
+  return role === 'owner' || role === 'head_barista';
 }
 
 export function canManageOpnameSchedules(role: UserRole): boolean {
@@ -142,6 +166,10 @@ export function canDeleteCancelledOrders(role: UserRole): boolean {
   return role === 'owner';
 }
 
+export function canDeleteShiftCalibrations(role: UserRole): boolean {
+  return role === 'owner' || role === 'manager' || role === 'head_barista';
+}
+
 export function canEditFinanceRecords(role: UserRole): boolean {
   return role === 'owner';
 }
@@ -156,6 +184,8 @@ export function getRoleDisplayLabel(role: UserRole): string {
       return 'Owner';
     case 'manager':
       return 'Manager';
+    case 'head_barista':
+      return 'Head Barista';
     case 'cashier':
       return 'Kasir';
   }

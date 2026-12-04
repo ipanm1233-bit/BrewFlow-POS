@@ -1,13 +1,18 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
+  AllowanceCategoryKind,
   AppNotification,
   AssetCondition,
+  CalibrationTasteResult,
   CashDenominationCount,
   CashReconciliationStatus,
   CashierShiftRecord,
   CashierShiftStatus,
   Category,
   Customer,
+  EmployeeAllowanceLog,
+  EmployeeAllowanceQuota,
+  EmployeeShiftSchedule,
   ExpenseCategoryId,
   ExpensePaymentMethod,
   InventoryItem,
@@ -32,7 +37,10 @@ import type {
   PurchaseRecord,
   RestockRequestRecord,
   RestockRequestStatus,
+  ShiftCalibrationRecord,
   ShiftFinancialSnapshot,
+  ShiftScheduleType,
+  ShiftStation,
   StockOpnameDetailItem,
   StockOpnameLog,
   StockOpnameSchedule,
@@ -49,6 +57,7 @@ import type {
 } from '../types';
 import type { SupabaseSyncStatus } from './posService';
 import { normalizeOrderStatus } from '../utils/financeAnalytics';
+import { normalizeEmployeeRole } from '../utils/googleAuth';
 import { hydratePurchaseRowFromDb } from '../utils/purchaseMetaSync';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -79,6 +88,10 @@ export interface HydratedSupabaseData {
   cashierShifts?: CashierShiftRecord[];
   pettyCashTransactions?: PettyCashTransaction[];
   pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
+  employeeShiftSchedules?: EmployeeShiftSchedule[];
+  employeeAllowanceQuotas?: Record<string, EmployeeAllowanceQuota>;
+  employeeAllowances?: EmployeeAllowanceLog[];
+  shiftCalibrations?: ShiftCalibrationRecord[];
 }
 
 export function mapStoreSettingsRow(
@@ -229,6 +242,10 @@ export async function hydrateAllTablesFromSupabase(
     cashierShiftRes,
     pettyCashTxRes,
     pettyCashBudgetRes,
+    employeeShiftRes,
+    allowanceQuotaRes,
+    allowanceLogRes,
+    shiftCalibrationRes,
   ] = await Promise.allSettled([
     supabase.from('categories').select('*').order('sort_order', { ascending: true }),
     supabase.from('inventory_items').select('*').order('name', { ascending: true }),
@@ -271,6 +288,22 @@ export async function hydrateAllTablesFromSupabase(
       .select('*')
       .order('week_start', { ascending: false })
       .limit(52),
+    supabase
+      .from('employee_shift_schedules')
+      .select('*')
+      .order('date', { ascending: false })
+      .limit(1000),
+    supabase.from('employee_allowance_quotas').select('*').limit(300),
+    supabase
+      .from('employee_allowance_logs')
+      .select('*')
+      .order('consumed_at', { ascending: false })
+      .limit(500),
+    supabase
+      .from('shift_calibrations')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(300),
   ]);
 
   const result: HydratedSupabaseData = {};
@@ -749,6 +782,69 @@ export async function hydrateAllTablesFromSupabase(
     }
   }
 
+  if (
+    employeeShiftRes.status === 'fulfilled' &&
+    !employeeShiftRes.value.error &&
+    Array.isArray(employeeShiftRes.value.data)
+  ) {
+    employeeShiftsTableUnavailable = false;
+    result.employeeShiftSchedules = (
+      employeeShiftRes.value.data as Array<Record<string, unknown>>
+    ).map(mapEmployeeShiftScheduleRow);
+  } else if (employeeShiftRes.status === 'fulfilled' && employeeShiftRes.value.error) {
+    if (isMissingTableOrSchemaError(employeeShiftRes.value.error)) {
+      employeeShiftsTableUnavailable = true;
+    }
+  }
+
+  if (
+    allowanceQuotaRes.status === 'fulfilled' &&
+    !allowanceQuotaRes.value.error &&
+    Array.isArray(allowanceQuotaRes.value.data)
+  ) {
+    allowanceQuotasTableUnavailable = false;
+    const quotaMap: Record<string, EmployeeAllowanceQuota> = {};
+    for (const row of allowanceQuotaRes.value.data as Array<Record<string, unknown>>) {
+      const mapped = mapEmployeeAllowanceQuotaRow(row);
+      if (mapped.employee_id) quotaMap[mapped.employee_id] = mapped;
+    }
+    result.employeeAllowanceQuotas = quotaMap;
+  } else if (allowanceQuotaRes.status === 'fulfilled' && allowanceQuotaRes.value.error) {
+    if (isMissingTableOrSchemaError(allowanceQuotaRes.value.error)) {
+      allowanceQuotasTableUnavailable = true;
+    }
+  }
+
+  if (
+    allowanceLogRes.status === 'fulfilled' &&
+    !allowanceLogRes.value.error &&
+    Array.isArray(allowanceLogRes.value.data)
+  ) {
+    allowanceLogsTableUnavailable = false;
+    result.employeeAllowances = (
+      allowanceLogRes.value.data as Array<Record<string, unknown>>
+    ).map(mapEmployeeAllowanceLogRow);
+  } else if (allowanceLogRes.status === 'fulfilled' && allowanceLogRes.value.error) {
+    if (isMissingTableOrSchemaError(allowanceLogRes.value.error)) {
+      allowanceLogsTableUnavailable = true;
+    }
+  }
+
+  if (
+    shiftCalibrationRes.status === 'fulfilled' &&
+    !shiftCalibrationRes.value.error &&
+    Array.isArray(shiftCalibrationRes.value.data)
+  ) {
+    shiftCalibrationsTableUnavailable = false;
+    result.shiftCalibrations = (
+      shiftCalibrationRes.value.data as Array<Record<string, unknown>>
+    ).map(mapShiftCalibrationRow);
+  } else if (shiftCalibrationRes.status === 'fulfilled' && shiftCalibrationRes.value.error) {
+    if (isMissingTableOrSchemaError(shiftCalibrationRes.value.error)) {
+      shiftCalibrationsTableUnavailable = true;
+    }
+  }
+
   return result;
 }
 
@@ -1183,6 +1279,10 @@ let whatsappLogsTableUnavailable = false;
 let cashierShiftsTableUnavailable = false;
 let pettyCashTxTableUnavailable = false;
 let pettyCashBudgetsTableUnavailable = false;
+let employeeShiftsTableUnavailable = false;
+let allowanceQuotasTableUnavailable = false;
+let allowanceLogsTableUnavailable = false;
+let shiftCalibrationsTableUnavailable = false;
 
 function isMissingTableOrSchemaError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -2130,6 +2230,493 @@ export async function upsertPettyCashWeeklyBudgetToSupabase(
         err instanceof Error
           ? err.message
           : 'Gagal menyimpan anggaran petty cash mingguan ke Supabase.',
+    };
+  }
+}
+
+export function mapEmployeeShiftScheduleRow(row: Record<string, unknown>): EmployeeShiftSchedule {
+  const rawType = String(row.type || 'work');
+  const type: ShiftScheduleType =
+    rawType === 'off' || rawType === 'sick' ? rawType : 'work';
+  return {
+    id: String(row.id || `shf-${Date.now()}`),
+    employee_id: String(row.employee_id || ''),
+    employee_name: String(row.employee_name || 'Karyawan'),
+    date: String(row.date || '').slice(0, 10),
+    shift_label: String(row.shift_label || 'Shift Pagi'),
+    start_time: String(row.start_time || '07:00'),
+    end_time: String(row.end_time || '15:00'),
+    station: (String(row.station || 'Barista & Kasir') as ShiftStation),
+    type,
+    notes: typeof row.notes === 'string' && row.notes.trim() ? row.notes : undefined,
+    created_by: String(row.created_by || 'Owner'),
+    created_at: String(row.created_at || new Date().toISOString()),
+    updated_at: String(row.updated_at || row.created_at || new Date().toISOString()),
+  };
+}
+
+export function mapEmployeeAllowanceQuotaRow(
+  row: Record<string, unknown>
+): EmployeeAllowanceQuota {
+  return {
+    employee_id: String(row.employee_id || ''),
+    daily_drink_quota: Math.max(0, Number(row.daily_drink_quota ?? 1)),
+    daily_food_quota: Math.max(0, Number(row.daily_food_quota ?? 1)),
+    monthly_budget_limit: Math.max(0, Number(row.monthly_budget_limit ?? 0)),
+    is_active: row.is_active !== false,
+    updated_at: String(row.updated_at || new Date().toISOString()),
+  };
+}
+
+export function mapEmployeeAllowanceLogRow(row: Record<string, unknown>): EmployeeAllowanceLog {
+  const rawKind = String(row.category_kind || row.kind || 'drink');
+  const category_kind: AllowanceCategoryKind = rawKind === 'food' ? 'food' : 'drink';
+  return {
+    id: String(row.id || `alw-${Date.now()}`),
+    employee_id: String(row.employee_id || ''),
+    employee_name: String(row.employee_name || 'Karyawan'),
+    menu_id: String(row.menu_id || ''),
+    menu_name: String(row.menu_name || 'Menu'),
+    category_kind,
+    quantity: Math.max(1, Number(row.quantity ?? 1)),
+    unit_hpp: Number(row.unit_hpp ?? 0),
+    total_hpp: Number(row.total_hpp ?? 0),
+    selling_price_value: Number(row.selling_price_value ?? 0),
+    notes: typeof row.notes === 'string' && row.notes.trim() ? row.notes : undefined,
+    recorded_by_name: String(row.recorded_by_name || row.recorded_by || 'Owner'),
+    consumed_at: String(row.consumed_at || row.created_at || new Date().toISOString()),
+  };
+}
+
+export function mapShiftCalibrationRow(row: Record<string, unknown>): ShiftCalibrationRecord {
+  const rawTaste = String(row.taste_result || 'balanced');
+  const taste: CalibrationTasteResult =
+    rawTaste === 'under' || rawTaste === 'over' ? rawTaste : 'balanced';
+  return {
+    id: String(row.id || `cal-${Date.now()}`),
+    shift_id: String(row.shift_id || ''),
+    shift_number: String(row.shift_number || ''),
+    menu_id: String(row.menu_id || ''),
+    menu_name: String(row.menu_name || 'Menu Kopi'),
+    inventory_item_id: String(row.inventory_item_id || ''),
+    inventory_item_name: String(row.inventory_item_name || 'Biji Kopi'),
+    inventory_unit: String(row.inventory_unit || 'gram'),
+    dose_grams: Number(row.dose_grams ?? 18),
+    shots_count: Math.max(1, Number(row.shots_count ?? 1)),
+    total_grams: Number(row.total_grams ?? 18),
+    deducted_stock_qty: Number(row.deducted_stock_qty ?? row.total_grams ?? 18),
+    yield_ml: row.yield_ml != null && row.yield_ml !== '' ? Number(row.yield_ml) : undefined,
+    extraction_seconds:
+      row.extraction_seconds != null && row.extraction_seconds !== ''
+        ? Number(row.extraction_seconds)
+        : undefined,
+    grind_setting:
+      typeof row.grind_setting === 'string' && row.grind_setting.trim()
+        ? row.grind_setting
+        : undefined,
+    taste_result: taste,
+    notes: typeof row.notes === 'string' && row.notes.trim() ? row.notes : undefined,
+    barista_id: typeof row.barista_id === 'string' ? row.barista_id : undefined,
+    barista_name: String(row.barista_name || 'Barista'),
+    barista_role: normalizeEmployeeRole(row.barista_role),
+    stock_before: row.stock_before != null ? Number(row.stock_before) : undefined,
+    stock_after: row.stock_after != null ? Number(row.stock_after) : undefined,
+    created_at: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+export async function upsertEmployeeShiftScheduleToSupabase(
+  schedule: EmployeeShiftSchedule
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || employeeShiftsTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { error } = await supabase.from('employee_shift_schedules').upsert(
+      {
+        id: schedule.id,
+        employee_id: schedule.employee_id,
+        employee_name: schedule.employee_name,
+        date: schedule.date,
+        shift_label: schedule.shift_label,
+        start_time: schedule.start_time,
+        end_time: schedule.end_time,
+        station: schedule.station,
+        type: schedule.type,
+        notes: schedule.notes ?? '',
+        created_by: schedule.created_by,
+        created_at: schedule.created_at,
+        updated_at: schedule.updated_at,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        employeeShiftsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menyimpan jadwal shift ke Supabase.',
+    };
+  }
+}
+
+export async function upsertEmployeeShiftSchedulesBulkToSupabase(
+  schedules: EmployeeShiftSchedule[]
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || employeeShiftsTableUnavailable || schedules.length === 0) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const payload = schedules.map((s) => ({
+      id: s.id,
+      employee_id: s.employee_id,
+      employee_name: s.employee_name,
+      date: s.date,
+      shift_label: s.shift_label,
+      start_time: s.start_time,
+      end_time: s.end_time,
+      station: s.station,
+      type: s.type,
+      notes: s.notes ?? '',
+      created_by: s.created_by,
+      created_at: s.created_at,
+      updated_at: s.updated_at,
+    }));
+    const { error } = await supabase
+      .from('employee_shift_schedules')
+      .upsert(payload, { onConflict: 'id' });
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        employeeShiftsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menyinkronkan jadwal shift ke Supabase.',
+    };
+  }
+}
+
+export async function deleteEmployeeShiftScheduleFromSupabase(
+  shiftId: string
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || employeeShiftsTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { error } = await supabase
+      .from('employee_shift_schedules')
+      .delete()
+      .eq('id', shiftId);
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        employeeShiftsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menghapus jadwal shift di Supabase.',
+    };
+  }
+}
+
+export async function upsertEmployeeAllowanceQuotaToSupabase(
+  quota: EmployeeAllowanceQuota
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || allowanceQuotasTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { error } = await supabase.from('employee_allowance_quotas').upsert(
+      {
+        employee_id: quota.employee_id,
+        daily_drink_quota: quota.daily_drink_quota,
+        daily_food_quota: quota.daily_food_quota,
+        monthly_budget_limit: quota.monthly_budget_limit ?? 0,
+        is_active: quota.is_active,
+        updated_at: quota.updated_at,
+      },
+      { onConflict: 'employee_id' }
+    );
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        allowanceQuotasTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menyimpan kuota jatah karyawan ke Supabase.',
+    };
+  }
+}
+
+export async function insertEmployeeAllowanceLogToSupabase(
+  log: EmployeeAllowanceLog
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || allowanceLogsTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { error } = await supabase.from('employee_allowance_logs').upsert(
+      {
+        id: log.id,
+        employee_id: log.employee_id,
+        employee_name: log.employee_name,
+        menu_id: log.menu_id,
+        menu_name: log.menu_name,
+        category_kind: log.category_kind,
+        quantity: log.quantity,
+        unit_hpp: log.unit_hpp,
+        total_hpp: log.total_hpp,
+        selling_price_value: log.selling_price_value,
+        notes: log.notes ?? '',
+        recorded_by_name: log.recorded_by_name,
+        consumed_at: log.consumed_at,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        allowanceLogsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menyimpan log jatah karyawan ke Supabase.',
+    };
+  }
+}
+
+export async function deleteEmployeeAllowanceLogFromSupabase(
+  logId: string
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || allowanceLogsTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const { error } = await supabase
+      .from('employee_allowance_logs')
+      .delete()
+      .eq('id', logId);
+    if (error) {
+      if (isMissingTableOrSchemaError(error)) {
+        allowanceLogsTableUnavailable = true;
+      }
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menghapus log jatah karyawan di Supabase.',
+    };
+  }
+}
+
+export async function recordShiftCalibrationInSupabase(
+  record: ShiftCalibrationRecord
+): Promise<SupabaseSyncStatus & { stockAfter?: number }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { mode: 'local', synced: true };
+  }
+
+  // 1. Prefer SECURITY DEFINER atomic RPC (handles stock deduction + log insert atomically for all active roles)
+  try {
+    const { data, error } = await supabase.rpc('record_shift_calibration_atomic', {
+      p_payload: {
+        id: record.id,
+        shift_id: record.shift_id,
+        shift_number: record.shift_number,
+        menu_id: record.menu_id,
+        menu_name: record.menu_name,
+        inventory_item_id: record.inventory_item_id,
+        inventory_item_name: record.inventory_item_name,
+        inventory_unit: record.inventory_unit,
+        dose_grams: record.dose_grams,
+        shots_count: record.shots_count,
+        total_grams: record.total_grams,
+        deducted_stock_qty: record.deducted_stock_qty,
+        yield_ml: record.yield_ml ?? null,
+        extraction_seconds: record.extraction_seconds ?? null,
+        grind_setting: record.grind_setting ?? '',
+        taste_result: record.taste_result,
+        notes: record.notes ?? '',
+        barista_id: record.barista_id ?? '',
+        barista_name: record.barista_name,
+        barista_role: record.barista_role,
+        created_at: record.created_at,
+      },
+    });
+
+    if (!error && data && typeof data === 'object') {
+      const payload = data as { ok?: boolean; error?: string; stock_after?: number };
+      if (payload.ok) {
+        shiftCalibrationsTableUnavailable = false;
+        return {
+          mode: 'supabase',
+          synced: true,
+          stockAfter: typeof payload.stock_after === 'number' ? payload.stock_after : undefined,
+        };
+      }
+      return {
+        mode: 'supabase',
+        synced: false,
+        error: payload.error || 'Gagal mencatat kalibrasi di database.',
+      };
+    }
+
+    const code = String(error?.code ?? '');
+    if (error && code !== 'PGRST202' && code !== '42883') {
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+  } catch {
+    // Fall through to direct table fallback when RPC is unavailable
+  }
+
+  // 2. Fallback: update inventory_items stock directly + insert shift_calibrations if table exists
+  try {
+    if (isUuid(record.inventory_item_id) && typeof record.stock_after === 'number') {
+      await supabase
+        .from('inventory_items')
+        .update({
+          current_stock: record.stock_after,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', record.inventory_item_id);
+    }
+
+    if (!shiftCalibrationsTableUnavailable) {
+      const { error: insertErr } = await supabase.from('shift_calibrations').upsert(
+        {
+          id: record.id,
+          shift_id: record.shift_id,
+          shift_number: record.shift_number,
+          menu_id: record.menu_id,
+          menu_name: record.menu_name,
+          inventory_item_id: record.inventory_item_id,
+          inventory_item_name: record.inventory_item_name,
+          inventory_unit: record.inventory_unit,
+          dose_grams: record.dose_grams,
+          shots_count: record.shots_count,
+          total_grams: record.total_grams,
+          deducted_stock_qty: record.deducted_stock_qty,
+          yield_ml: record.yield_ml ?? null,
+          extraction_seconds: record.extraction_seconds ?? null,
+          grind_setting: record.grind_setting ?? '',
+          taste_result: record.taste_result,
+          notes: record.notes ?? '',
+          barista_id: record.barista_id ?? '',
+          barista_name: record.barista_name,
+          barista_role: record.barista_role,
+          stock_before: record.stock_before ?? 0,
+          stock_after: record.stock_after ?? 0,
+          created_at: record.created_at,
+        },
+        { onConflict: 'id' }
+      );
+      if (insertErr) {
+        if (isMissingTableOrSchemaError(insertErr)) {
+          shiftCalibrationsTableUnavailable = true;
+        }
+        return { mode: 'supabase', synced: false, error: insertErr.message };
+      }
+    }
+
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menyinkronkan kalibrasi ke Supabase.',
+    };
+  }
+}
+
+export async function deleteShiftCalibrationInSupabase(
+  record: ShiftCalibrationRecord,
+  restoredStockAfter?: number
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { mode: 'local', synced: true };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('delete_shift_calibration_atomic', {
+      p_calibration_id: record.id,
+    });
+    if (!error && data && typeof data === 'object') {
+      const payload = data as { ok?: boolean; error?: string };
+      if (payload.ok) {
+        return { mode: 'supabase', synced: true };
+      }
+      return {
+        mode: 'supabase',
+        synced: false,
+        error: payload.error || 'Gagal menghapus kalibrasi di database.',
+      };
+    }
+
+    const code = String(error?.code ?? '');
+    if (error && code !== 'PGRST202' && code !== '42883') {
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+  } catch {
+    // Fall through to direct fallback
+  }
+
+  try {
+    if (isUuid(record.inventory_item_id) && typeof restoredStockAfter === 'number') {
+      await supabase
+        .from('inventory_items')
+        .update({
+          current_stock: restoredStockAfter,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', record.inventory_item_id);
+    }
+
+    if (!shiftCalibrationsTableUnavailable) {
+      const { error } = await supabase
+        .from('shift_calibrations')
+        .delete()
+        .eq('id', record.id);
+      if (error) {
+        if (isMissingTableOrSchemaError(error)) {
+          shiftCalibrationsTableUnavailable = true;
+        }
+        return { mode: 'supabase', synced: false, error: error.message };
+      }
+    }
+
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menghapus kalibrasi di Supabase.',
     };
   }
 }

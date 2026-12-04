@@ -41,9 +41,17 @@ export function normalizeEmail(email: string | null | undefined): string {
 export function normalizeEmployeeRole(raw: unknown): UserRole {
   const value = String(raw ?? '')
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
   if (value === 'owner' || value === 'pemilik' || value === 'admin') return 'owner';
   if (value === 'manager' || value === 'manajer') return 'manager';
+  if (
+    value === 'head_barista' ||
+    value === 'headbarista' ||
+    value === 'kepala_barista'
+  ) {
+    return 'head_barista';
+  }
   return 'cashier';
 }
 

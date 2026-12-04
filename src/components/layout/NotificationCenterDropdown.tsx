@@ -69,8 +69,8 @@ export function NotificationCenterDropdown({
   const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
 
-  // Owner -> Cashier message draft
-  const [msgTarget, setMsgTarget] = useState<'cashier' | 'manager' | 'all'>('cashier');
+  // Owner -> Staff message draft
+  const [msgTarget, setMsgTarget] = useState<'cashier' | 'head_barista' | 'manager' | 'all'>('cashier');
   const [msgTitle, setMsgTitle] = useState('');
   const [msgBody, setMsgBody] = useState('');
 
@@ -136,10 +136,12 @@ export function NotificationCenterDropdown({
     if (!msgBody.trim()) return;
     const targetRoles: UserRole[] =
       msgTarget === 'all'
-        ? ['cashier', 'manager', 'owner']
+        ? ['cashier', 'head_barista', 'manager', 'owner']
         : msgTarget === 'manager'
           ? ['manager', 'owner']
-          : ['cashier', 'owner'];
+          : msgTarget === 'head_barista'
+            ? ['head_barista', 'owner']
+            : ['cashier', 'owner'];
     sendOperationalMessage({
       title:
         msgTitle.trim() ||
@@ -590,10 +592,13 @@ export function NotificationCenterDropdown({
             <SearchableSelect
               id="ops-msg-target"
               value={msgTarget}
-              onChange={(e) => setMsgTarget(e.target.value as 'cashier' | 'manager' | 'all')}
+              onChange={(e) =>
+                setMsgTarget(e.target.value as 'cashier' | 'head_barista' | 'manager' | 'all')
+              }
               className="mt-1 h-9 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
             >
               <option value="cashier">Kasir / Barista</option>
+              <option value="head_barista">Head Barista</option>
               <option value="manager">Manager Shift</option>
               <option value="all">Semua Staf Kedai</option>
             </SearchableSelect>

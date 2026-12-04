@@ -69,7 +69,12 @@ const SHIFT_PRESETS = [
 ];
 
 export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
-  const { canSeeEmployees } = useAuth();
+  const {
+    canSeeEmployees,
+    canManageEmployeeAccounts,
+    canManageEmployeeShifts,
+    canManageEmployeeAllowances,
+  } = useAuth();
   const {
     employees,
     employeesSyncStatus,
@@ -86,7 +91,9 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
   } = useStore();
 
   // Tab state (Owner-only Employees, Shifting Schedule, vs Meal/Drink Allowance)
-  const [activeTab, setActiveTab] = useState<'list' | 'shifting' | 'allowance'>('list');
+  const [activeTab, setActiveTab] = useState<'list' | 'shifting' | 'allowance'>(() =>
+    canManageEmployeeAccounts ? 'list' : 'shifting'
+  );
 
   // Search, Filter & Pagination states
   const [empSearch, setEmpSearch] = useState('');
@@ -96,6 +103,12 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [loginLogPage, setLoginLogPage] = useState(1);
   const [loginLogPageSize, setLoginLogPageSize] = useState(DEFAULT_PAGE_SIZE);
+
+  useEffect(() => {
+    if (!canManageEmployeeAccounts && activeTab === 'list') {
+      setActiveTab('shifting');
+    }
+  }, [canManageEmployeeAccounts, activeTab]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -166,6 +179,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
     const activeOwnerCount = employees.filter((e) => e.role === 'owner' && e.is_active).length;
     const ownerCount = employees.filter((e) => e.role === 'owner').length;
     const managerCount = employees.filter((e) => e.role === 'manager').length;
+    const headBaristaCount = employees.filter((e) => e.role === 'head_barista').length;
     const cashierCount = employees.filter((e) => e.role === 'cashier').length;
     return {
       activeCount,
@@ -173,6 +187,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
       activeOwnerCount,
       ownerCount,
       managerCount,
+      headBaristaCount,
       cashierCount,
     };
   }, [employees]);
@@ -216,8 +231,8 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
   if (!canSeeEmployees) {
     return (
       <AccessDenied
-        title="Halaman Karyawan Khusus Owner"
-        description="Pengelolaan akun karyawan dan hak akses role hanya tersedia untuk akun Owner."
+        title="Akses Modul Karyawan Terbatas"
+        description="Pengelolaan shift & jatah karyawan hanya tersedia untuk Owner dan Head Barista, sedangkan akun karyawan khusus untuk Owner."
         onNavigateBack={onNavigate}
       />
     );
@@ -496,15 +511,21 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
     <div className="mx-auto max-w-6xl space-y-5 p-4 lg:p-6">
       <div>
         <div className="flex items-center gap-2">
-          <h1 className="text-xl font-semibold text-[#1A2E26]">Karyawan &amp; Hak Akses Role</h1>
-          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#109A58]">
+          <h1 className="text-xl font-semibold text-[#1A2E26]">
+            {canManageEmployeeAccounts ? 'Karyawan & Hak Akses Role' : 'Shift & Jatah Karyawan'}
+          </h1>
+          <span
+            data-testid="employees-access-scope"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#109A58]"
+          >
             <Lock className="h-3.5 w-3.5" />
-            Khusus Owner
+            {canManageEmployeeAccounts ? 'Khusus Owner' : 'Akses Head Barista'}
           </span>
         </div>
         <p className="mt-0.5 text-sm text-[#6B7280]">
-          Kelola tim barista, kasir, dan manager beserta shift kerja, gaji bulanan, status
-          kepegawaian, dan kontak darurat.
+          {canManageEmployeeAccounts
+            ? 'Kelola tim barista, kasir, head barista, dan manager beserta shift kerja, jatah makan/minum, gaji bulanan, dan hak akses.'
+            : 'Kelola jadwal shifting tim barista/kasir dan pengaturan kuota jatah makan & minum karyawan.'}
         </p>
       </div>
 
@@ -515,54 +536,60 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
           aria-label="Tab Karyawan, Jadwal Shifting, dan Jatah Makan Minum"
           className="inline-flex flex-wrap items-center gap-1"
         >
-          <button
-            type="button"
-            role="tab"
-            data-testid="employees-tab-list"
-            aria-selected={activeTab === 'list'}
-            onClick={() => setActiveTab('list')}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeTab === 'list'
-                ? 'bg-[#109A58] text-white shadow-xs'
-                : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            <span>Daftar Karyawan</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="employees-tab-shifting"
-            aria-selected={activeTab === 'shifting'}
-            onClick={() => setActiveTab('shifting')}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeTab === 'shifting'
-                ? 'bg-[#109A58] text-white shadow-xs'
-                : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
-            }`}
-          >
-            <CalendarClock className="h-3.5 w-3.5" />
-            <span>Jadwal Shifting</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="employees-tab-allowance"
-            aria-selected={activeTab === 'allowance'}
-            onClick={() => setActiveTab('allowance')}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeTab === 'allowance'
-                ? 'bg-[#109A58] text-white shadow-xs'
-                : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
-            }`}
-          >
-            <UtensilsCrossed className="h-3.5 w-3.5" />
-            <span>Jatah Makan &amp; Minum</span>
-          </button>
+          {canManageEmployeeAccounts && (
+            <button
+              type="button"
+              role="tab"
+              data-testid="employees-tab-list"
+              aria-selected={activeTab === 'list'}
+              onClick={() => setActiveTab('list')}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'list'
+                  ? 'bg-[#109A58] text-white shadow-xs'
+                  : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>Daftar Karyawan</span>
+            </button>
+          )}
+          {canManageEmployeeShifts && (
+            <button
+              type="button"
+              role="tab"
+              data-testid="employees-tab-shifting"
+              aria-selected={activeTab === 'shifting'}
+              onClick={() => setActiveTab('shifting')}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'shifting'
+                  ? 'bg-[#109A58] text-white shadow-xs'
+                  : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+              }`}
+            >
+              <CalendarClock className="h-3.5 w-3.5" />
+              <span>Jadwal Shifting</span>
+            </button>
+          )}
+          {canManageEmployeeAllowances && (
+            <button
+              type="button"
+              role="tab"
+              data-testid="employees-tab-allowance"
+              aria-selected={activeTab === 'allowance'}
+              onClick={() => setActiveTab('allowance')}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'allowance'
+                  ? 'bg-[#109A58] text-white shadow-xs'
+                  : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+              }`}
+            >
+              <UtensilsCrossed className="h-3.5 w-3.5" />
+              <span>Jatah Makan &amp; Minum</span>
+            </button>
+          )}
         </div>
 
-        {activeTab === 'list' && (
+        {activeTab === 'list' && canManageEmployeeAccounts && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -575,6 +602,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
             </button>
             <button
               type="button"
+              data-testid="employees-add-btn"
               onClick={() => setShowAddForm((prev) => !prev)}
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#109A58] px-4 text-xs font-semibold text-white hover:bg-[#0D8A4E] whitespace-nowrap"
             >
@@ -585,7 +613,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
         )}
       </div>
 
-      {activeTab === 'shifting' ? (
+      {activeTab === 'shifting' || !canManageEmployeeAccounts && activeTab !== 'allowance' ? (
         <EmployeeShiftingPanel />
       ) : activeTab === 'allowance' ? (
         <EmployeeAllowancePanel />
@@ -649,7 +677,8 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
         <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-4">
           <p className="text-xs font-medium text-[#6B7280]">Komposisi Role Akses</p>
           <p className="mt-1 text-sm font-semibold text-[#1A2E26] tabular-nums">
-            {stats.ownerCount} Owner · {stats.managerCount} Manager · {stats.cashierCount} Kasir
+            {stats.ownerCount} Owner · {stats.managerCount} Manager · {stats.headBaristaCount} Head
+            Barista · {stats.cashierCount} Kasir
           </p>
           <p className="mt-0.5 text-[11px] text-[#6B7280]">RBAC aktif di seluruh modul POS</p>
         </div>
@@ -710,6 +739,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
               className="h-10 rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
             >
               <option value="cashier">Role: Kasir</option>
+              <option value="head_barista">Role: Head Barista</option>
               <option value="manager">Role: Manager</option>
               <option value="owner">Role: Owner</option>
             </SearchableSelect>
@@ -841,6 +871,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
               <option value="all">Semua Role</option>
               <option value="owner">{getRoleDisplayLabel('owner')}</option>
               <option value="manager">{getRoleDisplayLabel('manager')}</option>
+              <option value="head_barista">{getRoleDisplayLabel('head_barista')}</option>
               <option value="cashier">{getRoleDisplayLabel('cashier')}</option>
             </SearchableSelect>
 
@@ -1211,6 +1242,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                       >
                         <option value="owner">{getRoleDisplayLabel('owner')}</option>
                         <option value="manager">{getRoleDisplayLabel('manager')}</option>
+                        <option value="head_barista">{getRoleDisplayLabel('head_barista')}</option>
                         <option value="cashier">{getRoleDisplayLabel('cashier')}</option>
                       </SearchableSelect>
                     </td>

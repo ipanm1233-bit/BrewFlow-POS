@@ -1,11 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Ban, CheckCircle2, Printer, ReceiptText, Search, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Printer,
+  ReceiptText,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ExcelImportModal } from '../components/common/ExcelImportModal';
 import { ModalPortal } from '../components/common/ModalPortal';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { PrintableReceipt } from '../components/common/PrintableReceipt';
+import { ShiftCalibrationPanel } from '../components/orders/ShiftCalibrationPanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { printOrderReceipt } from '../services/thermalPrinterService';
@@ -23,8 +34,16 @@ interface OrdersPageProps {
 
 export function OrdersPage({ searchQuery }: OrdersPageProps) {
   const { user } = useAuth();
-  const { orders, settings, cancelOrder, deleteCancelledOrder, deleteAllCancelledOrders } =
-    useStore();
+  const {
+    orders,
+    settings,
+    activeCashierShift,
+    shiftCalibrations,
+    cancelOrder,
+    deleteCancelledOrder,
+    deleteAllCancelledOrders,
+  } = useStore();
+  const [activeTab, setActiveTab] = useState<'history' | 'calibration'>('history');
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | OrderType>('all');
@@ -63,6 +82,11 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
     () => orders.filter((order) => isOrderCancelled(order)),
     [orders]
   );
+
+  const activeShiftCalibrationCount = useMemo(() => {
+    if (!activeCashierShift) return 0;
+    return shiftCalibrations.filter((c) => c.shift_id === activeCashierShift.id).length;
+  }, [activeCashierShift, shiftCalibrations]);
 
   const filteredOrders = useMemo(() => {
     const q = combinedSearch;
@@ -189,71 +213,167 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
     <div className="mx-auto max-w-6xl space-y-5 p-4 lg:p-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-[#1A2E26]">Riwayat Pesanan</h1>
+          <h1 className="text-xl font-semibold text-[#1A2E26]">
+            {activeTab === 'history' ? 'Pesanan & Riwayat Transaksi' : 'Kalibrasi Pembukaan Shift'}
+          </h1>
           <p className="mt-0.5 text-sm text-[#6B7280]">
-            Daftar seluruh transaksi selesai, draft, dan pesanan dibatalkan dari kasir.
+            {activeTab === 'history'
+              ? 'Daftar seluruh transaksi selesai, draft, dan pesanan dibatalkan dari kasir.'
+              : 'Uji takaran menu & ekstraksi biji kopi setiap pembukaan shift yang terhubung langsung ke stok inventori.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-1">
-            {[
-              { id: 'all' as const, label: 'Semua' },
-              { id: 'completed' as const, label: 'Selesai' },
-              { id: 'draft' as const, label: 'Draft' },
-              { id: 'cancelled' as const, label: 'Batal' },
-            ].map((tab) => (
+        {activeTab === 'history' && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-1">
+              {[
+                { id: 'all' as const, label: 'Semua' },
+                { id: 'completed' as const, label: 'Selesai' },
+                { id: 'draft' as const, label: 'Draft' },
+                { id: 'cancelled' as const, label: 'Batal' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    statusFilter === tab.id
+                      ? 'bg-[#E6F5EE] text-[#109A58]'
+                      : 'text-[#6B7280] hover:text-[#1A2E26]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {userCanDeleteCancelled && cancelledOrders.length > 0 && (
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setStatusFilter(tab.id)}
-                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  statusFilter === tab.id
-                    ? 'bg-[#E6F5EE] text-[#109A58]'
-                    : 'text-[#6B7280] hover:text-[#1A2E26]'
-                }`}
+                data-testid="delete-all-cancelled-orders-btn"
+                onClick={() => setDeleteTarget({ mode: 'all', orders: cancelledOrders })}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3.5 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#FEE2E2] whitespace-nowrap"
               >
-                {tab.label}
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Hapus Semua Batal ({cancelledOrders.length})</span>
               </button>
-            ))}
+            )}
+
+            <ExcelImportModal
+              mode="orders"
+              testId="import-orders-excel"
+              onImported={(msg) => {
+                showFeedback('success', msg, 6000);
+              }}
+            />
+
+            <PeriodicExcelExport
+              moduleTitle="Pesanan"
+              description="Tarik ringkasan penjualan, daftar transaksi, dan detail item per periode."
+              testId="export-orders-excel"
+              buildExport={({ startDate, endDate }) =>
+                buildOrdersExcelData({
+                  orders,
+                  startDate,
+                  endDate,
+                  statusFilter,
+                  shopName: settings.shopName,
+                })
+              }
+            />
           </div>
-
-          {userCanDeleteCancelled && cancelledOrders.length > 0 && (
-            <button
-              type="button"
-              data-testid="delete-all-cancelled-orders-btn"
-              onClick={() => setDeleteTarget({ mode: 'all', orders: cancelledOrders })}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3.5 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#FEE2E2] whitespace-nowrap"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Hapus Semua Batal ({cancelledOrders.length})</span>
-            </button>
-          )}
-
-          <ExcelImportModal
-            mode="orders"
-            testId="import-orders-excel"
-            onImported={(msg) => {
-              showFeedback('success', msg, 6000);
-            }}
-          />
-
-          <PeriodicExcelExport
-            moduleTitle="Pesanan"
-            description="Tarik ringkasan penjualan, daftar transaksi, dan detail item per periode."
-            testId="export-orders-excel"
-            buildExport={({ startDate, endDate }) =>
-              buildOrdersExcelData({
-                orders,
-                startDate,
-                endDate,
-                statusFilter,
-                shopName: settings.shopName,
-              })
-            }
-          />
-        </div>
+        )}
       </div>
+
+      {/* Primary Module Tabs: Riwayat Pesanan vs Kalibrasi Shift */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-1.5">
+        <div
+          role="tablist"
+          aria-label="Tab Riwayat Pesanan dan Kalibrasi Shift"
+          className="inline-flex flex-wrap items-center gap-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="orders-tab-history"
+            aria-selected={activeTab === 'history'}
+            onClick={() => setActiveTab('history')}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'history'
+                ? 'bg-[#109A58] text-white shadow-xs'
+                : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+            }`}
+          >
+            <ReceiptText className="h-3.5 w-3.5" />
+            <span>Riwayat Pesanan</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="orders-tab-calibration"
+            aria-selected={activeTab === 'calibration'}
+            onClick={() => setActiveTab('calibration')}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'calibration'
+                ? 'bg-[#109A58] text-white shadow-xs'
+                : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>
+              Kalibrasi Shift
+              {activeCashierShift ? ` (${activeShiftCalibrationCount})` : ''}
+            </span>
+          </button>
+        </div>
+
+        {activeCashierShift && (
+          <div className="px-2 text-[11px] font-medium text-[#6B7280] tabular-nums">
+            Shift aktif:{' '}
+            <strong className="font-mono text-[#1A2E26]">{activeCashierShift.shift_number}</strong>
+            {' · '}
+            <span
+              className={
+                activeShiftCalibrationCount > 0
+                  ? 'font-semibold text-[#109A58]'
+                  : 'font-semibold text-[#D97706]'
+              }
+            >
+              {activeShiftCalibrationCount > 0
+                ? `${activeShiftCalibrationCount}x kalibrasi tercatat`
+                : 'Belum dikalibrasi'}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {activeTab === 'history' && activeCashierShift && activeShiftCalibrationCount === 0 && (
+        <div
+          data-testid="orders-uncalibrated-shift-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F59E0B]/35 bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E]"
+        >
+          <div className="flex items-center gap-2.5">
+            <SlidersHorizontal className="h-4 w-4 shrink-0 text-[#D97706]" />
+            <span>
+              Shift aktif <strong className="font-mono">{activeCashierShift.shift_number}</strong>{' '}
+              belum mencatat kalibrasi takaran kopi pembukaan shift.
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="orders-go-calibration-btn"
+            onClick={() => setActiveTab('calibration')}
+            className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#D97706] px-3.5 text-[11px] font-semibold text-white hover:bg-[#B45309] whitespace-nowrap"
+          >
+            <span>Mulai Kalibrasi Shift</span>
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'calibration' ? (
+        <ShiftCalibrationPanel />
+      ) : (
+        <>
 
       {feedbackMsg && (
         <div
@@ -699,6 +819,8 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
         }}
         onConfirm={handleConfirmDeleteCancelled}
       />
+        </>
+      )}
     </div>
   );
 }

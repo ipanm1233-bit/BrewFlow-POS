@@ -1,4 +1,4 @@
-export type UserRole = 'owner' | 'manager' | 'cashier';
+export type UserRole = 'owner' | 'manager' | 'head_barista' | 'cashier';
 
 export type PageId =
   | 'dashboard'
@@ -725,4 +725,32 @@ export interface PettyCashWeeklyBudget {
   set_by_role: UserRole;
   notes?: string;
   updated_at: string;
+}
+
+export type CalibrationTasteResult = 'under' | 'balanced' | 'over';
+
+export interface ShiftCalibrationRecord {
+  id: string;
+  shift_id: string;
+  shift_number: string;
+  menu_id: string;
+  menu_name: string;
+  inventory_item_id: string;
+  inventory_item_name: string;
+  inventory_unit: string;
+  dose_grams: number;
+  shots_count: number;
+  total_grams: number;
+  deducted_stock_qty: number;
+  yield_ml?: number;
+  extraction_seconds?: number;
+  grind_setting?: string;
+  taste_result: CalibrationTasteResult;
+  notes?: string;
+  barista_id?: string;
+  barista_name: string;
+  barista_role: UserRole;
+  stock_before?: number;
+  stock_after?: number;
+  created_at: string;
 }

@@ -294,7 +294,9 @@ export function LoginPage() {
 
         <div className="mt-7 flex items-center gap-2 border-t border-[#E5E7EB] pt-4 text-[11px] text-[#6B7280]">
           <ShieldCheck className="h-4 w-4 shrink-0 text-[#109A58]" />
-          <span>Akses dilindungi oleh Role-Based Access Control (Owner, Manager, Kasir).</span>
+          <span>
+            Akses dilindungi oleh Role-Based Access Control (Owner, Manager, Head Barista, Kasir).
+          </span>
         </div>
       </div>
     </div>
