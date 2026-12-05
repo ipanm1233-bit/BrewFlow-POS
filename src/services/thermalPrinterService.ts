@@ -2,43 +2,67 @@ import type { CashierShiftRecord, OrderRecord, StoreSettings } from '../types';
 import { formatShiftDuration, getCashReconciliationLabel } from '../utils/cashierShift';
 import { formatDateTime, formatRupiah } from '../utils/format';
 
-// Common BLE GATT Service UUIDs used across Bluetooth thermal receipt printers
-// (Epson, Star, Xprinter, Panda, Blueprint, Eppos, Rongta, ZJiang)
+export const RAWBT_PLAYSTORE_URL =
+  'https://play.google.com/store/apps/details?id=ru.a402d.rawbtprinter';
+export const BLUEFY_APPSTORE_URL =
+  'https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055';
+
+// Common BLE GATT Service UUIDs across thermal receipt printers
+// (Iware X58BT II / RPP02N, Epson, Star, Xprinter, Panda, Blueprint, Eppos, Rongta, ZJiang)
 const BLE_PRINTER_SERVICE_UUIDS = [
-  '000018f0-0000-1000-8000-00805f9b34fb',
-  '49535343-fe7d-4ae5-8fa9-9fafd205e455',
-  '0000ff00-0000-1000-8000-00805f9b34fb',
-  'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+  '000018f0-0000-1000-8000-00805f9b34fb', // Standard BLE Printer Service (0x18F0)
+  '0000ffe0-0000-1000-8000-00805f9b34fb', // Iware / RPP02N / HM-10 / JDY Serial-over-BLE
+  '0000ff00-0000-1000-8000-00805f9b34fb', // Xprinter / Rongta / ZJiang BLE
+  '0000fee7-0000-1000-8000-00805f9b34fb', // Dual-mode BLE thermal printer chipset
+  '0000ae30-0000-1000-8000-00805f9b34fb', // JieLi (JL) thermal printer chipset
+  '0000af30-0000-1000-8000-00805f9b34fb', // JieLi (JL) variant service
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455', // Microchip / ISSC Transparent UART
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2', // Star / Epson / Bixolon BLE
+  '00001101-0000-1000-8000-00805f9b34fb', // Serial Port Profile UUID fallback
 ];
 
 const BLE_PRINTER_WRITE_CHAR_UUIDS = [
   '00002af1-0000-1000-8000-00805f9b34fb',
-  '49535343-8841-43f4-a8d4-ecbe34729bb3',
+  '0000ffe1-0000-1000-8000-00805f9b34fb', // Iware / RPP02N Write Characteristic
   '0000ff02-0000-1000-8000-00805f9b34fb',
+  '0000fec7-0000-1000-8000-00805f9b34fb',
+  '0000ae01-0000-1000-8000-00805f9b34fb',
+  '49535343-8841-43f4-a8d4-ecbe34729bb3',
   'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f',
 ];
 
+// Standard Bluetooth SIG non-printer services that must be skipped during fallback discovery
+const IGNORED_GATT_SERVICE_UUIDS = new Set([
+  '00001800-0000-1000-8000-00805f9b34fb', // Generic Access (contains Device Name 0x2a00)
+  '00001801-0000-1000-8000-00805f9b34fb', // Generic Attribute
+  '0000180a-0000-1000-8000-00805f9b34fb', // Device Information
+  '0000180f-0000-1000-8000-00805f9b34fb', // Battery Service
+]);
+
 interface BluetoothCharacteristicLike {
+  uuid?: string;
   writeValue: (data: BufferSource) => Promise<void>;
   writeValueWithoutResponse?: (data: BufferSource) => Promise<void>;
   properties?: { write?: boolean; writeWithoutResponse?: boolean };
 }
 
+interface BluetoothGattServerLike {
+  connected: boolean;
+  connect: () => Promise<BluetoothGattServerLike>;
+  getPrimaryServices: () => Promise<
+    Array<{
+      uuid: string;
+      getCharacteristics: () => Promise<BluetoothCharacteristicLike[]>;
+    }>
+  >;
+  disconnect: () => void;
+}
+
 interface BluetoothDeviceLike {
   id: string;
   name?: string;
-  gatt?: {
-    connected: boolean;
-    connect: () => Promise<{
-      getPrimaryServices: () => Promise<
-        Array<{
-          uuid: string;
-          getCharacteristics: () => Promise<BluetoothCharacteristicLike[]>;
-        }>
-      >;
-    }>;
-    disconnect: () => void;
-  };
+  gatt?: BluetoothGattServerLike;
+  addEventListener?: (type: string, listener: () => void) => void;
 }
 
 interface SerialPortLike {
@@ -50,6 +74,8 @@ interface SerialPortLike {
 let activeBluetoothDevice: BluetoothDeviceLike | null = null;
 let activeBluetoothChar: BluetoothCharacteristicLike | null = null;
 let activeSerialPort: SerialPortLike | null = null;
+
+export type MobilePlatform = 'android' | 'ios' | 'desktop';
 
 export interface PrinterActionResult {
   ok: boolean;
@@ -64,6 +90,19 @@ export interface ReceiptPrintExtras {
   pointsEarned?: number;
   /** Optional pre-encoded ESC/POS GS v 0 monochrome raster bitmap bytes for the store logo */
   logoRasterBytes?: Uint8Array | null;
+}
+
+export function detectMobilePlatform(): MobilePlatform {
+  if (typeof navigator === 'undefined') return 'desktop';
+  const ua = navigator.userAgent || '';
+  if (/Android/i.test(ua)) return 'android';
+  if (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints ?? 0) > 1)
+  ) {
+    return 'ios';
+  }
+  return 'desktop';
 }
 
 /**
@@ -264,7 +303,9 @@ export function buildEscPosReceiptBytes(
   }
   if ((order.voucher_discount_amount ?? 0) > 0) {
     const voucherLabel = order.voucher_code ? `Voucher (${order.voucher_code})` : 'Voucher';
-    pushTextLine(padLine(voucherLabel, `-${formatRupiah(order.voucher_discount_amount ?? 0)}`, cols));
+    pushTextLine(
+      padLine(voucherLabel, `-${formatRupiah(order.voucher_discount_amount ?? 0)}`, cols)
+    );
   }
   if (settings.taxEnabled) {
     const label = `${settings.taxLabel || 'Pajak'} (${settings.taxPercent}%)`;
@@ -344,10 +385,14 @@ export function formatHardwareConnectionError(
   const raw = err instanceof Error ? err.message : '';
   const name = err instanceof Error ? err.name : '';
   const channelLabel = channel === 'bluetooth' ? 'Web Bluetooth' : 'Web Serial (USB)';
+  const platform = detectMobilePlatform();
 
   if (name === 'NotFoundError') {
+    if (channel === 'bluetooth' && platform === 'android') {
+      return 'Perangkat Bluetooth tidak dipilih atau belum muncul. Pastikan: (1) Printer seri BLE (mis. Iware X58BT II), (2) Izin "Perangkat di sekitar" & "Lokasi" aktif untuk Chrome, (3) Printer tidak sedang tersambung ke HP lain. Untuk Iware X58BT standar (Bluetooth Classic), gunakan mode "Bluetooth Android (RawBT)".';
+    }
     return channel === 'bluetooth'
-      ? 'Pencarian perangkat Bluetooth dibatalkan oleh pengguna.'
+      ? 'Pencarian perangkat Bluetooth dibatalkan atau tidak ada printer BLE yang terdeteksi.'
       : 'Pemilihan port USB/Serial dibatalkan oleh pengguna.';
   }
 
@@ -355,7 +400,11 @@ export function formatHardwareConnectionError(
     name === 'SecurityError' ||
     /permissions policy|disallowed by permissions policy|failed to execute/i.test(raw)
   ) {
-    return `Akses ${channelLabel} diblokir oleh kebijakan keamanan browser (Permissions-Policy) karena aplikasi sedang dibuka di dalam mode Preview / iframe. Solusi: (1) Buka URL aplikasi langsung di tab penuh Chrome/Edge (HTTPS), atau (2) Gunakan mode "Browser / Driver OS" atau "Jaringan WiFi / LAN".`;
+    return `Akses ${channelLabel} diblokir oleh kebijakan keamanan browser (Permissions-Policy) karena aplikasi dibuka di dalam iframe. Buka URL aplikasi langsung di tab penuh HTTPS, atau gunakan mode "Bluetooth Android (RawBT)" / "Browser / Driver OS".`;
+  }
+
+  if (/bluetooth adapter not available|disabled/i.test(raw)) {
+    return 'Bluetooth pada perangkat mati atau izin Bluetooth browser belum diberikan. Aktifkan Bluetooth dan izin Lokasi/Perangkat di Sekitar pada pengaturan HP.';
   }
 
   return raw || `Gagal menghubungkan printer melalui ${channelLabel}.`;
@@ -373,11 +422,66 @@ export function getActiveHardwareStatus(): {
   };
 }
 
+async function resolveWritableCharacteristic(
+  server: BluetoothGattServerLike
+): Promise<BluetoothCharacteristicLike | null> {
+  const services = await server.getPrimaryServices();
+  let preferredChar: BluetoothCharacteristicLike | null = null;
+  let fallbackChar: BluetoothCharacteristicLike | null = null;
+
+  for (const service of services) {
+    const serviceUuid = (service.uuid || '').toLowerCase();
+    if (IGNORED_GATT_SERVICE_UUIDS.has(serviceUuid)) continue;
+
+    let chars: BluetoothCharacteristicLike[] = [];
+    try {
+      chars = await service.getCharacteristics();
+    } catch {
+      continue;
+    }
+
+    for (const ch of chars) {
+      const charUuid = (ch.uuid || '').toLowerCase();
+      const canWrite = Boolean(ch.properties?.writeWithoutResponse || ch.properties?.write);
+      if (!canWrite) continue;
+
+      if (BLE_PRINTER_WRITE_CHAR_UUIDS.includes(charUuid)) {
+        preferredChar = ch;
+        break;
+      }
+      if (!fallbackChar) {
+        fallbackChar = ch;
+      }
+    }
+    if (preferredChar) break;
+  }
+
+  return preferredChar ?? fallbackChar;
+}
+
 /**
  * Initiates Web Bluetooth discovery & GATT pairing for BLE ESC/POS thermal printers.
  */
 export async function connectBluetoothThermalPrinter(): Promise<PrinterActionResult> {
+  const platform = detectMobilePlatform();
+
   if (!isWebBluetoothSupported()) {
+    if (platform === 'ios') {
+      return {
+        ok: false,
+        channel: 'bluetooth',
+        message:
+          'Safari & Chrome di iPhone tidak mendukung Web Bluetooth secara bawaan. Buka URL aplikasi POS ini menggunakan aplikasi browser "Bluefy – Web BLE Browser" dari App Store (khusus printer BLE seperti Iware X58BT II), atau gunakan mode "Browser / Driver OS".',
+      };
+    }
+    if (platform === 'android') {
+      return {
+        ok: false,
+        channel: 'bluetooth',
+        message:
+          'Browser Android ini tidak mendukung Web Bluetooth. Gunakan Google Chrome terbaru (HTTPS), atau pilih mode "Bluetooth Android (RawBT)" yang mendukung penuh printer Iware X58BT (RPP02N).',
+      };
+    }
     return {
       ok: false,
       channel: 'bluetooth',
@@ -402,32 +506,26 @@ export async function connectBluetoothThermalPrinter(): Promise<PrinterActionRes
       return {
         ok: false,
         channel: 'bluetooth',
-        message: 'Perangkat tidak mengekspos GATT service untuk printer thermal.',
+        message: 'Perangkat tidak mengekspos GATT service untuk printer thermal BLE.',
       };
     }
 
     const server = await device.gatt.connect();
-    const services = await server.getPrimaryServices();
-    let writableChar: BluetoothCharacteristicLike | null = null;
-
-    for (const service of services) {
-      const chars = await service.getCharacteristics();
-      for (const ch of chars) {
-        if (ch.properties?.writeWithoutResponse || ch.properties?.write) {
-          writableChar = ch;
-          break;
-        }
-      }
-      if (writableChar) break;
-    }
+    const writableChar = await resolveWritableCharacteristic(server);
 
     if (!writableChar) {
       device.gatt.disconnect();
       return {
         ok: false,
         channel: 'bluetooth',
-        message: `Perangkat "${device.name || 'Bluetooth'}" terhubung namun tidak memiliki karakteristik cetak ESC/POS (${BLE_PRINTER_WRITE_CHAR_UUIDS[0]}).`,
+        message: `Perangkat "${device.name || 'Bluetooth'}" terhubung namun tidak memiliki karakteristik cetak ESC/POS BLE. Jika menggunakan Android dengan Iware X58BT, gunakan mode "Bluetooth Android (RawBT)".`,
       };
+    }
+
+    if (typeof device.addEventListener === 'function') {
+      device.addEventListener('gattserverdisconnected', () => {
+        activeBluetoothChar = null;
+      });
     }
 
     activeBluetoothDevice = device;
@@ -465,7 +563,7 @@ export async function connectSerialThermalPrinter(baudRate = 9600): Promise<Prin
       ok: false,
       channel: 'usb_serial',
       message:
-        'Web Serial API tidak tersedia di browser ini. Gunakan Chrome/Edge atau mode Driver OS.',
+        'Web Serial API tidak tersedia di browser HP/perangkat ini. Gunakan Chrome/Edge desktop atau mode mobile Bluetooth/RawBT.',
     };
   }
 
@@ -493,24 +591,64 @@ export async function connectSerialThermalPrinter(baudRate = 9600): Promise<Prin
 
 function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    const sub = bytes.subarray(i, i + step);
+    binary += String.fromCharCode(...sub);
   }
   return btoa(binary);
 }
 
-async function sendBytesOverBluetooth(bytes: Uint8Array): Promise<void> {
-  if (!activeBluetoothChar) {
-    throw new Error('Printer Bluetooth belum terhubung. Hubungkan dulu lewat tombol Printer di Top Bar.');
+function concatEscPosCopies(bytes: Uint8Array, copies: number): Uint8Array {
+  const safeCopies = Math.max(1, Math.min(3, copies));
+  if (safeCopies === 1) return bytes;
+  const merged = new Uint8Array(bytes.length * safeCopies);
+  for (let i = 0; i < safeCopies; i++) {
+    merged.set(bytes, i * bytes.length);
   }
-  // Chunk to 180 bytes to respect BLE MTU limits across all thermal printer chipsets
-  const chunkSize = 180;
+  return merged;
+}
+
+/**
+ * Sends ESC/POS binary bytes to RawBT Print Service on Android via URI scheme.
+ * Supports Bluetooth Classic (SPP) & BLE printers such as Iware X58BT (RPP02N).
+ */
+export function sendBytesOverRawBT(bytes: Uint8Array, copies = 1): void {
+  if (typeof window === 'undefined') {
+    throw new Error('RawBT hanya dapat dijalankan di browser perangkat Android.');
+  }
+  const mergedBytes = concatEscPosCopies(bytes, copies);
+  const base64 = uint8ToBase64(mergedBytes);
+  window.location.href = `rawbt:base64,${base64}`;
+}
+
+async function sendBytesOverBluetooth(bytes: Uint8Array): Promise<void> {
+  // Auto-reconnect if mobile BLE printer went to sleep after initial pairing
+  if (activeBluetoothDevice?.gatt && !activeBluetoothDevice.gatt.connected) {
+    const server = await activeBluetoothDevice.gatt.connect();
+    activeBluetoothChar = await resolveWritableCharacteristic(server);
+  }
+
+  if (!activeBluetoothChar) {
+    throw new Error(
+      'Printer Bluetooth belum terhubung. Hubungkan dulu lewat tombol Printer di Top Bar.'
+    );
+  }
+
+  // 100-byte chunk + 15ms pause prevents RX buffer overflow on budget mobile BLE chipsets (e.g. RPP02N)
+  const chunkSize = 100;
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
     const slice = bytes.slice(offset, offset + chunkSize);
-    if (activeBluetoothChar.writeValueWithoutResponse && activeBluetoothChar.properties?.writeWithoutResponse) {
+    if (
+      activeBluetoothChar.writeValueWithoutResponse &&
+      activeBluetoothChar.properties?.writeWithoutResponse
+    ) {
       await activeBluetoothChar.writeValueWithoutResponse(slice);
     } else {
       await activeBluetoothChar.writeValue(slice);
+    }
+    if (offset + chunkSize < bytes.length) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
     }
   }
 }
@@ -551,7 +689,7 @@ async function sendBytesOverNetwork(settings: StoreSettings, bytes: Uint8Array):
 
 /**
  * Unified receipt printing entry point used across POS PaymentModal, OrdersPage, and SettingsPage.
- * Routes automatically to Bluetooth BLE, WiFi/LAN Network Bridge, USB Serial, or OS Browser Print.
+ * Routes automatically to Bluetooth BLE, Android RawBT, WiFi/LAN Network Bridge, USB Serial, or OS Browser Print.
  */
 export async function printOrderReceipt(
   settings: StoreSettings,
@@ -582,6 +720,15 @@ export async function printOrderReceipt(
   });
 
   try {
+    if (settings.printerConnectionType === 'rawbt') {
+      sendBytesOverRawBT(escposBytes, copies);
+      return {
+        ok: true,
+        channel: 'rawbt',
+        message: `Struk ${order.order_number} (${copies}x, ${escposBytes.length} byte ESC/POS) dikirim ke aplikasi RawBT Android.`,
+      };
+    }
+
     for (let c = 0; c < copies; c++) {
       if (settings.printerConnectionType === 'bluetooth') {
         await sendBytesOverBluetooth(escposBytes);
@@ -604,7 +751,6 @@ export async function printOrderReceipt(
       }.`,
     };
   } catch (err) {
-    // Graceful fallback to browser print when hardware isn't connected in current browser session
     const detail = err instanceof Error ? err.message : 'Gagal mengirim data ke printer thermal.';
     return {
       ok: false,
@@ -765,7 +911,7 @@ export function buildEscPosShiftReportBytes(
 
 /**
  * Unified shift report receipt printing entry point.
- * Routes automatically to Bluetooth BLE, WiFi/LAN Network Bridge, USB Serial, or OS Browser Print.
+ * Routes automatically to Bluetooth BLE, Android RawBT, WiFi/LAN Network Bridge, USB Serial, or OS Browser Print.
  */
 export async function printShiftReportReceipt(
   settings: StoreSettings,
@@ -792,6 +938,15 @@ export async function printShiftReportReceipt(
   const escposBytes = buildEscPosShiftReportBytes(settings, shift, logoRasterBytes);
 
   try {
+    if (settings.printerConnectionType === 'rawbt') {
+      sendBytesOverRawBT(escposBytes, 1);
+      return {
+        ok: true,
+        channel: 'rawbt',
+        message: `Struk laporan shift ${shift.shift_number} (${escposBytes.length} byte ESC/POS) dikirim ke RawBT Android.`,
+      };
+    }
+
     if (settings.printerConnectionType === 'bluetooth') {
       await sendBytesOverBluetooth(escposBytes);
     } else if (settings.printerConnectionType === 'usb_serial') {
@@ -814,4 +969,3 @@ export async function printShiftReportReceipt(
     };
   }
 }
-
