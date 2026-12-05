@@ -7,12 +7,9 @@ import {
   EyeOff,
   Lock,
   Mail,
-  ShieldCheck,
   User,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { useStore } from '../context/StoreContext';
-import { resolveRegisteredOwnerEmails } from '../services/loginAlertService';
 
 function GoogleLogoSvg() {
   return (
@@ -49,7 +46,6 @@ type CredentialTab = 'username' | 'email';
 export function LoginPage() {
   const { signInWithGoogle, signInWithEmail, signInWithUsername, authError, clearAuthError } =
     useAuth();
-  const { employees, settings } = useStore();
   const [credentialTab, setCredentialTab] = useState<CredentialTab>('username');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -60,10 +56,6 @@ export function LoginPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const displayedError = errorMessage || authError;
-  const ownerAlertEmail = resolveRegisteredOwnerEmails(
-    employees,
-    settings.ownerLoginAlertEmail
-  ).join(', ');
 
   const handleGoogleSignIn = async () => {
     setErrorMessage(null);
@@ -116,10 +108,6 @@ export function LoginPage() {
 
         <div className="mt-6">
           <h2 className="text-2xl font-bold tracking-tight text-[#1A2E26]">Masuk ke Sistem</h2>
-          <p className="mt-1.5 text-sm text-[#6B7280]">
-            Masuk dengan akun Google karyawan, atau gunakan username &amp; kata sandi yang diatur
-            oleh Owner.
-          </p>
         </div>
 
         {displayedError && (
@@ -147,9 +135,6 @@ export function LoginPage() {
               {googleSubmitting ? 'Mengarahkan ke Google...' : 'Masuk dengan Google'}
             </span>
           </button>
-          <p className="mt-2 text-center text-[11px] leading-relaxed text-[#6B7280]">
-            Hak akses role otomatis disesuaikan dengan email karyawan aktif.
-          </p>
         </div>
 
         {/* Divider */}
@@ -271,11 +256,6 @@ export function LoginPage() {
             </div>
           </div>
 
-          <p className="rounded-xl border border-[#109A58]/20 bg-[#E6F5EE]/50 px-3.5 py-2.5 text-[11px] leading-relaxed text-[#1A2E26]">
-            Setiap login ke sistem otomatis mengirim email notifikasi ke email Owner yang terdaftar di
-            data karyawan (<span className="font-semibold text-[#109A58]">{ownerAlertEmail}</span>).
-          </p>
-
           <button
             type="submit"
             disabled={submitting || googleSubmitting}
@@ -291,13 +271,6 @@ export function LoginPage() {
             <ArrowRight className="h-4 w-4" />
           </button>
         </form>
-
-        <div className="mt-7 flex items-center gap-2 border-t border-[#E5E7EB] pt-4 text-[11px] text-[#6B7280]">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-[#109A58]" />
-          <span>
-            Akses dilindungi oleh Role-Based Access Control (Owner, Manager, Head Barista, Kasir).
-          </span>
-        </div>
       </div>
     </div>
   );

@@ -208,12 +208,8 @@ export function MembershipProgramPanel() {
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold text-[#1A2E26]">
               <UserPlus className="h-4 w-4 text-[#109A58]" />
-              <span>Batas Penukaran Produk Gratis &amp; Program Member Baru</span>
+              <span>Batas Penukaran &amp; Program Member Baru</span>
             </h2>
-            <p className="mt-0.5 text-xs text-[#6B7280]">
-              Atur minimal poin penukaran, kuota produk gratis per hari/bulan, serta periode &amp;
-              kuota promo pendaftaran member baru.
-            </p>
           </div>
           <button
             type="submit"
@@ -303,10 +299,6 @@ export function MembershipProgramPanel() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-semibold text-[#1A2E26]">Program Khusus Member Baru</p>
-              <p className="text-[11px] text-[#6B7280]">
-                Otomatis diterapkan saat pelanggan mendaftar baru jika masih dalam periode &amp;
-                kuota.
-              </p>
             </div>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#1A2E26]">
               <input
@@ -585,12 +577,8 @@ export function MembershipProgramPanel() {
         <div>
           <h2 className="flex items-center gap-2 text-base font-semibold text-[#1A2E26]">
             <Gift className="h-4 w-4 text-[#109A58]" />
-            <span>Produk yang Dapat Ditukar dengan Poin</span>
+            <span>Produk Tukar Poin</span>
           </h2>
-          <p className="mt-0.5 text-xs text-[#6B7280]">
-            Pilih menu kopi/makanan yang dapat ditebus gratis menggunakan poin member beserta batas
-            penukaran dan kuota totalnya.
-          </p>
         </div>
 
         <form
@@ -719,12 +707,8 @@ export function MembershipProgramPanel() {
         <div>
           <h2 className="flex items-center gap-2 text-base font-semibold text-[#1A2E26]">
             <Sparkles className="h-4 w-4 text-[#109A58]" />
-            <span>Program Promo Membership (Periode, Batas Penukaran &amp; Kuota Kustomer)</span>
+            <span>Program Promo Membership</span>
           </h2>
-          <p className="mt-0.5 text-xs text-[#6B7280]">
-            Buat promo berkala untuk member baru maupun member lama lengkap dengan rentang tanggal,
-            batas penukaran per member, dan kuota total kustomer.
-          </p>
         </div>
 
         <form

@@ -2347,7 +2347,7 @@ CREATE POLICY "Owner manage store_settings"
   ON public.store_settings FOR ALL TO anon, authenticated
   USING (public.is_active_owner()) WITH CHECK (public.is_active_owner());
 
--- D. Transaksi POS (orders & order_items): Kasir boleh baca & buat transaksi; edit/hapus hanya draft atau Manager/Owner
+-- D. Transaksi POS (orders & order_items): Transaksi selesai/batal bersifat permanen (tidak dapat dihapus siapa pun termasuk Owner); hanya draft POS sementara yang boleh dibersihkan saat selesai dibayar.
 DROP POLICY IF EXISTS "Staff read orders" ON public.orders;
 CREATE POLICY "Staff read orders"
   ON public.orders FOR SELECT TO anon, authenticated
@@ -2366,9 +2366,10 @@ CREATE POLICY "Manager/Owner or draft update orders"
 
 DROP POLICY IF EXISTS "Manager/Owner or draft delete orders" ON public.orders;
 DROP POLICY IF EXISTS "Owner or draft delete orders" ON public.orders;
-CREATE POLICY "Owner or draft delete orders"
+DROP POLICY IF EXISTS "Draft only delete orders" ON public.orders;
+CREATE POLICY "Draft only delete orders"
   ON public.orders FOR DELETE TO anon, authenticated
-  USING (public.is_active_owner() OR (public.is_active_employee() AND status = 'draft'));
+  USING (public.is_active_employee() AND status = 'draft');
 
 DROP POLICY IF EXISTS "Staff read order_items" ON public.order_items;
 CREATE POLICY "Staff read order_items"
@@ -2381,9 +2382,22 @@ CREATE POLICY "Staff insert order_items"
   WITH CHECK (public.is_active_employee());
 
 DROP POLICY IF EXISTS "Manager/Owner modify order_items" ON public.order_items;
-CREATE POLICY "Manager/Owner modify order_items"
-  ON public.order_items FOR ALL TO anon, authenticated
+DROP POLICY IF EXISTS "Manager/Owner update order_items" ON public.order_items;
+CREATE POLICY "Manager/Owner update order_items"
+  ON public.order_items FOR UPDATE TO anon, authenticated
   USING (public.is_active_manager_or_owner()) WITH CHECK (public.is_active_manager_or_owner());
+
+DROP POLICY IF EXISTS "Draft only delete order_items" ON public.order_items;
+CREATE POLICY "Draft only delete order_items"
+  ON public.order_items FOR DELETE TO anon, authenticated
+  USING (
+    public.is_active_employee()
+    AND EXISTS (
+      SELECT 1 FROM public.orders o
+      WHERE o.id = order_items.order_id
+        AND o.status = 'draft'
+    )
+  );
 
 -- E. Pelanggan & Penukaran Poin: Kasir boleh baca/tambah/edit; hapus hanya Owner/Manager
 DROP POLICY IF EXISTS "Staff read customers" ON public.customers;
@@ -2634,3 +2648,218 @@ BEGIN
       ('Pastry & Snack', 'cookie', 4);
   END IF;
 END $$;
+
+-- -----------------------------------------------------------------------------
+-- 13. WEB PUSH SUBSCRIPTIONS (NOTIFIKASI LATAR BELAKANG PWA)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+  id TEXT PRIMARY KEY,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  employee_id TEXT NOT NULL,
+  employee_name TEXT NOT NULL DEFAULT 'Karyawan',
+  employee_role TEXT NOT NULL DEFAULT 'cashier'
+    CHECK (employee_role IN ('owner', 'manager', 'head_barista', 'cashier')),
+  device_label TEXT NOT NULL DEFAULT 'PWA Device',
+  user_agent TEXT NOT NULL DEFAULT '',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_role_active
+  ON public.push_subscriptions (employee_role, is_active);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_employee_id
+  ON public.push_subscriptions (employee_id);
+
+ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Staff read push_subscriptions" ON public.push_subscriptions;
+CREATE POLICY "Staff read push_subscriptions"
+  ON public.push_subscriptions FOR SELECT TO anon, authenticated
+  USING (public.is_active_employee());
+
+DROP POLICY IF EXISTS "Staff insert push_subscriptions" ON public.push_subscriptions;
+CREATE POLICY "Staff insert push_subscriptions"
+  ON public.push_subscriptions FOR INSERT TO anon, authenticated
+  WITH CHECK (public.is_active_employee());
+
+DROP POLICY IF EXISTS "Staff update push_subscriptions" ON public.push_subscriptions;
+CREATE POLICY "Staff update push_subscriptions"
+  ON public.push_subscriptions FOR UPDATE TO anon, authenticated
+  USING (public.is_active_employee())
+  WITH CHECK (public.is_active_employee());
+
+DROP POLICY IF EXISTS "Staff delete push_subscriptions" ON public.push_subscriptions;
+CREATE POLICY "Staff delete push_subscriptions"
+  ON public.push_subscriptions FOR DELETE TO anon, authenticated
+  USING (public.is_active_employee());
+
+CREATE OR REPLACE FUNCTION public.upsert_push_subscription(
+  p_id TEXT,
+  p_endpoint TEXT,
+  p_p256dh TEXT,
+  p_auth TEXT,
+  p_employee_id TEXT,
+  p_employee_name TEXT,
+  p_employee_role TEXT,
+  p_device_label TEXT DEFAULT 'PWA Device',
+  p_user_agent TEXT DEFAULT ''
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT (auth.role() = 'service_role' OR public.is_active_employee()) THEN
+    RAISE EXCEPTION 'Akses ditolak: hanya karyawan aktif yang dapat mendaftarkan push subscription';
+  END IF;
+
+  IF p_employee_role NOT IN ('owner', 'manager', 'head_barista', 'cashier') THEN
+    RAISE EXCEPTION 'Role karyawan tidak valid: %', p_employee_role;
+  END IF;
+
+  INSERT INTO public.push_subscriptions (
+    id, endpoint, p256dh, auth, employee_id, employee_name, employee_role,
+    device_label, user_agent, is_active, created_at, updated_at, last_used_at
+  )
+  VALUES (
+    p_id, p_endpoint, p_p256dh, p_auth,
+    COALESCE(NULLIF(TRIM(p_employee_id), ''), 'unknown'),
+    COALESCE(NULLIF(TRIM(p_employee_name), ''), 'Karyawan'),
+    p_employee_role,
+    COALESCE(NULLIF(TRIM(p_device_label), ''), 'PWA Device'),
+    COALESCE(p_user_agent, ''),
+    TRUE, NOW(), NOW(), NOW()
+  )
+  ON CONFLICT (endpoint) DO UPDATE SET
+    id = EXCLUDED.id,
+    p256dh = EXCLUDED.p256dh,
+    auth = EXCLUDED.auth,
+    employee_id = EXCLUDED.employee_id,
+    employee_name = EXCLUDED.employee_name,
+    employee_role = EXCLUDED.employee_role,
+    device_label = EXCLUDED.device_label,
+    user_agent = EXCLUDED.user_agent,
+    is_active = TRUE,
+    updated_at = NOW(),
+    last_used_at = NOW();
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.deactivate_push_subscription(p_endpoint TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT (auth.role() = 'service_role' OR public.is_active_employee()) THEN
+    RAISE EXCEPTION 'Akses ditolak';
+  END IF;
+
+  UPDATE public.push_subscriptions
+  SET is_active = FALSE, updated_at = NOW()
+  WHERE endpoint = p_endpoint;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.upsert_push_subscription(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.deactivate_push_subscription(TEXT) TO anon, authenticated, service_role;
+
+-- -----------------------------------------------------------------------------
+-- 14. RPC PENYESUAIAN STOK OPNAME AMAN (OWNER, MANAGER & HEAD BARISTA)
+-- Memperbarui current_stock & jadwal opname tanpa membuka kolom harga beli/HPP
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.submit_stock_opname_adjustments(
+  p_schedule_id uuid DEFAULT NULL,
+  p_completed_at timestamptz DEFAULT now(),
+  p_updates jsonb DEFAULT '[]'::jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_item jsonb;
+  v_item_id uuid;
+  v_sku text;
+  v_actual numeric;
+  v_updated integer := 0;
+  v_row_count integer := 0;
+BEGIN
+  IF NOT public.is_active_calibration_manager() THEN
+    RETURN jsonb_build_object(
+      'ok', false,
+      'error', 'Hanya Owner, Manager, atau Head Barista yang dapat memperbarui stok opname.'
+    );
+  END IF;
+
+  IF p_updates IS NOT NULL AND jsonb_typeof(p_updates) = 'array' THEN
+    FOR v_item IN SELECT * FROM jsonb_array_elements(p_updates)
+    LOOP
+      v_actual := GREATEST(0, COALESCE((v_item->>'actual_stock')::numeric, 0));
+      v_sku := NULLIF(TRIM(COALESCE(v_item->>'sku', '')), '');
+      v_item_id := NULL;
+      IF COALESCE(v_item->>'inventory_item_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' THEN
+        v_item_id := (v_item->>'inventory_item_id')::uuid;
+      END IF;
+
+      IF v_item_id IS NOT NULL THEN
+        UPDATE public.inventory_items
+        SET current_stock = v_actual, updated_at = COALESCE(p_completed_at, now())
+        WHERE id = v_item_id;
+        GET DIAGNOSTICS v_row_count = ROW_COUNT;
+        v_updated := v_updated + v_row_count;
+      ELSIF v_sku IS NOT NULL THEN
+        UPDATE public.inventory_items
+        SET current_stock = v_actual, updated_at = COALESCE(p_completed_at, now())
+        WHERE sku = v_sku;
+        GET DIAGNOSTICS v_row_count = ROW_COUNT;
+        v_updated := v_updated + v_row_count;
+      END IF;
+    END LOOP;
+  END IF;
+
+  IF p_schedule_id IS NOT NULL THEN
+    UPDATE public.stock_opname_schedules
+    SET last_completed_at = COALESCE(p_completed_at, now()), is_due_now = FALSE
+    WHERE id = p_schedule_id;
+  END IF;
+
+  RETURN jsonb_build_object('ok', true, 'updated_count', v_updated);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.submit_stock_opname_adjustments(uuid, timestamptz, jsonb) TO anon, authenticated;
+
+-- =============================================================================
+-- 15. PROTEKSI ANTI-HAPUS TRANSAKSI (IMMUTABLE ORDERS) + SIAP ARSIP 60 HARI
+-- =============================================================================
+-- Memastikan pesanan berstatus selesai (completed) maupun dibatalkan (cancelled)
+-- tidak dapat dihapus dari aplikasi oleh role apa pun termasuk Owner.
+-- Untuk arsip data >60 hari ke Spreadsheet di masa depan, skrip arsip server/SQL
+-- cukup menjalankan: SET LOCAL app.allow_order_archive = 'on'; dalam transaksi.
+
+CREATE OR REPLACE FUNCTION public.prevent_non_draft_order_delete()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF OLD.status <> 'draft' AND COALESCE(current_setting('app.allow_order_archive', true), '') <> 'on' THEN
+    RAISE EXCEPTION 'Transaksi pesanan tidak dapat dihapus permanen demi integritas audit. Gunakan status Dibatalkan (cancelled).';
+  END IF;
+  RETURN OLD;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_prevent_non_draft_order_delete ON public.orders;
+CREATE TRIGGER trg_prevent_non_draft_order_delete
+  BEFORE DELETE ON public.orders
+  FOR EACH ROW
+  EXECUTE FUNCTION public.prevent_non_draft_order_delete();

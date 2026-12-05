@@ -522,11 +522,6 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
             {canManageEmployeeAccounts ? 'Khusus Owner' : 'Akses Head Barista'}
           </span>
         </div>
-        <p className="mt-0.5 text-sm text-[#6B7280]">
-          {canManageEmployeeAccounts
-            ? 'Kelola tim barista, kasir, head barista, dan manager beserta shift kerja, jatah makan/minum, gaji bulanan, dan hak akses.'
-            : 'Kelola jadwal shifting tim barista/kasir dan pengaturan kuota jatah makan & minum karyawan.'}
-        </p>
       </div>
 
       {/* Dedicated left-anchored tab bar so tab buttons never shift position on click */}
@@ -904,7 +899,104 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Employee Cards */}
+        <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="employees-mobile-list">
+          {paginatedEmployees.items.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-[#6B7280]">
+              {hasActiveEmpFilters
+                ? 'Tidak ada karyawan yang cocok.'
+                : 'Belum ada data karyawan terdaftar.'}
+            </div>
+          ) : (
+            paginatedEmployees.items.map((emp) => {
+              const canDelete = !(emp.role === 'owner' && stats.ownerCount <= 1);
+              return (
+                <div
+                  key={emp.id}
+                  className={`space-y-2.5 px-4 py-3.5 text-xs ${emp.is_active ? '' : 'opacity-60'}`}
+                >
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E6F5EE] text-xs font-bold text-[#109A58]">
+                        {emp.avatar_initials}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-[#1A2E26]">{emp.full_name}</p>
+                        <p className="truncate text-[11px] text-[#6B7280]">
+                          {emp.position || getRoleDisplayLabel(emp.role)} ·{' '}
+                          {emp.is_active ? 'Aktif' : 'Nonaktif'}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-bold text-[#1A2E26] tabular-nums">
+                      {formatRupiah(emp.monthly_salary || 0)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-0.5 text-[11px] text-[#6B7280]">
+                    <p className="truncate">
+                      {emp.email}
+                      {emp.username ? ` · @${emp.username}` : ''}
+                    </p>
+                    <p className="truncate tabular-nums">
+                      {emp.phone_number || '-'} · {emp.shift || 'Belum diatur'} ·{' '}
+                      {emp.employment_status || 'Tetap'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <span className="rounded-lg bg-[#F4F6F5] px-2.5 py-1 text-[11px] font-semibold text-[#1A2E26]">
+                      Role: {getRoleDisplayLabel(emp.role)}
+                    </span>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openDetailModal(emp)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E5E7EB] px-2.5 text-[11px] font-semibold text-[#1A2E26]"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>Edit</span>
+                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          aria-label={`Hapus karyawan ${emp.full_name}`}
+                          onClick={() => {
+                            setConfirmState({
+                              open: true,
+                              variant: 'danger',
+                              title: 'Hapus Data Karyawan?',
+                              description: (
+                                <span>
+                                  Hapus <strong className="text-[#1A2E26]">{emp.full_name}</strong> (
+                                  {emp.email})?
+                                </span>
+                              ),
+                              confirmLabel: 'Ya, Hapus',
+                              onConfirm: async () => {
+                                const res = await deleteEmployee(emp.id);
+                                if (!res.ok) {
+                                  notify(res.error || 'Gagal menghapus di Supabase.');
+                                } else {
+                                  notify(`Data karyawan "${emp.full_name}" telah dihapus.`);
+                                }
+                              },
+                            });
+                          }}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#EF4444]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-xs font-semibold text-[#6B7280]">
@@ -1326,12 +1418,10 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
             </div>
             <div>
               <h2 className="text-sm font-semibold text-[#1A2E26]">
-                Konfirmasi Email Aktivitas Login (Khusus Owner)
+                Riwayat Aktivitas Login
               </h2>
               <p className="mt-0.5 text-xs text-[#6B7280]">
-                Setiap login baru (Google, Email &amp; Sandi, maupun Username &amp; Sandi) otomatis
-                mengirim notifikasi email ke email Owner terdaftar di Data Karyawan:{' '}
-                <strong className="text-[#1A2E26]">{registeredOwnerEmailsLabel}</strong>.
+                Email Owner: <strong className="text-[#1A2E26]">{registeredOwnerEmailsLabel}</strong>
               </p>
             </div>
           </div>
@@ -1340,22 +1430,9 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
           </span>
         </div>
 
-        <div className="rounded-xl border border-[#109A58]/20 bg-[#E6F5EE]/40 px-3.5 py-2.5 text-[11px] leading-relaxed text-[#1A2E26]">
-          <strong>Pengiriman Otomatis ke Email Owner di Data Karyawan:</strong> Cukup pasang{' '}
-          <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px]">GMAIL_USER</code>{' '}
-          dan{' '}
-          <code className="rounded bg-white px-1 py-0.5 font-mono text-[10px]">
-            GMAIL_APP_PASSWORD
-          </code>{' '}
-          (Sandi Aplikasi 16 karakter) di <strong>Vercel → Settings → Environment Variables</strong>
-          . Tujuan pengiriman otomatis mengikuti email akun ber-role <strong>Owner</strong> yang
-          aktif di tabel Data Karyawan.
-        </div>
-
         {usernameLoginLogs.length === 0 ? (
           <p className="rounded-xl border border-dashed border-[#E5E7EB] bg-[#F4F6F5]/50 px-4 py-4 text-xs text-[#6B7280]">
-            Belum ada riwayat notifikasi login yang tercatat pada perangkat ini. Setiap aktivitas
-            login baru akan otomatis tercatat di sini dan dikirim ke email Owner terdaftar.
+            Belum ada riwayat login.
           </p>
         ) : (
           <div className="overflow-hidden rounded-xl border border-[#E5E7EB]">
@@ -1435,9 +1512,6 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                 <h2 className="text-base font-semibold text-[#1A2E26]">
                   Edit Profil &amp; Kredensial Karyawan
                 </h2>
-                <p className="mt-0.5 text-xs text-[#6B7280]">
-                  Atur username &amp; kata sandi login, kontak darurat, shift, dan gaji bulanan.
-                </p>
               </div>
               <button
                 type="button"
@@ -1521,14 +1595,9 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
                     </div>
                   </div>
                 </div>
-                <p className="text-[11px] leading-relaxed text-[#4B5563]">
-                  Kata sandi dienkripsi dengan hash satu arah. Setiap login karyawan otomatis
-                  mengirim email konfirmasi ke email Owner terdaftar:{' '}
-                  <strong>{registeredOwnerEmailsLabel}</strong>.
-                </p>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#109A58]/15 pt-2.5">
                   <span className="text-[11px] text-[#4B5563]">
-                    Paksa keluar dari semua perangkat jika perangkat hilang atau akun mencurigakan.
+                    Cabut semua sesi aktif di perangkat lain.
                   </span>
                   <button
                     type="button"

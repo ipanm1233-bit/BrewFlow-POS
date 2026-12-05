@@ -194,33 +194,33 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
     {
       id: 'rawbt',
       title: 'Bluetooth Android (RawBT)',
-      desc: 'Direkomendasikan di HP Android untuk printer Classic & BLE (Iware X58BT / RPP02N).',
+      desc: 'Classic & BLE di HP Android (Iware / RPP02N).',
       icon: Smartphone,
       badge: mobilePlatform === 'android' ? 'Disarankan' : undefined,
     },
     {
       id: 'bluetooth',
       title: 'Bluetooth Langsung (BLE)',
-      desc: 'Pairing BLE via Chrome Android atau browser Bluefy di iPhone/iPad.',
+      desc: 'Chrome Android atau Bluefy (iOS).',
       icon: Bluetooth,
       badge: mobilePlatform === 'ios' ? 'iPhone (Bluefy)' : undefined,
     },
     {
       id: 'browser',
       title: 'Browser / Driver OS',
-      desc: 'Printer thermal via driver Windows, macOS, AirPrint iOS, atau Android.',
+      desc: 'Driver Windows, macOS, AirPrint, Android.',
       icon: Monitor,
     },
     {
       id: 'usb_serial',
       title: 'USB / Serial',
-      desc: 'Kabel USB langsung via Web Serial (Chrome/Edge Desktop).',
+      desc: 'Kabel USB (Chrome/Edge Desktop).',
       icon: Usb,
     },
     {
       id: 'network',
       title: 'WiFi / LAN (IP)',
-      desc: 'Cetak via IP Address & Port 9100 (Print Bridge).',
+      desc: 'IP Address & Port 9100.',
       icon: Wifi,
     },
   ];
@@ -269,14 +269,9 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
             {mobilePlatform === 'ios' && (
               <div className="flex items-start gap-2.5 rounded-xl border border-[#3B82F6]/30 bg-[#EFF6FF] p-3 text-xs text-[#1E3A8A]">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" />
-                <div className="space-y-1 leading-relaxed">
-                  <p className="font-semibold">Panduan Koneksi Printer di iPhone / iPad (iOS)</p>
+                <div className="space-y-1">
                   <p>
-                    Safari dan Chrome di iPhone memblokir akses Bluetooth web secara bawaan. Untuk
-                    menghubungkan printer BLE (seperti <strong>Iware X58BT II / RPP02N</strong>),
-                    buka URL aplikasi ini menggunakan aplikasi{' '}
-                    <strong>Bluefy – Web BLE Browser</strong> lalu pilih mode{' '}
-                    <strong>Bluetooth Langsung (BLE)</strong>.
+                    Di iOS, gunakan <strong>Bluefy</strong> untuk pairing Bluetooth BLE langsung.
                   </p>
                   {!isWebBluetoothSupported() && (
                     <a
@@ -296,10 +291,9 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
             {mobilePlatform === 'android' && (
               <div className="flex items-start gap-2.5 rounded-xl border border-[#109A58]/30 bg-[#E6F5EE]/70 p-3 text-xs text-[#1A2E26]">
                 <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#109A58]" />
-                <p className="leading-relaxed">
-                  <strong>Tip HP Android:</strong> Untuk printer <strong>Iware X58BT (RPP02N)</strong>,
-                  pilih mode <strong>Bluetooth Android (RawBT)</strong> agar langsung terhubung via
-                  Bluetooth Classic maupun BLE tanpa kendala daftar perangkat kosong.
+                <p>
+                  Untuk printer Bluetooth Classic di Android, gunakan mode{' '}
+                  <strong>Bluetooth Android (RawBT)</strong>.
                 </p>
               </div>
             )}
@@ -382,19 +376,10 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 </div>
-                <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-[#4B5563]">
-                  <li>
-                    Nyalakan printer, lalu pasangkan (<em>pair</em>) <strong>RPP02N</strong> di{' '}
-                    <strong>Setelan &gt; Bluetooth</strong> HP Android (PIN standar:{' '}
-                    <code>0000</code> atau <code>1234</code>).
-                  </li>
-                  <li>
-                    Buka aplikasi <strong>RawBT</strong>, masuk ke <strong>Settings</strong>, pilih{' '}
-                    <strong>Bluetooth</strong>, lalu pilih <strong>RPP02N</strong>.
-                  </li>
-                  <li>
-                    Tekan <strong>Test Cetak</strong> di bawah dan klik <strong>Simpan Koneksi</strong>.
-                  </li>
+                <ol className="list-decimal space-y-1 pl-4 text-[11px] text-[#4B5563]">
+                  <li>Pair printer di Bluetooth HP (PIN: <code>0000</code> / <code>1234</code>).</li>
+                  <li>Pilih printer di <strong>RawBT &gt; Settings &gt; Bluetooth</strong>.</li>
+                  <li>Klik <strong>Test Cetak</strong> lalu <strong>Simpan Koneksi</strong>.</li>
                 </ol>
                 <div>
                   <label
@@ -420,14 +405,7 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
               <div className="space-y-3 rounded-xl border border-[#E5E7EB] bg-[#F4F6F5]/70 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="text-xs font-semibold text-[#1A2E26]">Pairing Bluetooth Thermal (BLE)</p>
-                    <p className="text-[11px] text-[#6B7280]">
-                      {isWebBluetoothSupported()
-                        ? 'Pastikan printer aktif & tidak terhubung ke perangkat lain, lalu tekan Pindai.'
-                        : mobilePlatform === 'ios'
-                          ? 'Gunakan aplikasi browser Bluefy di iPhone untuk pairing BLE langsung.'
-                          : 'Web Bluetooth tidak didukung di browser ini. Gunakan Chrome atau mode RawBT.'}
-                    </p>
+                    <p className="text-xs font-semibold text-[#1A2E26]">Bluetooth Thermal (BLE)</p>
                   </div>
                   <span
                     className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
@@ -443,12 +421,9 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
                 </div>
 
                 {mobilePlatform === 'android' && (
-                  <p className="rounded-lg bg-white px-3 py-2 text-[11px] leading-relaxed text-[#4B5563]">
-                    Jika daftar perangkat kosong di Chrome Android: aktifkan izin{' '}
-                    <strong>Perangkat di sekitar (Nearby devices)</strong> &amp;{' '}
-                    <strong>Lokasi</strong> untuk Chrome, atau beralih ke mode{' '}
-                    <strong>Bluetooth Android (RawBT)</strong> jika printer Anda versi Bluetooth
-                    Classic.
+                  <p className="rounded-lg bg-white px-3 py-2 text-[11px] text-[#4B5563]">
+                    Aktifkan izin <strong>Perangkat di sekitar</strong> &amp; <strong>Lokasi</strong>{' '}
+                    di Chrome, atau gunakan mode <strong>RawBT</strong>.
                   </p>
                 )}
 

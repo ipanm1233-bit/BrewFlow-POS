@@ -1065,10 +1065,6 @@ export function PurchasingPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 flex-1">
           <h1 className="text-xl font-semibold text-[#1A2E26]">Keuangan</h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            Dashboard laba rugi, pemasukan otomatis penjualan kasir &amp; non-penjualan, pembelian
-            stok, hingga valuasi aset &amp; bahan baku.
-          </p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2.5">
@@ -1146,11 +1142,8 @@ export function PurchasingPage() {
           >
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-[#1A2E26]">
-                {unlinkedFinanceInventorySummary.uniqueItemNamesCount} item kategori Bahan Baku, Kemasan &amp; Perlengkapan, atau Aset ({unlinkedFinanceInventorySummary.unlinkedLinesCount} baris di{' '}
-                {unlinkedFinanceInventorySummary.unlinkedPurchasesCount} transaksi) belum masuk ke Inventori &amp; Stock Opname.
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#4B5563]">
-                Sinkronkan sekali klik agar daftar item, stok, dan harga beli otomatis masuk ke Inventori, Menu &amp; HPP, dan Stock Opname.
+                {unlinkedFinanceInventorySummary.uniqueItemNamesCount} item ({unlinkedFinanceInventorySummary.unlinkedLinesCount} baris) dari{' '}
+                {unlinkedFinanceInventorySummary.unlinkedPurchasesCount} transaksi belum masuk Inventori.
               </p>
             </div>
             <button
@@ -1200,16 +1193,12 @@ export function PurchasingPage() {
           >
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-[#92400E]">
-                Terdeteksi {unitConversionScan.pendingProposals.length} item Keuangan (misal:{' '}
+                {unitConversionScan.pendingProposals.length} item perlu konversi satuan HPP (
                 {unitConversionScan.pendingProposals
                   .slice(0, 3)
                   .map((p) => `${p.itemName} [${p.originalQuantity} ${p.originalUnit} → ${p.convertedStockQuantity.toLocaleString('id-ID')} ${p.suggestedStockUnit}]`)
                   .join(', ')}
-                ) dengan satuan beli berbeda dari satuan HPP/Inventori.
-              </p>
-              <p className="mt-0.5 text-[11px] text-[#78350F]">
-                Sesuaikan konversi agar pemotongan stok POS &amp; HPP akurat tanpa mengubah Qty
-                asli maupun Total Biaya Keuangan.
+                ).
               </p>
             </div>
             <button
@@ -1466,9 +1455,6 @@ export function PurchasingPage() {
               Ringkasan Sumber Pembayaran
             </h2>
           </div>
-          <p className="text-[11px] text-[#6B7280]">
-            Klik kartu sumber dana untuk memfilter riwayat pengeluaran di bawah.
-          </p>
         </div>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           {fundingSourceSummary.ordered.map((bucket) => {
@@ -1545,9 +1531,6 @@ export function PurchasingPage() {
               </h2>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
-              <p className="text-[11px] text-[#92400E]">
-                Klik &quot;Isi ke Form&quot; untuk langsung mencatat pembelian &amp; menyelesaikan permintaan.
-              </p>
               <button
                 type="button"
                 data-testid="delete-all-restock-btn"
@@ -1649,12 +1632,8 @@ export function PurchasingPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E7EB] pb-4">
           <div>
             <h2 className="text-base font-semibold text-[#1A2E26]">
-              Form Catat Pembelian / Pengeluaran (Sesuai Invoice)
+              Catat Pembelian / Pengeluaran
             </h2>
-            <p className="mt-0.5 text-xs text-[#6B7280]">
-              Masukkan nominal &amp; gramasi sesuai invoice kemasan — sistem otomatis memecah ke
-              satuan stok &amp; modal HPP (termasuk diskon produk &amp; voucher marketplace).
-            </p>
           </div>
           <div className="rounded-xl bg-[#E6F5EE]/70 px-4 py-2 text-right">
             <p className="text-[11px] font-medium text-[#065F46]">Total Netto Invoice</p>
@@ -2460,11 +2439,7 @@ export function PurchasingPage() {
                     >
                       <div className="sm:col-span-2 lg:col-span-12">
                         <p className="text-[11px] font-semibold text-[#109A58]">
-                          Item baru ini akan otomatis ditambahkan ke menu Inventori kategori{' '}
-                          <span className="underline">
-                            {getInventoryCategoryLabel(line.new_item_category)}
-                          </span>{' '}
-                          dengan stok sesuai jumlah pembelian.
+                          Item baru ({getInventoryCategoryLabel(line.new_item_category)})
                         </p>
                       </div>
 
@@ -2888,7 +2863,150 @@ export function PurchasingPage() {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Card List */}
+        <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="purchases-mobile-list">
+          {paginatedPurchases.items.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-[#6B7280]">
+              {hasActiveHistoryFilters
+                ? 'Tidak ada transaksi yang cocok.'
+                : 'Belum ada catatan transaksi.'}
+            </div>
+          ) : (
+            paginatedPurchases.items.map((po) => {
+              const totalSavings =
+                (po.total_item_discount ?? 0) + (po.marketplace_voucher_discount ?? 0);
+              const poTerm = resolvePurchasePaymentTerm(po);
+              const poStatus = resolvePurchasePaymentStatus(po);
+              const poSource = resolvePurchasePaymentSource(po);
+              const dueEval = evaluateTempoDueStatus(po);
+              const payerLabel =
+                po.paid_by_name?.trim() || (poStatus === 'paid' ? po.purchased_by_name : '');
+              return (
+                <div
+                  key={po.id}
+                  className={`space-y-2 px-4 py-3.5 text-xs ${
+                    poStatus === 'unpaid' ? 'bg-[#FFFBEB]/35' : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-[#1A2E26]">{po.supplier_name}</p>
+                      <p className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
+                        <span className="font-mono font-semibold text-[#1A2E26]">
+                          {po.invoice_number}
+                        </span>{' '}
+                        · {formatDateTime(po.purchase_date)}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right tabular-nums">
+                      <p className="font-bold text-[#1A2E26]">{formatRupiah(po.total_cost)}</p>
+                      {totalSavings > 0 && (
+                        <p className="text-[10px] font-semibold text-[#109A58]">
+                          Hemat {formatRupiah(totalSavings)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                    <span
+                      className={`font-semibold ${
+                        poStatus === 'unpaid'
+                          ? dueEval.state === 'overdue'
+                            ? 'text-[#DC2626]'
+                            : 'text-[#B45309]'
+                          : 'text-[#109A58]'
+                      }`}
+                    >
+                      {poStatus === 'unpaid'
+                        ? 'Belum Dibayar'
+                        : poTerm === 'tempo'
+                          ? 'Lunas · Tempo'
+                          : 'Lunas'}
+                    </span>
+                    <span className="text-[#9CA3AF]">·</span>
+                    <span className="font-medium text-[#1A2E26]">
+                      {getFundingSourceLabel(poSource)}
+                    </span>
+                    <span className="text-[#9CA3AF]">·</span>
+                    <span className="text-[#6B7280]">
+                      {getExpenseCategoryLabel(po.expense_category)}
+                    </span>
+                    {payerLabel && (
+                      <>
+                        <span className="text-[#9CA3AF]">·</span>
+                        <span className="text-[#6B7280]">{payerLabel}</span>
+                      </>
+                    )}
+                  </div>
+
+                  {poStatus === 'unpaid' && po.due_date && (
+                    <p
+                      className={`text-[11px] tabular-nums ${
+                        dueEval.state === 'overdue'
+                          ? 'font-semibold text-[#DC2626]'
+                          : 'text-[#6B7280]'
+                      }`}
+                    >
+                      Jatuh tempo {formatDueDateShort(po.due_date)} ({dueEval.label})
+                    </p>
+                  )}
+
+                  {po.items.length > 0 && (
+                    <p className="line-clamp-2 text-[11px] text-[#6B7280]">
+                      {po.items
+                        .map((i) => `${i.item_name} (${i.quantity} ${i.unit})`)
+                        .join(', ')}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setSettlingPurchase(po)}
+                      className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold ${
+                        poStatus === 'unpaid'
+                          ? 'border-[#109A58]/40 bg-[#E6F5EE] text-[#0E7A45]'
+                          : 'border-[#E5E7EB] bg-white text-[#4B5563]'
+                      }`}
+                    >
+                      {poStatus === 'unpaid' ? 'Tandai Dibayar' : 'Status Bayar'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPurchase(po)}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E5E7EB] px-2.5 text-[11px] font-semibold text-[#109A58]"
+                    >
+                      Rincian
+                    </button>
+                    {canEditFinance && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPurchase(po)}
+                          aria-label={`Edit pengeluaran ${po.invoice_number}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#2563EB]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeletePurchase(po)}
+                          aria-label={`Hapus pengeluaran ${po.invoice_number}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#EF4444]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-[11px] font-semibold text-[#6B7280]">

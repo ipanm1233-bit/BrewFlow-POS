@@ -279,10 +279,6 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-[#1A2E26]">Inventori Bahan Baku &amp; Aset</h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            Kelola stok bahan baku, kemasan, dan aset kedai. Perubahan otomatis tersinkron ke HPP,
-            resep menu, dan modul pembelian.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -340,11 +336,8 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
         >
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-[#1A2E26]">
-              Ditemukan {unlinkedFinanceInventorySummary.uniqueItemNamesCount} item ({unlinkedFinanceInventorySummary.unlinkedLinesCount} rincian baris) dari{' '}
-              {unlinkedFinanceInventorySummary.unlinkedPurchasesCount} transaksi Keuangan yang belum masuk ke Inventori &amp; Stock Opname.
-            </p>
-            <p className="mt-0.5 text-[11px] text-[#4B5563]">
-              Klik tombol di samping untuk memasukkan seluruh item kategori Bahan Baku, Kemasan &amp; Perlengkapan, serta Aset ke daftar Inventori, HPP Menu, dan Stock Opname.
+              {unlinkedFinanceInventorySummary.uniqueItemNamesCount} item ({unlinkedFinanceInventorySummary.unlinkedLinesCount} baris) dari{' '}
+              {unlinkedFinanceInventorySummary.unlinkedPurchasesCount} transaksi Keuangan belum tersinkron ke Inventori.
             </p>
           </div>
           <button
@@ -529,13 +522,112 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
           <div className="flex flex-col items-center justify-center py-14 text-center">
             <Package className="h-9 w-9 text-[#6B7280]/50" />
             <p className="mt-3 text-sm font-semibold text-[#1A2E26]">Belum ada item di kategori ini</p>
-            <p className="mt-1 text-xs text-[#6B7280]">
-              Gunakan tombol &ldquo;Tambah Item Inventori&rdquo; atau sesuaikan pencarian &amp; filter di atas.
-            </p>
           </div>
         ) : (
           <>
-          <div className="overflow-x-auto">
+          {/* Mobile Card List */}
+          <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="inventory-mobile-list">
+            {paginatedItems.items.map((item) => {
+              const status = getInventoryStockStatus(item);
+              return (
+                <div key={item.id} className="space-y-2.5 px-4 py-3.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#1A2E26]">{item.name}</p>
+                      <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                        <span className="font-mono">{item.sku}</span> ·{' '}
+                        {getExpenseCategoryLabel(
+                          item.expense_category ??
+                            getDefaultExpenseCategoryForInventory(item.category_type)
+                        )}
+                      </p>
+                    </div>
+                    <div className="shrink-0">
+                      {activeTab === 'asset' ? (
+                        renderConditionBadge(item.asset_condition)
+                      ) : status === 'critical' ? (
+                        <span className="font-semibold text-[#EF4444]">Kritis</span>
+                      ) : status === 'low' ? (
+                        <span className="font-semibold text-[#D97706]">Menipis</span>
+                      ) : (
+                        <span className="font-semibold text-[#109A58]">Aman</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#F4F6F5]/70 px-3 py-2 tabular-nums">
+                    <div>
+                      <p className="text-[10px] text-[#6B7280]">
+                        {activeTab === 'asset' ? 'Jumlah Unit' : 'Stok / Min'}
+                      </p>
+                      <p className="font-bold text-[#1A2E26]">
+                        {item.current_stock} {item.unit}
+                        {activeTab !== 'asset' && (
+                          <span className="font-normal text-[#6B7280]">
+                            {' '}
+                            / {item.min_stock_threshold}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] text-[#6B7280]">
+                        {activeTab === 'asset' ? 'Nilai / Unit' : 'Harga Beli'}
+                      </p>
+                      <p className="font-semibold text-[#1A2E26]">
+                        {formatRupiah(item.last_purchase_price)}
+                        {activeTab !== 'asset' && (
+                          <span className="font-normal text-[#6B7280]">/{item.unit}</span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[11px] text-[#6B7280] tabular-nums">
+                      {formatDateTime(item.updated_at)}
+                    </span>
+                    {(canManageInventory || activeTab === 'asset') && (
+                      <div className="inline-flex items-center gap-1.5">
+                        {activeTab === 'asset' && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenConditionModal(item)}
+                            className="h-8 rounded-lg bg-[#E6F5EE] px-2.5 text-[11px] font-semibold text-[#109A58]"
+                          >
+                            Kondisi
+                          </button>
+                        )}
+                        {canManageInventory && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(item)}
+                              aria-label={`Edit ${item.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#6B7280]"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingItem(item)}
+                              aria-label={`Hapus ${item.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#EF4444]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-xs font-semibold text-[#6B7280]">

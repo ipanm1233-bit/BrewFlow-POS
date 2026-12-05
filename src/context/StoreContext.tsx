@@ -158,6 +158,7 @@ import {
   type PurchaseUnitConversionDecision,
 } from '../utils/purchaseUnitConversion';
 import { isOpnameScheduleDue } from '../utils/opnameScheduler';
+import { normalizeEmployeeRole } from '../utils/googleAuth';
 import { INITIAL_STORE_VIDEOS } from '../utils/tvDisplay';
 import {
   stripLegacyDummyEmployees,
@@ -214,6 +215,7 @@ import {
   broadcastOperationalEvent,
   subscribeOperationalBroadcast,
 } from '../services/pwaNotificationService';
+import { dispatchBackgroundWebPush } from '../services/webPushService';
 import {
   EMPLOYEE_SAFE_COLUMNS,
   getAppSessionToken,
@@ -222,7 +224,6 @@ import {
 } from '../lib/supabase';
 import {
   canCancelOrders,
-  canDeleteCancelledOrders,
   canDeleteFinanceRecords,
   canDeleteShiftCalibrations,
   canEditFinanceRecords,
@@ -239,7 +240,6 @@ import {
   deleteOperationalNotificationFromSupabase,
   deleteOperationalNotificationsBulkFromSupabase,
   deleteOrderFromSupabase,
-  deleteOrdersBulkFromSupabase,
   deletePettyCashTransactionFromSupabase,
   deleteRestockRequestFromSupabase,
   deleteRestockRequestsBulkFromSupabase,
@@ -504,16 +504,6 @@ interface StoreContextValue {
     notes?: string;
   }) => { ok: boolean; shift?: CashierShiftRecord; error?: string };
   deleteDraftOrder: (orderId: string) => void;
-  deleteCancelledOrder: (input: {
-    orderId: string;
-    deletedByName: string;
-    deletedByRole: UserRole;
-  }) => Promise<{ ok: boolean; error?: string }>;
-  deleteAllCancelledOrders: (input: {
-    orderIds?: string[];
-    deletedByName: string;
-    deletedByRole: UserRole;
-  }) => Promise<{ ok: boolean; error?: string; deletedCount: number }>;
   cancelOrder: (input: {
     orderId: string;
     reason?: string;
@@ -1504,6 +1494,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
       broadcastOperationalEvent(created);
+      void dispatchBackgroundWebPush({
+        title: `BrewFlow POS · ${created.title}`,
+        body: created.message,
+        tag: created.id,
+        targetPage: created.targetPage,
+        notificationId: created.id,
+        targetRoles: created.targetRoles ?? ['owner', 'manager'],
+        requireInteraction:
+          created.type === 'restock_request' || created.type === 'owner_message',
+      });
       void insertOperationalNotificationToSupabase(created).then((sync) => {
         if (sync.synced && sync.id) {
           locallyDispatchedNotifIdsRef.current.add(sync.id);
@@ -2864,116 +2864,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setOrders((prev) => prev.filter((o) => !(o.id === orderId && o.status === 'draft')));
     void deleteOrderFromSupabase(orderId);
   }, []);
-
-  const deleteCancelledOrder = useCallback(
-    async (input: {
-      orderId: string;
-      deletedByName: string;
-      deletedByRole: UserRole;
-    }): Promise<{ ok: boolean; error?: string }> => {
-      if (!canDeleteCancelledOrders(input.deletedByRole)) {
-        return {
-          ok: false,
-          error: 'Akses ditolak: hanya Owner yang dapat menghapus data pesanan dibatalkan.',
-        };
-      }
-      const target = orders.find((o) => o.id === input.orderId);
-      if (!target) {
-        return { ok: false, error: 'Data pesanan tidak ditemukan.' };
-      }
-      if (!isOrderCancelled(target)) {
-        return {
-          ok: false,
-          error: 'Hanya pesanan berstatus Dibatalkan yang dapat dihapus secara permanen.',
-        };
-      }
-
-      const isLocalOrPendingOffline =
-        target.sync_status === 'pending_sync' || target.sync_status === 'local' || !isUuid(target.id);
-      if (isLocalOrPendingOffline) {
-        await removePendingOrder(target.id);
-        const remainingPending = await getPendingOrders();
-        setPendingOfflineOrdersCount(remainingPending.length);
-      }
-
-      setOrders((prev) => prev.filter((o) => o.id !== target.id));
-
-      const sync = await deleteOrderFromSupabase(target.id);
-      if (!sync.synced) {
-        setOrders((prev) => {
-          if (prev.some((o) => o.id === target.id)) return prev;
-          return [target, ...prev].sort(
-            (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0)
-          );
-        });
-        return {
-          ok: false,
-          error: sync.error || 'Gagal menghapus pesanan dibatalkan dari database.',
-        };
-      }
-      return { ok: true };
-    },
-    [orders]
-  );
-
-  const deleteAllCancelledOrders = useCallback(
-    async (input: {
-      orderIds?: string[];
-      deletedByName: string;
-      deletedByRole: UserRole;
-    }): Promise<{ ok: boolean; error?: string; deletedCount: number }> => {
-      if (!canDeleteCancelledOrders(input.deletedByRole)) {
-        return {
-          ok: false,
-          error: 'Akses ditolak: hanya Owner yang dapat menghapus data pesanan dibatalkan.',
-          deletedCount: 0,
-        };
-      }
-      const idSet = input.orderIds ? new Set(input.orderIds) : null;
-      const targets = orders.filter(
-        (o) => isOrderCancelled(o) && (!idSet || idSet.has(o.id))
-      );
-      if (targets.length === 0) {
-        return { ok: true, deletedCount: 0 };
-      }
-
-      let removedPending = false;
-      for (const target of targets) {
-        const isLocalOrPendingOffline =
-          target.sync_status === 'pending_sync' || target.sync_status === 'local' || !isUuid(target.id);
-        if (isLocalOrPendingOffline) {
-          await removePendingOrder(target.id);
-          removedPending = true;
-        }
-      }
-      if (removedPending) {
-        const remainingPending = await getPendingOrders();
-        setPendingOfflineOrdersCount(remainingPending.length);
-      }
-
-      const targetIds = targets.map((o) => o.id);
-      const targetIdSet = new Set(targetIds);
-      setOrders((prev) => prev.filter((o) => !targetIdSet.has(o.id)));
-
-      const sync = await deleteOrdersBulkFromSupabase(targetIds);
-      if (!sync.synced) {
-        setOrders((prev) => {
-          const existingIds = new Set(prev.map((o) => o.id));
-          return [...prev, ...targets.filter((t) => !existingIds.has(t.id))].sort(
-            (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0)
-          );
-        });
-        return {
-          ok: false,
-          error: sync.error || 'Gagal menghapus daftar pesanan dibatalkan dari database.',
-          deletedCount: 0,
-        };
-      }
-
-      return { ok: true, deletedCount: targets.length };
-    },
-    [orders]
-  );
 
   const cancelOrder = useCallback(
     async (input: {
@@ -6030,7 +5920,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             email: String(row.email || ''),
             username: row.username ? normalizeUsername(String(row.username)) : undefined,
             has_password: Boolean(row.has_password || row.password_hash),
-            role: (row.role as UserRole) || 'cashier',
+            role: normalizeEmployeeRole(row.role),
             phone_number: String(row.phone_number || '-'),
             avatar_initials: initials || 'ST',
             is_active: row.is_active !== false,
@@ -7243,8 +7133,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       startCashierShift,
       closeCashierShift,
       deleteDraftOrder,
-      deleteCancelledOrder,
-      deleteAllCancelledOrders,
       cancelOrder,
       importOrdersBulk,
       importFinanceBulk,
@@ -7379,8 +7267,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       startCashierShift,
       closeCashierShift,
       deleteDraftOrder,
-      deleteCancelledOrder,
-      deleteAllCancelledOrders,
       cancelOrder,
       importOrdersBulk,
       importFinanceBulk,

@@ -731,11 +731,7 @@ export function POSPage({ searchQuery }: POSPageProps) {
           >
             <div className="flex items-center gap-2.5">
               <AlertTriangle className="h-4 w-4 shrink-0 text-[#D97706]" />
-              <p className="leading-relaxed">
-                <strong className="font-semibold text-[#78350F]">Shift belum dimulai.</strong> Klik{' '}
-                <strong>Mulai Shift</strong> di top bar untuk membuka laci kasir dan mulai mencatat
-                penjualan harian.
-              </p>
+              <p className="font-semibold text-[#78350F]">Shift belum dimulai.</p>
             </div>
             <button
               type="button"
@@ -743,7 +739,7 @@ export function POSPage({ searchQuery }: POSPageProps) {
               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[#109A58] px-3.5 text-xs font-semibold text-white hover:bg-[#0D8A4E]"
             >
               <Play className="h-3 w-3 fill-current" />
-              <span>Mulai Shift Sekarang</span>
+              <span>Mulai Shift</span>
             </button>
           </div>
         )}
@@ -800,9 +796,6 @@ export function POSPage({ searchQuery }: POSPageProps) {
           <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] px-6 py-14 text-center">
             <Coffee className="h-10 w-10 text-[#6B7280]/50" />
             <p className="mt-3 text-sm font-semibold text-[#1A2E26]">Menu tidak ditemukan</p>
-            <p className="mt-1 text-xs text-[#6B7280]">
-              Coba kata kunci pencarian lain atau pilih kategori &ldquo;Semua&rdquo;.
-            </p>
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-3.5 md:grid-cols-[repeat(auto-fill,minmax(168px,1fr))] lg:gap-4">
@@ -1258,9 +1251,6 @@ export function POSPage({ searchQuery }: POSPageProps) {
                   <ShoppingBag className="h-5 w-5" />
                 </div>
                 <p className="mt-3 text-sm font-medium text-[#1A2E26]">Keranjang masih kosong</p>
-                <p className="mt-1 text-xs text-[#6B7280]">
-                  Klik tombol &ldquo;+ Tambah&rdquo; pada menu untuk memulai pesanan.
-                </p>
               </div>
             ) : (
               <ul className="divide-y divide-[#E5E7EB]">

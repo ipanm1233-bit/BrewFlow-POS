@@ -291,12 +291,8 @@ export function FinanceIncomeSection({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E7EB] pb-3.5">
           <div>
             <h2 className="text-base font-semibold text-[#1A2E26]">
-              Catat Pemasukan di Luar Penjualan Kasir
+              Catat Pemasukan Non-Penjualan
             </h2>
-            <p className="mt-0.5 text-xs text-[#6B7280]">
-              Penjualan cafe dari Kasir POS masuk otomatis. Gunakan form ini untuk dana investor,
-              tambahan modal, catering/event, B2B, atau pemasukan lainnya.
-            </p>
           </div>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F5EE] px-3 py-1 text-[11px] font-semibold text-[#109A58]">
             <Wallet className="h-3.5 w-3.5" />
@@ -518,7 +514,59 @@ export function FinanceIncomeSection({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="income-mobile-list">
+          {paginatedLedger.items.length === 0 ? (
+            <div className="px-4 py-8 text-center text-xs text-[#6B7280]">
+              Belum ada catatan pemasukan yang sesuai filter.
+            </div>
+          ) : (
+            paginatedLedger.items.map((row) => (
+              <div key={row.id} className="space-y-2 px-4 py-3.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#1A2E26]">{row.sourceName}</p>
+                    <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                      {row.sourceType === 'pos_auto' ? 'Otomatis · POS' : row.categoryLabel} ·{' '}
+                      <span className="font-mono">{row.reference}</span>
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-bold text-[#109A58] tabular-nums">
+                    +{formatRupiah(row.amount)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#6B7280] tabular-nums">
+                  {formatDateTime(row.date)} · {row.paymentMethod} · {row.recordedBy}
+                </p>
+                {row.notes && <p className="text-[11px] text-[#6B7280]">{row.notes}</p>}
+                {row.sourceType === 'manual' && row.manualRecordId && canEditFinance && (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const record = incomeById.get(row.manualRecordId!);
+                        if (record) setEditingIncome(record);
+                      }}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E5E7EB] px-2.5 text-[11px] font-semibold text-[#2563EB]"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingDelete(row)}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#FECACA] px-2.5 text-[11px] font-semibold text-[#EF4444]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Hapus</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs" data-testid="income-ledger-table">
             <thead>
               <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-[11px] font-semibold uppercase tracking-wide text-[#6B7280]">

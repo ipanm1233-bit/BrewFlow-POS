@@ -43,6 +43,11 @@ const VALID_PAGES: PageId[] = [
 
 function loadInitialActivePage(): PageId {
   try {
+    const queryPage = new URLSearchParams(window.location.search).get('page') as PageId | null;
+    if (queryPage && VALID_PAGES.includes(queryPage)) {
+      window.sessionStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, queryPage);
+      return queryPage;
+    }
     const saved = window.sessionStorage.getItem(ACTIVE_PAGE_STORAGE_KEY) as PageId | null;
     if (saved && VALID_PAGES.includes(saved)) {
       return saved;
@@ -144,6 +149,27 @@ function AuthenticatedApp() {
       }
     }
   }, [user, activePage, canAccess]);
+
+  // Navigate directly when user taps a background Web Push notification
+  useEffect(() => {
+    if (!user || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent<{ type?: string; targetPage?: string }>) => {
+      if (event.data?.type !== 'BREWFLOW_NOTIFICATION_CLICK') return;
+      const target = event.data.targetPage as PageId | undefined;
+      if (target && VALID_PAGES.includes(target) && canAccess(target)) {
+        setActivePage(target);
+        try {
+          window.sessionStorage.setItem(ACTIVE_PAGE_STORAGE_KEY, target);
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [user, canAccess]);
 
   if (isLoading) {
     return (

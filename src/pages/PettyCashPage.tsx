@@ -286,10 +286,6 @@ export function PettyCashPage() {
           <h1 className="text-xl font-semibold text-[#1A2E26]">
             Petty Cash &amp; Laporan Mingguan
           </h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            Kasir menentukan alokasi petty cash mingguan dan mencatat pemakaian kas kecil harian.
-            Otomatis terhubung ke Laporan Bulanan Store.
-          </p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 lg:flex-nowrap">
@@ -541,11 +537,8 @@ export function PettyCashPage() {
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[#1A2E26]">
-                  Laporan Penggunaan Harian (Senin – Minggu)
+                  Penggunaan Harian ({weeklyReport.weekLabel})
                 </h2>
-                <p className="text-xs text-[#6B7280]">
-                  Distribusi pemakaian petty cash per hari pada minggu {weeklyReport.weekLabel}
-                </p>
               </div>
               <span className="rounded-lg bg-[#F4F6F5] px-2.5 py-1 text-[11px] font-semibold text-[#1A2E26] tabular-nums">
                 {weeklyReport.expenseCount} pengeluaran
@@ -699,16 +692,70 @@ export function PettyCashPage() {
           {paginated.items.length === 0 ? (
             <div className="p-8 text-center">
               <p className="text-sm font-medium text-[#1A2E26]">
-                Belum ada transaksi petty cash pada minggu ini
-              </p>
-              <p className="mt-1 text-xs text-[#6B7280]">
-                Klik tombol &ldquo;Catat Pengeluaran&rdquo; atau &ldquo;Tentukan Petty Cash&rdquo;
-                untuk mulai mencatat kas kecil mingguan.
+                Belum ada transaksi petty cash minggu ini
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] text-left text-xs">
+            <>
+              <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="petty-cash-mobile-list">
+                {paginated.items.map((tx) => {
+                  const isTopUp = tx.entry_type === 'topup';
+                  const canDelete =
+                    user.role === 'owner' ||
+                    user.role === 'manager' ||
+                    tx.recorded_by_id === user.id ||
+                    tx.recorded_by_id === 'cashier-seed';
+                  return (
+                    <div key={tx.id} className="space-y-1.5 px-4 py-3.5 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[#1A2E26]">{tx.title}</p>
+                          <p className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
+                            <span className={isTopUp ? 'font-semibold text-[#109A58]' : 'font-semibold text-[#B45309]'}>
+                              {isTopUp ? 'Top-Up' : getPettyCashCategoryLabel(tx.category)}
+                            </span>{' '}
+                            · {tx.reference_number} · {formatDateTime(tx.transaction_date)}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 text-sm font-bold tabular-nums ${
+                            isTopUp ? 'text-[#109A58]' : 'text-[#1A2E26]'
+                          }`}
+                        >
+                          {isTopUp ? '+' : '-'}
+                          {formatRupiah(tx.amount)}
+                        </span>
+                      </div>
+                      {(tx.recipient || tx.notes || tx.receipt_note) && (
+                        <p className="text-[11px] text-[#6B7280]">
+                          {[tx.recipient, tx.receipt_note ? `Nota: ${tx.receipt_note}` : '', tx.notes]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-[#6B7280]">
+                        <span>
+                          {tx.recorded_by_name} · {getRoleDisplayLabel(tx.recorded_by_role)}
+                        </span>
+                        {canDelete && (
+                          <button
+                            type="button"
+                            aria-label={`Hapus transaksi ${tx.title}`}
+                            onClick={() => setPendingDelete(tx)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-[#EF4444] hover:bg-[#FEF2F2]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Hapus</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full min-w-[720px] text-left text-xs">
                 <thead className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-[11px] font-semibold uppercase tracking-wide text-[#6B7280]">
                   <tr>
                     <th className="px-4 py-3">Tanggal &amp; Ref</th>
@@ -792,7 +839,8 @@ export function PettyCashPage() {
                   })}
                 </tbody>
               </table>
-            </div>
+              </div>
+            </>
           )}
 
           {filteredTransactions.length > 0 && (

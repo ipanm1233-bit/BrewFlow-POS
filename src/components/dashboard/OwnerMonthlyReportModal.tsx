@@ -125,12 +125,8 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                   id="owner-monthly-report-title"
                   className="truncate text-base font-semibold text-[#1A2E26]"
                 >
-                  Laporan Bulanan Lengkap Store (Khusus Owner)
+                  Laporan Bulanan Store
                 </h2>
-                <p className="text-xs text-[#6B7280]">
-                  Laba rugi &amp; margin keuntungan store, penggunaan petty cash, rincian
-                  pengeluaran operasional, arus kas, dan stok.
-                </p>
               </div>
             </div>
 

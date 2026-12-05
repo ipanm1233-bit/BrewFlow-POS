@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -18,10 +18,23 @@ import { useAuth } from '../../context/AuthContext';
 import { useStore } from '../../context/StoreContext';
 import {
   getBrowserNotificationPermission,
+  observeNotificationPermission,
   requestBrowserNotificationPermission,
   showDevicePushNotification,
   type NotificationPermissionState,
 } from '../../services/pwaNotificationService';
+import {
+  PUSH_SUBSCRIPTION_CHANGED_EVENT,
+  deriveEffectiveNotificationStatus,
+  ensurePersistentPushSubscription,
+  getLatestPersistentPushState,
+  getStoredPushPreference,
+  isIosDevice,
+  isStandalonePwa,
+  sendTestBackgroundPush,
+  setStoredPushPreference,
+  type PersistentPushState,
+} from '../../services/webPushService';
 import type { AppNotification, PageId, UserRole } from '../../types';
 import {
   countUnreadForRole,
@@ -61,6 +74,11 @@ export function NotificationCenterDropdown({
   const [permission, setPermission] = useState<NotificationPermissionState>(() =>
     getBrowserNotificationPermission()
   );
+  const [pushState, setPushState] = useState<PersistentPushState>(() =>
+    getLatestPersistentPushState()
+  );
+  const [storedEnabled, setStoredEnabled] = useState<boolean>(() => getStoredPushPreference());
+  const [testingPush, setTestingPush] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -89,6 +107,25 @@ export function NotificationCenterDropdown({
   const [restockUrgency, setRestockUrgency] = useState<'normal' | 'urgent'>('urgent');
   const [restockNote, setRestockNote] = useState<string>('');
 
+  useEffect(() => {
+    const unsubPerm = observeNotificationPermission((nextPerm) => {
+      setPermission(nextPerm);
+      if (nextPerm === 'granted') {
+        setStoredPushPreference(true);
+        setStoredEnabled(true);
+      }
+    });
+    const handlePushChanged = () => {
+      setPushState(getLatestPersistentPushState());
+      setStoredEnabled(getStoredPushPreference());
+    };
+    window.addEventListener(PUSH_SUBSCRIPTION_CHANGED_EVENT, handlePushChanged);
+    return () => {
+      unsubPerm();
+      window.removeEventListener(PUSH_SUBSCRIPTION_CHANGED_EVENT, handlePushChanged);
+    };
+  }, []);
+
   if (!user) return null;
 
   const isOwnerOrManager = user.role === 'owner' || user.role === 'manager';
@@ -107,27 +144,78 @@ export function NotificationCenterDropdown({
 
   const selectedRestockItem = consumableInventory.find((i) => i.id === restockItemId);
 
+  const effectiveStatus = deriveEffectiveNotificationStatus({
+    permission,
+    subscribed: pushState.subscribed,
+    serverConfigured: pushState.serverConfigured,
+    storedEnabled,
+    promptDismissed: true,
+    isIos: isIosDevice(),
+    isStandalone: isStandalonePwa(),
+    syncing: pushState.syncing,
+  });
+
   const handleEnablePush = async () => {
     const next = await requestBrowserNotificationPermission();
     setPermission(next);
+    if (next === 'granted') {
+      setStoredPushPreference(true);
+      setStoredEnabled(true);
+    }
     window.dispatchEvent(new Event('brewflow:notification-permission-changed'));
     if (next === 'granted') {
+      const synced = await ensurePersistentPushSubscription({
+        id: user.id,
+        full_name: user.full_name,
+        role: user.role,
+      });
+      setPushState(synced);
       await showDevicePushNotification({
         title: 'BrewFlow POS — Notifikasi Aktif',
-        body: 'Perangkat Anda kini menerima notifikasi stok, orderan masuk, restock, dan pesan operasional.',
+        body: 'Notifikasi perangkat aktif dan tersimpan otomatis.',
         tag: 'brewflow-push-enabled',
+        targetPage: 'dashboard',
         playSound: true,
         fromUserGesture: true,
       });
       setActionFeedback({
         type: 'success',
-        text: 'Notifikasi perangkat berhasil diaktifkan.',
+        text: synced.subscribed
+          ? 'Notifikasi latar belakang aktif.'
+          : 'Notifikasi perangkat aktif.',
       });
     } else if (next === 'denied') {
       setActionFeedback({
         type: 'error',
-        text: 'Izin notifikasi ditolak browser. Aktifkan melalui pengaturan situs browser.',
+        text: 'Izin notifikasi diblokir. Aktifkan di pengaturan browser.',
       });
+    }
+  };
+
+  const handleTestNotification = async () => {
+    if (testingPush) return;
+    setTestingPush(true);
+    try {
+      if (pushState.subscribed && pushState.serverConfigured) {
+        const res = await sendTestBackgroundPush();
+        if (res.ok) {
+          setActionFeedback({ type: 'success', text: 'Tes push terkirim.' });
+          window.setTimeout(() => setActionFeedback(null), 3500);
+          return;
+        }
+      }
+      await showDevicePushNotification({
+        title: 'BrewFlow POS — Tes Notifikasi',
+        body: 'Notifikasi perangkat berfungsi normal.',
+        tag: `test-${Date.now()}`,
+        targetPage: 'dashboard',
+        playSound: true,
+        fromUserGesture: true,
+      });
+      setActionFeedback({ type: 'success', text: 'Tes notifikasi terkirim.' });
+      window.setTimeout(() => setActionFeedback(null), 3500);
+    } finally {
+      setTestingPush(false);
     }
   };
 
@@ -158,7 +246,7 @@ export function NotificationCenterDropdown({
     setMode('feed');
     setActionFeedback({
       type: 'success',
-      text: 'Pesan berhasil dikirim ke perangkat penerima.',
+      text: 'Pesan terkirim.',
     });
     window.setTimeout(() => setActionFeedback(null), 4000);
   };
@@ -180,7 +268,7 @@ export function NotificationCenterDropdown({
     setMode('feed');
     setActionFeedback({
       type: 'success',
-      text: 'Permintaan restock berhasil dikirim ke perangkat Owner & Manager.',
+      text: 'Permintaan restock terkirim.',
     });
     window.setTimeout(() => setActionFeedback(null), 4000);
   };
@@ -203,12 +291,12 @@ export function NotificationCenterDropdown({
     if (!res.ok) {
       setActionFeedback({
         type: 'error',
-        text: res.error ?? 'Gagal menghapus notifikasi dari database.',
+        text: res.error ?? 'Gagal menghapus notifikasi.',
       });
     } else {
       setActionFeedback({
         type: 'success',
-        text: 'Notifikasi dihapus dari tampilan & database.',
+        text: 'Notifikasi dihapus.',
       });
       window.setTimeout(() => setActionFeedback(null), 3000);
     }
@@ -225,12 +313,12 @@ export function NotificationCenterDropdown({
     if (!res.ok) {
       setActionFeedback({
         type: 'error',
-        text: res.error ?? 'Gagal menghapus kumpulan notifikasi dari database.',
+        text: res.error ?? 'Gagal menghapus notifikasi.',
       });
     } else if (res.deletedCount > 0) {
       setActionFeedback({
         type: 'success',
-        text: `${res.deletedCount} notifikasi berhasil dihapus dari tampilan & database.`,
+        text: `${res.deletedCount} notifikasi dihapus.`,
       });
       window.setTimeout(() => setActionFeedback(null), 3500);
     }
@@ -282,7 +370,7 @@ export function NotificationCenterDropdown({
       <div className="border-b border-[#E5E7EB] px-4 py-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-[#1A2E26]">Pusat Notifikasi Operasional</h3>
+            <h3 className="text-sm font-semibold text-[#1A2E26]">Notifikasi</h3>
             <p className="text-[11px] text-[#6B7280] tabular-nums">
               {unreadCount} belum dibaca · {roleNotifications.length} total
             </p>
@@ -315,36 +403,27 @@ export function NotificationCenterDropdown({
         </div>
 
         {/* Browser/PWA Push Permission Strip */}
-        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-[#F4F6F5] px-3 py-2">
+        <div
+          data-testid="notif-push-status-strip"
+          data-push-enabled={effectiveStatus.isEnabled ? 'true' : 'false'}
+          className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-[#F4F6F5] px-3 py-2"
+        >
           <div className="flex min-w-0 items-center gap-2 text-[11px]">
-            {permission === 'granted' ? (
+            {effectiveStatus.isEnabled ? (
               <BellRing className="h-3.5 w-3.5 shrink-0 text-[#109A58]" />
             ) : (
               <BellOff className="h-3.5 w-3.5 shrink-0 text-[#D97706]" />
             )}
-            <span className="truncate font-medium text-[#1A2E26]">
-              {permission === 'granted'
-                ? 'Notifikasi perangkat aktif'
-                : permission === 'denied'
-                  ? 'Izin notifikasi diblokir browser'
-                  : 'Notifikasi perangkat belum aktif'}
-            </span>
+            <span className="truncate font-medium text-[#1A2E26]">{effectiveStatus.label}</span>
           </div>
-          {permission === 'granted' ? (
+          {effectiveStatus.isEnabled ? (
             <button
               type="button"
-              onClick={() =>
-                void showDevicePushNotification({
-                  title: 'BrewFlow POS — Tes Notifikasi',
-                  body: 'Notifikasi perangkat berfungsi dengan baik untuk operasional kedai.',
-                  tag: `test-${Date.now()}`,
-                  playSound: true,
-                  fromUserGesture: true,
-                })
-              }
-              className="shrink-0 rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1A2E26] hover:border-[#109A58] hover:text-[#109A58]"
+              disabled={testingPush}
+              onClick={() => void handleTestNotification()}
+              className="shrink-0 rounded-lg border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1A2E26] hover:border-[#109A58] hover:text-[#109A58] disabled:opacity-50"
             >
-              Tes Notif
+              {testingPush ? 'Mengirim...' : 'Tes Notif'}
             </button>
           ) : permission !== 'unsupported' ? (
             <button
@@ -358,7 +437,7 @@ export function NotificationCenterDropdown({
           ) : null}
         </div>
 
-        {/* Action Switcher: Feed / Owner->Cashier Message / Cashier->Owner Restock Request */}
+        {/* Action Switcher */}
         <div className="mt-2.5 grid grid-cols-2 gap-1.5 sm:flex sm:items-center">
           <button
             type="button"
@@ -383,7 +462,7 @@ export function NotificationCenterDropdown({
               }`}
             >
               <MessageSquare className="h-3 w-3" />
-              <span>Pesan ke Kasir</span>
+              <span>Pesan ke Staf</span>
             </button>
           )}
           <button
@@ -423,8 +502,7 @@ export function NotificationCenterDropdown({
           className="mx-3 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EF4444]/35 bg-[#FEF2F2] px-3 py-2"
         >
           <p className="text-[11px] font-medium text-[#991B1B]">
-            Hapus <strong>{filteredNotifications.length} notifikasi</strong> dari tampilan &amp;
-            database?
+            Hapus <strong>{filteredNotifications.length} notifikasi</strong>?
           </p>
           <div className="flex items-center gap-1.5">
             <button
@@ -481,7 +559,7 @@ export function NotificationCenterDropdown({
           {filteredNotifications.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-[#6B7280]">
               <Bell className="mx-auto mb-2 h-6 w-6 text-[#9CA3AF]" />
-              Tidak ada notifikasi pada kategori ini.
+              Tidak ada notifikasi.
             </div>
           ) : (
             <div className="max-h-80 divide-y divide-[#E5E7EB] overflow-y-auto">
@@ -541,7 +619,6 @@ export function NotificationCenterDropdown({
                       </button>
                     </div>
 
-                    {/* Owner / Manager quick action on Cashier Restock Request */}
                     {isOwnerOrManager && linkedReq && linkedReq.status === 'pending' && (
                       <div className="mt-2 flex items-center justify-end gap-2 pl-11">
                         <button
@@ -582,7 +659,7 @@ export function NotificationCenterDropdown({
         </div>
       )}
 
-      {/* MODE 2: Owner/Manager Send Message to Cashier */}
+      {/* MODE 2: Owner/Manager Send Message to Staff */}
       {mode === 'send_message' && isOwnerOrManager && (
         <form onSubmit={handleSendOwnerMessage} className="space-y-3 p-4">
           <div>
@@ -605,20 +682,20 @@ export function NotificationCenterDropdown({
           </div>
           <div>
             <label htmlFor="ops-msg-title" className="block text-xs font-semibold text-[#1A2E26]">
-              Judul Instruksi / Pesan
+              Judul
             </label>
             <input
               id="ops-msg-title"
               type="text"
               value={msgTitle}
               onChange={(e) => setMsgTitle(e.target.value)}
-              placeholder="Misal: Promo Rush Hour Sore / Cek Stok Susu"
+              placeholder="Misal: Cek Stok Susu"
               className="mt-1 h-9 w-full rounded-xl border border-[#E5E7EB] px-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
             />
           </div>
           <div>
             <label htmlFor="ops-msg-body" className="block text-xs font-semibold text-[#1A2E26]">
-              Isi Pesan ke Kasir *
+              Isi Pesan *
             </label>
             <textarea
               id="ops-msg-body"
@@ -626,7 +703,7 @@ export function NotificationCenterDropdown({
               required
               value={msgBody}
               onChange={(e) => setMsgBody(e.target.value)}
-              placeholder="Tulis instruksi operasional untuk kasir..."
+              placeholder="Tulis pesan..."
               className="mt-1 w-full rounded-xl border border-[#E5E7EB] p-2.5 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
             />
           </div>
@@ -636,7 +713,7 @@ export function NotificationCenterDropdown({
             className="flex h-9 w-full items-center justify-center gap-1.5 rounded-full bg-[#109A58] text-xs font-semibold text-white hover:bg-[#0D8A4E]"
           >
             <Send className="h-3.5 w-3.5" />
-            <span>Kirim Notifikasi Pesan</span>
+            <span>Kirim Pesan</span>
           </button>
         </form>
       )}
@@ -644,10 +721,6 @@ export function NotificationCenterDropdown({
       {/* MODE 3: Request Restock / Purchase to Owner */}
       {mode === 'request_restock' && (
         <form onSubmit={handleSubmitRestock} className="space-y-3 p-4">
-          <p className="text-[11px] leading-relaxed text-[#6B7280]">
-            Ajukan permintaan pembelian/restock barang agar langsung masuk ke notifikasi perangkat{' '}
-            <strong>Owner &amp; Manager</strong>.
-          </p>
           <div>
             <label
               htmlFor="ops-restock-item"
@@ -700,8 +773,8 @@ export function NotificationCenterDropdown({
                 onChange={(e) => setRestockUrgency(e.target.value as 'normal' | 'urgent')}
                 className="mt-1 h-9 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
               >
-                <option value="urgent">Mendesak (Segera Habis)</option>
-                <option value="normal">Normal (Restock Rutin)</option>
+                <option value="urgent">Mendesak</option>
+                <option value="normal">Normal</option>
               </SearchableSelect>
             </div>
           </div>
@@ -711,14 +784,14 @@ export function NotificationCenterDropdown({
               htmlFor="ops-restock-note"
               className="block text-xs font-semibold text-[#1A2E26]"
             >
-              Catatan untuk Owner
+              Catatan
             </label>
             <input
               id="ops-restock-note"
               type="text"
               value={restockNote}
               onChange={(e) => setRestockNote(e.target.value)}
-              placeholder="Misal: Untuk shift sore, permintaan sedang tinggi"
+              placeholder="Opsional..."
               className="mt-1 h-9 w-full rounded-xl border border-[#E5E7EB] px-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
             />
           </div>
@@ -729,7 +802,7 @@ export function NotificationCenterDropdown({
             className="flex h-9 w-full items-center justify-center gap-1.5 rounded-full bg-[#109A58] text-xs font-semibold text-white hover:bg-[#0D8A4E]"
           >
             <PackagePlus className="h-3.5 w-3.5" />
-            <span>Kirim Permintaan Restock ke Owner</span>
+            <span>Kirim Permintaan Restock</span>
           </button>
         </form>
       )}

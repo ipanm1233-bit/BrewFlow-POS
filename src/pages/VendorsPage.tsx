@@ -399,10 +399,6 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
           <h1 className="text-xl font-semibold text-[#1A2E26]">
             Vendor &amp; Kontak Supplier
           </h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            Kelola direktori pemasok bahan baku, kemasan, dan mesin untuk mempermudah pemesanan
-            ulang langsung via WhatsApp dan pencatatan pembelian.
-          </p>
         </div>
 
         <button
@@ -546,9 +542,6 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
           <Building2 className="mx-auto h-8 w-8 text-[#9CA3AF]" />
           <p className="mt-3 text-sm font-semibold text-[#1A2E26]">
             Belum ada vendor yang cocok
-          </p>
-          <p className="mt-1 text-xs text-[#6B7280]">
-            Tambahkan kontak supplier baru agar pemesanan stok ke vendor jauh lebih cepat.
           </p>
           <button
             type="button"
@@ -727,9 +720,6 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
                 <h2 id="vendor-modal-title" className="text-base font-semibold text-[#1A2E26]">
                   {editingVendorId ? 'Edit Kontak Vendor' : 'Tambah Vendor / Supplier Baru'}
                 </h2>
-                <p className="text-xs text-[#6B7280]">
-                  Simpan kontak pemasok agar pemesanan stok &amp; pencatatan nota lebih cepat.
-                </p>
               </div>
               <button
                 type="button"

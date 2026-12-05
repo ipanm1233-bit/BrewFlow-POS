@@ -286,11 +286,6 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
           <h1 className="text-xl font-semibold text-[#1A2E26]">
             {isOwnerHppAuthorized ? 'Manajemen Menu & Kalkulator HPP' : 'Manajemen Menu'}
           </h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            {isOwnerHppAuthorized
-              ? 'Kelola daftar menu, foto produk, resep bahan baku (BOM), food cost %, dan profit bersih per cup.'
-              : 'Kelola daftar menu, harga jual, foto produk, dan ketersediaan di layar kasir.'}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -473,7 +468,132 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Menu Card List */}
+          <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="menu-mobile-list">
+            {paginatedMenus.items.length === 0 ? (
+              <div className="px-4 py-10 text-center text-xs text-[#6B7280]">
+                Tidak ada menu yang sesuai pencarian atau filter.
+              </div>
+            ) : (
+              paginatedMenus.items.map((menu) => {
+                const hpp = isOwnerHppAuthorized
+                  ? calculateMenuHpp(menu.selling_price, menu.recipes, inventory)
+                  : null;
+                const isBundleMenu = Boolean(menu.is_bundle && menu.bundle_items?.length);
+                return (
+                  <div key={menu.id} className="space-y-2.5 px-4 py-3.5 text-xs">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ProductVisual
+                          tone={menu.visual_tone}
+                          name={menu.name}
+                          imageUrl={menu.image_url}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-[#1A2E26]">
+                            {menu.name}
+                            {isBundleMenu ? ' · Bundling' : ''}
+                          </p>
+                          <p className="text-[11px] text-[#6B7280]">
+                            {categoryNameMap.get(menu.category_id) ??
+                              categoryNameMap.get(resolveMenuCategoryId(menu.category_id, categories)) ??
+                              'Lainnya'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleMenuAvailability(menu.id, liveSupabaseEnabled)}
+                        className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                          menu.is_available
+                            ? 'bg-[#E6F5EE] text-[#109A58]'
+                            : 'bg-[#F4F6F5] text-[#6B7280]'
+                        }`}
+                      >
+                        {menu.is_available ? 'Aktif' : 'Nonaktif'}
+                      </button>
+                    </div>
+
+                    <div
+                      className={`grid gap-2 rounded-xl bg-[#F4F6F5]/70 px-3 py-2 tabular-nums ${
+                        isOwnerHppAuthorized && hpp ? 'grid-cols-3' : 'grid-cols-1'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-[10px] text-[#6B7280]">Harga Jual</p>
+                        <p className="font-bold text-[#1A2E26]">{formatRupiah(menu.selling_price)}</p>
+                      </div>
+                      {isOwnerHppAuthorized && hpp && (
+                        <>
+                          <div>
+                            <p className="text-[10px] text-[#6B7280]">HPP · FC</p>
+                            <p className="font-semibold text-[#1A2E26]">
+                              {formatRupiah(hpp.totalHpp)}{' '}
+                              <span
+                                className={
+                                  hpp.foodCostPercent > 35
+                                    ? 'text-[#EF4444]'
+                                    : hpp.foodCostPercent > 30
+                                      ? 'text-[#D97706]'
+                                      : 'text-[#109A58]'
+                                }
+                              >
+                                ({formatPercent(hpp.foodCostPercent)})
+                              </span>
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-[10px] text-[#6B7280]">Profit</p>
+                            <p className="font-bold text-[#109A58]">
+                              {formatRupiah(hpp.grossProfit)}
+                            </p>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-1.5">
+                      {isOwnerHppAuthorized && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedMenuId(menu.id);
+                            setActiveTab('hpp');
+                          }}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E5E7EB] px-2.5 text-[11px] font-semibold text-[#1A2E26]"
+                        >
+                          <Calculator className="h-3.5 w-3.5 text-[#109A58]" />
+                          <span>Resep HPP</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMenu(menu);
+                          setMenuModalOpen(true);
+                        }}
+                        aria-label={`Edit menu ${menu.name}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#6B7280]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingMenu(menu)}
+                        aria-label={`Hapus menu ${menu.name}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#EF4444]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-xs font-semibold text-[#6B7280]">
@@ -776,11 +896,6 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                       <h3 className="text-sm font-semibold text-[#1A2E26]">
                         Komposisi Resep (BOM) — {selectedMenu.name}
                       </h3>
-                      <p className="mt-0.5 text-xs text-[#6B7280]">
-                        Biaya per bahan otomatis mengikuti{' '}
-                        <code className="font-mono text-[11px]">last_purchase_price</code> terbaru
-                        dari Inventori &amp; Pembelian.
-                      </p>
                     </div>
                     <span className="rounded-full bg-[#E6F5EE] px-3 py-1 text-xs font-semibold text-[#109A58] tabular-nums">
                       Margin {formatPercent(selectedHpp.marginPercent)}
@@ -913,10 +1028,6 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                     <h3 className="text-sm font-semibold text-[#1A2E26]">
                       Penentuan &amp; Saran Harga Jual — {selectedMenu.name}
                     </h3>
-                    <p className="mt-0.5 text-xs text-[#6B7280]">
-                      Tetapkan harga jual setelah komposisi HPP di atas selesai diisi. Rekomendasi
-                      harga otomatis dihitung dari total modal HPP saat ini.
-                    </p>
                   </div>
 
                   <OwnerPricingAdvisor

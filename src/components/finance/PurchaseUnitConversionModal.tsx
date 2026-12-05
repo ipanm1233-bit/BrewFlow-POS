@@ -166,12 +166,8 @@ export function PurchaseUnitConversionModal({
               </div>
               <div>
                 <h2 className="text-base font-bold text-[#1A2E26]">
-                  Konversi Satuan Keuangan ke Stok Inventori &amp; HPP
+                  Konversi Satuan Inventori &amp; HPP
                 </h2>
-                <p className="mt-0.5 text-xs leading-relaxed text-[#4B5563]">
-                  Sesuaikan isi bersih per satuan beli (misal Galon = 19.000 ml, Susu 1L = 1.000 ml,
-                  Kopi 1 kg = 1.000 gr) agar pemotongan stok POS &amp; perhitungan HPP akurat.
-                </p>
               </div>
             </div>
             <button
@@ -228,11 +224,7 @@ export function PurchaseUnitConversionModal({
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#D1D5DB] bg-[#F8FAF9] py-12 text-center">
                 <CheckCircle2 className="h-10 w-10 text-[#109A58]" />
                 <p className="mt-3 text-sm font-semibold text-[#1A2E26]">
-                  Seluruh data Keuangan sudah sesuai dengan satuan HPP!
-                </p>
-                <p className="mt-1 max-w-md text-xs text-[#6B7280]">
-                  Anda tetap dapat membuka tab &quot;Semua Item&quot; untuk meninjau atau mengubah
-                  faktor konversi kapan saja.
+                  Seluruh satuan HPP sudah sesuai.
                 </p>
               </div>
             ) : (

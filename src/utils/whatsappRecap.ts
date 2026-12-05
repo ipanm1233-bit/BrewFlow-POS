@@ -4,6 +4,7 @@ import type {
   PettyCashTransaction,
   PurchaseRecord,
 } from '../types';
+import { isOrderCancelled, isOrderRevenueEligible } from './financeAnalytics';
 
 export const DEFAULT_PERIODIC_RECAP_HOURS = 5;
 export const LAST_PERIODIC_RECAP_STORAGE_KEY = 'brewflow_wa_last_periodic_recap_v1';
@@ -126,11 +127,11 @@ export function computePeriodicRecapSnapshot(params: {
     const isToday = formatLocalDateKey(new Date(ms)) === todayDateKey;
     const inWindow = ms >= windowStartMs && ms <= windowEndMs;
 
-    if (order.status === 'cancelled') {
+    if (isOrderCancelled(order)) {
       if (inWindow) windowCancelledCount += 1;
       continue;
     }
-    if (order.status !== 'completed') continue;
+    if (!isOrderRevenueEligible(order)) continue;
 
     if (isToday) {
       todayOrderCount += 1;

@@ -102,6 +102,7 @@ export function mapStoreSettingsRow(
   const validPrinterModes: ThermalPrinterConnectionType[] = [
     'browser',
     'bluetooth',
+    'rawbt',
     'usb_serial',
     'network',
   ];
@@ -991,74 +992,19 @@ export async function deleteOrderFromSupabase(orderId: string): Promise<Supabase
     return { mode: 'local', synced: true };
   }
   try {
-    const { data, error } = await supabase
+    // Only temporary unpaid POS drafts may be removed; completed/cancelled orders are immutable.
+    const { error } = await supabase
       .from('orders')
       .delete()
       .eq('id', orderId)
-      .select('id');
+      .eq('status', 'draft');
     if (error) return { mode: 'supabase', synced: false, error: error.message };
-    // Verify row wasn't silently blocked by RLS DELETE policy
-    if (Array.isArray(data) && data.length === 0) {
-      const { data: stillExists } = await supabase
-        .from('orders')
-        .select('id')
-        .eq('id', orderId)
-        .limit(1);
-      if (Array.isArray(stillExists) && stillExists.length > 0) {
-        return {
-          mode: 'supabase',
-          synced: false,
-          error:
-            'Izin hapus pesanan (RLS policy DELETE) ditolak oleh Supabase. Pastikan Anda masuk sebagai Owner aktif.',
-        };
-      }
-    }
     return { mode: 'supabase', synced: true };
   } catch (err) {
     return {
       mode: 'supabase',
       synced: false,
-      error: err instanceof Error ? err.message : 'Gagal menghapus pesanan di Supabase.',
-    };
-  }
-}
-
-export async function deleteOrdersBulkFromSupabase(
-  orderIds: string[]
-): Promise<SupabaseSyncStatus> {
-  const uuidIds = Array.from(new Set(orderIds.filter((id) => isUuid(id))));
-  if (!isSupabaseConfigured || !supabase || uuidIds.length === 0) {
-    return { mode: 'local', synced: true };
-  }
-  try {
-    const { data, error } = await supabase
-      .from('orders')
-      .delete()
-      .in('id', uuidIds)
-      .select('id');
-    if (error) return { mode: 'supabase', synced: false, error: error.message };
-    if (Array.isArray(data) && data.length < uuidIds.length) {
-      const { data: remaining } = await supabase
-        .from('orders')
-        .select('id')
-        .in('id', uuidIds)
-        .limit(1);
-      if (Array.isArray(remaining) && remaining.length > 0) {
-        return {
-          mode: 'supabase',
-          synced: false,
-          error:
-            'Sebagian pesanan dibatalkan gagal dihapus dari Supabase karena izin DELETE (RLS) ditolak.',
-        };
-      }
-    }
-    return { mode: 'supabase', synced: true };
-  } catch (err) {
-    return {
-      mode: 'supabase',
-      synced: false,
-      error:
-        err instanceof Error ? err.message : 'Gagal menghapus pesanan dibatalkan di Supabase.',
+      error: err instanceof Error ? err.message : 'Gagal menghapus draft pesanan di Supabase.',
     };
   }
 }

@@ -23,6 +23,110 @@ export async function requestBrowserNotificationPermission(): Promise<Notificati
   }
 }
 
+/**
+ * Resolves the authoritative OS/browser notification permission by checking:
+ * 1. `Notification.permission`
+ * 2. `navigator.permissions.query({ name: 'notifications' })`
+ * 3. Active Service Worker `PushSubscription` (guards installed mobile PWAs whose cold-start
+ *    `Notification.permission` briefly lags as 'default' while OS permission is already granted).
+ */
+export async function resolveNotificationPermissionAsync(): Promise<NotificationPermissionState> {
+  const syncPerm = getBrowserNotificationPermission();
+  if (syncPerm === 'granted' || syncPerm === 'denied') {
+    return syncPerm;
+  }
+
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.permissions &&
+    typeof navigator.permissions.query === 'function'
+  ) {
+    try {
+      const status = await navigator.permissions.query({
+        name: 'notifications' as PermissionName,
+      });
+      if (status.state === 'granted') return 'granted';
+      if (status.state === 'denied') return 'denied';
+    } catch {
+      // Safari / WebView fallback
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg?.pushManager) {
+        const sub = await reg.pushManager.getSubscription();
+        if (sub?.endpoint) {
+          return 'granted';
+        }
+      }
+    } catch {
+      // Ignore SW query failures
+    }
+  }
+
+  return syncPerm;
+}
+
+/**
+ * Observes notification permission across app restarts, background resume,
+ * custom events, and the Permissions API so installed PWAs never falsely revert to 'default'.
+ */
+export function observeNotificationPermission(
+  onChange: (permission: NotificationPermissionState) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  let cancelled = false;
+  const syncNow = () => {
+    void resolveNotificationPermissionAsync().then((resolved) => {
+      if (!cancelled) onChange(resolved);
+    });
+  };
+
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      syncNow();
+    }
+  };
+
+  window.addEventListener('brewflow:notification-permission-changed', syncNow);
+  window.addEventListener('focus', syncNow);
+  window.addEventListener('pageshow', syncNow);
+  document.addEventListener('visibilitychange', handleVisibility);
+
+  // Immediately reconcile on mount
+  syncNow();
+
+  let permStatus: PermissionStatus | null = null;
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.permissions &&
+    typeof navigator.permissions.query === 'function'
+  ) {
+    void navigator.permissions
+      .query({ name: 'notifications' as PermissionName })
+      .then((status) => {
+        if (cancelled) return;
+        permStatus = status;
+        status.onchange = () => syncNow();
+      })
+      .catch(() => {});
+  }
+
+  return () => {
+    cancelled = true;
+    window.removeEventListener('brewflow:notification-permission-changed', syncNow);
+    window.removeEventListener('focus', syncNow);
+    window.removeEventListener('pageshow', syncNow);
+    document.removeEventListener('visibilitychange', handleVisibility);
+    if (permStatus) {
+      permStatus.onchange = null;
+    }
+  };
+}
+
 let sharedAudioCtx: AudioContext | null = null;
 let audioGestureUnlocked = false;
 let audioUnlockListenersInstalled = false;
@@ -60,10 +164,6 @@ function unlockSharedAudioContext(): void {
   }
 }
 
-/**
- * Installs one-time passive user-gesture listeners so Web Audio chime can play cleanly
- * when cross-device notifications arrive, without triggering Chrome autoplay console warnings.
- */
 export function installNotificationAudioUnlock(): () => void {
   if (typeof window === 'undefined') return () => {};
   if (audioUnlockListenersInstalled) return () => {};
@@ -95,17 +195,12 @@ export function isNotificationAudioUnlocked(): boolean {
   return hasUserActivation();
 }
 
-/**
- * Plays a gentle two-tone operational chime using Web Audio API (no external audio assets needed).
- * Strictly respects browser autoplay policy so it NEVER logs AudioContext autoplay warnings.
- */
 export function playNotificationChime(forceFromUserGesture = false): void {
   if (typeof window === 'undefined') return;
   if (forceFromUserGesture) {
     unlockSharedAudioContext();
   }
   if (!hasUserActivation()) {
-    // Do not create or start an AudioContext before the user has interacted with the page
     return;
   }
 
@@ -151,14 +246,11 @@ export function playNotificationChime(forceFromUserGesture = false): void {
   }
 }
 
-/**
- * Dispatches an OS / PWA notification via the active Service Worker registration
- * (best for installed mobile/desktop PWAs) with fallback to the standard Web Notification API.
- */
 export async function showDevicePushNotification(params: {
   title: string;
   body: string;
   tag?: string;
+  targetPage?: string;
   playSound?: boolean;
   fromUserGesture?: boolean;
   requireInteraction?: boolean;
@@ -170,22 +262,36 @@ export async function showDevicePushNotification(params: {
   if (typeof window === 'undefined' || typeof Notification === 'undefined') {
     return false;
   }
-  if (Notification.permission !== 'granted') {
+  const effectivePermission = await resolveNotificationPermissionAsync();
+  if (effectivePermission !== 'granted') {
     return false;
   }
 
-  const options: NotificationOptions & { vibrate?: number[] } = {
+  const targetPage = params.targetPage ?? 'dashboard';
+  const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
     body: params.body,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     tag: params.tag,
+    renotify: Boolean(params.tag),
     requireInteraction: params.requireInteraction ?? false,
     vibrate: [180, 90, 180],
+    data: {
+      url: `/?page=${encodeURIComponent(targetPage)}`,
+      targetPage,
+      notificationId: params.tag ?? '',
+    },
   };
 
   try {
     if ('serviceWorker' in navigator) {
-      const registration = await navigator.serviceWorker.getRegistration();
+      let registration = await navigator.serviceWorker.getRegistration();
+      if (!registration) {
+        registration = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 1500)),
+        ]);
+      }
       if (registration && typeof registration.showNotification === 'function') {
         await registration.showNotification(params.title, options);
         return true;
@@ -211,10 +317,6 @@ export async function showDevicePushNotification(params: {
   }
 }
 
-/**
- * Broadcasts an operational event across open tabs/windows on the same origin
- * so Owner & Cashier windows stay instantly synchronized alongside localStorage & Supabase.
- */
 export function broadcastOperationalEvent(notification: AppNotification): void {
   if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
   try {

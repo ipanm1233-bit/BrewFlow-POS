@@ -1167,44 +1167,74 @@ export async function persistStockOpnameToSupabase(params: {
         };
       }
 
-      // 3. Update `inventory_items.current_stock` for every checked item & verify errors
-      const updateResults = await Promise.all(
-        resolvedDetails.map(async (d) => {
-          const patch = {
-            current_stock: d.actual_stock,
-            updated_at: log.completed_at,
+      // 3. Update `inventory_items.current_stock` & schedule via SECURITY DEFINER RPC first (supports Head Barista)
+      let scheduleUpdatedViaRpc = false;
+      const rpcUpdates = resolvedDetails.map((d) => ({
+        inventory_item_id: d.resolvedUuid,
+        sku: d.sku,
+        actual_stock: d.actual_stock,
+      }));
+      const rpcRes = await supabase.rpc('submit_stock_opname_adjustments', {
+        p_schedule_id: isUuid(log.schedule_id) ? log.schedule_id : null,
+        p_completed_at: log.completed_at,
+        p_updates: rpcUpdates,
+      });
+
+      const rpcPayload = rpcRes.data as { ok?: boolean; updated_count?: number; error?: string } | null;
+      if (!rpcRes.error && rpcPayload?.ok) {
+        updatedCount = Number(rpcPayload.updated_count) || 0;
+        scheduleUpdatedViaRpc = true;
+      } else {
+        const errCode = String(rpcRes.error?.code ?? '');
+        const rpcMissing = errCode === 'PGRST202' || errCode === '42883';
+        if (!rpcMissing && rpcPayload && rpcPayload.ok === false) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            id: String(insertedLog.id),
+            error: rpcPayload.error || 'Gagal memperbarui stok opname di Supabase.',
           };
-          if (d.resolvedUuid) {
-            return supabase!
-              .from('inventory_items')
-              .update(patch)
-              .eq('id', d.resolvedUuid)
-              .select('id');
-          }
-          if (d.sku) {
-            return supabase!
-              .from('inventory_items')
-              .update(patch)
-              .eq('sku', d.sku)
-              .select('id');
-          }
-          return { data: null, error: null };
-        })
-      );
+        }
 
-      const failedUpdate = updateResults.find((res) => res.error);
-      if (failedUpdate?.error) {
-        return {
-          mode: 'supabase',
-          synced: false,
-          id: String(insertedLog.id),
-          error: `Log opname tersimpan, tetapi gagal memperbarui stok di inventory_items: ${failedUpdate.error.message}`,
-        };
+        // Fallback to direct updates if RPC is not yet installed
+        const updateResults = await Promise.all(
+          resolvedDetails.map(async (d) => {
+            const patch = {
+              current_stock: d.actual_stock,
+              updated_at: log.completed_at,
+            };
+            if (d.resolvedUuid) {
+              return supabase!
+                .from('inventory_items')
+                .update(patch)
+                .eq('id', d.resolvedUuid)
+                .select('id');
+            }
+            if (d.sku) {
+              return supabase!
+                .from('inventory_items')
+                .update(patch)
+                .eq('sku', d.sku)
+                .select('id');
+            }
+            return { data: null, error: null };
+          })
+        );
+
+        const failedUpdate = updateResults.find((res) => res.error);
+        if (failedUpdate?.error) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            id: String(insertedLog.id),
+            error: `Log opname tersimpan, tetapi gagal memperbarui stok di inventory_items: ${failedUpdate.error.message}`,
+          };
+        }
+
+        updatedCount = updateResults.filter(
+          (res) => Array.isArray(res.data) && res.data.length > 0
+        ).length;
       }
-
-      updatedCount = updateResults.filter(
-        (res) => Array.isArray(res.data) && res.data.length > 0
-      ).length;
 
       if (updatedCount === 0) {
         return {
@@ -1216,27 +1246,35 @@ export async function persistStockOpnameToSupabase(params: {
             'Tidak ada baris inventory_items di Supabase yang ter-update (periksa RLS atau jalankan supabase/schema_full_brewflow.sql).',
         };
       }
-    }
 
-    // 4. Mark schedule as completed in `stock_opname_schedules`
-    if (isUuid(log.schedule_id)) {
-      const { error: schedErr } = await supabase
+      // 4. Mark schedule as completed in `stock_opname_schedules` (if not already handled by RPC)
+      if (!scheduleUpdatedViaRpc && isUuid(log.schedule_id)) {
+        const { error: schedErr } = await supabase
+          .from('stock_opname_schedules')
+          .update({
+            last_completed_at: log.completed_at,
+            is_due_now: false,
+          })
+          .eq('id', log.schedule_id);
+
+        if (schedErr) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            id: String(insertedLog.id),
+            updatedCount,
+            error: `Stok ter-update (${updatedCount} item), tetapi gagal memperbarui jadwal opname: ${schedErr.message}`,
+          };
+        }
+      }
+    } else if (isUuid(log.schedule_id)) {
+      await supabase
         .from('stock_opname_schedules')
         .update({
           last_completed_at: log.completed_at,
           is_due_now: false,
         })
         .eq('id', log.schedule_id);
-
-      if (schedErr) {
-        return {
-          mode: 'supabase',
-          synced: false,
-          id: String(insertedLog.id),
-          updatedCount,
-          error: `Stok ter-update (${updatedCount} item), tetapi gagal memperbarui jadwal opname: ${schedErr.message}`,
-        };
-      }
     }
 
     return {

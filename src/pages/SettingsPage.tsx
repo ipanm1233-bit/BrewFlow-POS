@@ -10,7 +10,6 @@ import {
   Printer,
   Send,
   Store,
-  Terminal,
   Trash2,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
@@ -342,11 +341,6 @@ export function SettingsPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-[#1A2E26]">Pengaturan Sistem</h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            {canSeeOpnameScheduleSettings
-              ? 'Atur profil & logo toko, pajak kasir, format struk, jadwal opname, dan WhatsApp.'
-              : 'Atur profil & logo toko, pajak kasir, dan format struk pembayaran.'}
-          </p>
         </div>
 
         <div
@@ -426,10 +420,6 @@ export function SettingsPage() {
                 <h2 className="text-base font-semibold text-[#1A2E26]">
                   Identitas &amp; Logo Coffee Shop
                 </h2>
-                <p className="mt-0.5 text-xs text-[#6B7280]">
-                  Logo dan identitas toko akan tampil di sidebar aplikasi serta tercetak di bagian
-                  atas struk pelanggan.
-                </p>
               </div>
 
               {/* Logo Uploader */}
@@ -549,12 +539,8 @@ export function SettingsPage() {
                   </div>
                   <div className="min-w-0">
                     <h2 className="text-base font-semibold text-[#1A2E26]">
-                      Pengaturan Pengenaan Pajak
+                      Pengaturan Pajak
                     </h2>
-                    <p className="mt-0.5 text-xs text-[#6B7280]">
-                      Aktifkan atau nonaktifkan perhitungan pajak secara otomatis pada layar Kasir /
-                      POS dan struk pembayaran.
-                    </p>
                   </div>
                 </div>
 
@@ -624,12 +610,8 @@ export function SettingsPage() {
             <section className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-6 space-y-4">
               <div>
                 <h2 className="text-base font-semibold text-[#1A2E26]">
-                  Kustomisasi Print Struk Thermal
+                  Kustomisasi Struk Thermal
                 </h2>
-                <p className="mt-0.5 text-xs text-[#6B7280]">
-                  Sesuaikan ukuran kertas thermal, teks header/footer, dan elemen informasi yang
-                  ingin dicetak di struk kasir.
-                </p>
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -719,15 +701,6 @@ export function SettingsPage() {
                 </label>
               </div>
 
-              <div className="flex items-start gap-2.5 rounded-xl border border-[#109A58]/20 bg-[#E6F5EE]/60 px-3.5 py-2.5 text-xs text-[#1A2E26]">
-                <Printer className="mt-0.5 h-4 w-4 shrink-0 text-[#109A58]" />
-                <p>
-                  Koneksi perangkat <strong>Printer Thermal (Bluetooth / USB / WiFi)</strong> kini
-                  tersedia langsung melalui tombol <strong>Printer di Top Bar</strong> atas sehingga
-                  dapat diatur dengan cepat oleh Owner, Manager, maupun Kasir.
-                </p>
-              </div>
-
               <div className="flex justify-end pt-2">
                 <button
                   type="submit"
@@ -785,12 +758,8 @@ export function SettingsPage() {
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold text-[#1A2E26]">
-                  Tambah Jadwal Stock Opname Otomatis
+                  Tambah Jadwal Stock Opname
                 </h2>
-                <p className="mt-0.5 text-xs text-[#6B7280]">
-                  Sistem NotificationWatcher akan otomatis memunculkan banner &amp; mengirim
-                  pengingat WhatsApp saat jadwal jatuh tempo.
-                </p>
               </div>
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#109A58]">
                 <Lock className="h-3.5 w-3.5" />
@@ -985,11 +954,8 @@ export function SettingsPage() {
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold text-[#1A2E26]">
-                  Integrasi Notifikasi WhatsApp (Edge Function)
+                  Notifikasi WhatsApp
                 </h2>
-                <p className="mt-0.5 text-xs text-[#6B7280]">
-                  Token API disimpan aman di Supabase Secrets (<code className="font-mono">WHATSAPP_API_TOKEN</code>), tidak pernah terekspos di browser.
-                </p>
               </div>
               <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#109A58]">
                 <Lock className="h-3.5 w-3.5" />
@@ -1054,30 +1020,20 @@ export function SettingsPage() {
             </div>
 
             <div className="space-y-2.5 border-t border-[#E5E7EB] pt-4 text-xs text-[#1A2E26]">
-              <div className="space-y-1">
-                <label className="flex items-center gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={settings.whatsappAutoOpnameReminder}
-                    onChange={(e) =>
-                      void updateSettings(
-                        { whatsappAutoOpnameReminder: e.target.checked },
-                        liveSupabaseEnabled
-                      )
-                    }
-                    className="h-4 w-4 accent-[#109A58]"
-                  />
-                  <span>Kirim pengingat jadwal Stock Opname otomatis ke Manager &amp; Owner</span>
-                </label>
-                <p
-                  data-testid="wa-opname-cron-note"
-                  className="pl-6 text-[11px] leading-relaxed text-[#6B7280]"
-                >
-                  Aktif otomatis saat aplikasi terbuka di perangkat Owner/Manager. Untuk pengiriman
-                  24/7 walau browser ditutup, aktifkan jadwal Cron ke Edge Function{' '}
-                  <code className="font-mono text-[#1A2E26]">send-opname-reminder</code>.
-                </p>
-              </div>
+              <label className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={settings.whatsappAutoOpnameReminder}
+                  onChange={(e) =>
+                    void updateSettings(
+                      { whatsappAutoOpnameReminder: e.target.checked },
+                      liveSupabaseEnabled
+                    )
+                  }
+                  className="h-4 w-4 accent-[#109A58]"
+                />
+                <span>Kirim pengingat jadwal Stock Opname otomatis ke Manager &amp; Owner</span>
+              </label>
               <label className="flex items-center gap-2.5">
                 <input
                   type="checkbox"
@@ -1167,17 +1123,14 @@ export function SettingsPage() {
                     ke WhatsApp Owner
                   </span>
                 </label>
-                <p
-                  data-testid="wa-periodic-recap-note"
-                  className="pl-6 text-[11px] leading-relaxed text-[#6B7280]"
-                >
-                  {lastPeriodicRecapAt
-                    ? `Rekap terakhir dikirim: ${formatDateTime(lastPeriodicRecapAt)}. `
-                    : 'Belum ada rekap 5 jam yang dikirim. '}
-                  Otomatis berjalan setiap 5 jam saat aplikasi terbuka; untuk pengiriman 24/7 walau
-                  browser ditutup, jadwalkan Cron ke Edge Function{' '}
-                  <code className="font-mono text-[#1A2E26]">send-periodic-recap</code>.
-                </p>
+                {lastPeriodicRecapAt && (
+                  <p
+                    data-testid="wa-periodic-recap-note"
+                    className="pl-6 text-[11px] text-[#6B7280]"
+                  >
+                    Terakhir dikirim: {formatDateTime(lastPeriodicRecapAt)}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1249,8 +1202,7 @@ export function SettingsPage() {
               <div className="max-h-72 divide-y divide-[#E5E7EB] overflow-y-auto">
                 {whatsappLogs.length === 0 ? (
                   <p className="p-6 text-center text-xs text-[#6B7280]">
-                    Belum ada pengiriman WhatsApp pada sesi ini. Klik &quot;Kirim Pesan Test&quot;
-                    atau selesaikan Stock Opname / Transaksi POS.
+                    Belum ada pengiriman WhatsApp.
                   </p>
                 ) : (
                   whatsappLogs.map((log) => (
@@ -1285,27 +1237,6 @@ export function SettingsPage() {
                   ))
                 )}
               </div>
-            </div>
-
-            <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-5 space-y-2.5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#1A2E26]">
-                <Terminal className="h-4 w-4 text-[#109A58]" />
-                <span>Deploy Edge Function (WhatsApp, Rekap 5 Jam &amp; Cron Opname)</span>
-              </div>
-              <p className="text-[11px] text-[#6B7280]">
-                Fungsi siap di{' '}
-                <code className="font-mono text-[#1A2E26]">send-whatsapp</code>,{' '}
-                <code className="font-mono text-[#1A2E26]">send-periodic-recap</code>, &amp;{' '}
-                <code className="font-mono text-[#1A2E26]">send-opname-reminder</code>. Jalankan via
-                Supabase CLI atau deploy lewat Editor Supabase:
-              </p>
-              <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-xl bg-[#1A2E26] p-3 font-mono text-[11px] leading-relaxed text-[#E6F5EE]">
-{`npx supabase secrets set WHATSAPP_GATEWAY_PROVIDER=${waProvider} WHATSAPP_GATEWAY_URL=${waUrl || 'https://api.fonnte.com/send'} WHATSAPP_API_TOKEN=TOKEN_GATEWAY_ANDA CRON_SECRET=SECRET_CRON_ANDA
-
-npx supabase functions deploy send-whatsapp --no-verify-jwt
-npx supabase functions deploy send-periodic-recap --no-verify-jwt
-npx supabase functions deploy send-opname-reminder --no-verify-jwt`}
-              </pre>
             </div>
           </div>
         </div>

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canAccessPage,
+  canDeleteCancelledOrders,
   canDeleteShiftCalibrations,
   canManageEmployeeAccounts,
   canManageEmployeeAllowances,
@@ -14,23 +15,24 @@ import {
 } from './rbac';
 import { normalizeEmployeeRole } from './googleAuth';
 
-test('Head Barista sees exactly the 8 permitted menus and is blocked from restricted pages', () => {
+test('Head Barista sees exactly the 9 permitted menus (including Petty Cash) and is blocked from restricted pages', () => {
   const visibleIds = getVisibleNavItems('head_barista').map((item) => item.id);
   assert.deepEqual(visibleIds, [
     'dashboard',
     'pos',
     'orders',
     'vouchers',
+    'petty-cash',
     'stock-opname',
     'membership',
     'tv-display',
     'employees',
   ]);
 
+  assert.equal(canAccessPage('head_barista', 'petty-cash'), true);
   assert.equal(canAccessPage('head_barista', 'menu-hpp'), false);
   assert.equal(canAccessPage('head_barista', 'inventory'), false);
   assert.equal(canAccessPage('head_barista', 'purchasing'), false);
-  assert.equal(canAccessPage('head_barista', 'petty-cash'), false);
   assert.equal(canAccessPage('head_barista', 'vendors'), false);
   assert.equal(canAccessPage('head_barista', 'settings'), false);
 });
@@ -60,4 +62,11 @@ test('normalizeEmployeeRole and getRoleDisplayLabel support Head Barista', () =>
   assert.equal(normalizeEmployeeRole('Head Barista'), 'head_barista');
   assert.equal(normalizeEmployeeRole('Kepala Barista'), 'head_barista');
   assert.equal(getRoleDisplayLabel('head_barista'), 'Head Barista');
+});
+
+test('no role (including Owner) can permanently delete orders', () => {
+  assert.equal(canDeleteCancelledOrders('owner'), false);
+  assert.equal(canDeleteCancelledOrders('manager'), false);
+  assert.equal(canDeleteCancelledOrders('head_barista'), false);
+  assert.equal(canDeleteCancelledOrders('cashier'), false);
 });

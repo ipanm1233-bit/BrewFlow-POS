@@ -155,13 +155,8 @@ export function EmployeeAllowancePanel() {
       >
         <div>
           <h2 className="text-sm font-semibold text-[#1A2E26]">
-            Catat Pengambilan Jatah Makanan &amp; Minuman Karyawan
+            Catat Jatah Makanan &amp; Minuman
           </h2>
-          <p className="mt-0.5 text-xs text-[#6B7280]">
-            {canSeeHPP
-              ? 'Setiap klaim otomatis mengurangi bahan baku (BOM) di inventori dan dicatat sebagai beban HPP internal (bukan omzet kasir).'
-              : 'Setiap klaim otomatis mengurangi bahan baku (BOM) di inventori sesuai kuota harian masing-masing karyawan.'}
-          </p>
         </div>
 
         {feedback && (
@@ -278,15 +273,97 @@ export function EmployeeAllowancePanel() {
       <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white">
         <div className="border-b border-[#E5E7EB] px-5 py-3.5">
           <h3 className="text-sm font-semibold text-[#1A2E26]">
-            Pengaturan Kuota Harian{canSeeHPP ? ' & Batas Bulanan' : ''} per Karyawan
+            Kuota Harian{canSeeHPP ? ' & Batas HPP Bulanan' : ''} per Karyawan
           </h3>
-          <p className="text-[11px] text-[#6B7280]">
-            {canSeeHPP
-              ? 'Owner & Head Barista dapat menyesuaikan kuota makanan/minuman harian karyawan (isi 0 pada batas HPP untuk tanpa batas anggaran bulanan).'
-              : 'Head Barista dapat menyesuaikan kuota makanan/minuman harian dan status aktif jatah setiap karyawan.'}
-          </p>
         </div>
-        <div className="overflow-x-auto">
+        <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="allowance-quota-mobile-list">
+          {activeEmployees.map((emp) => {
+            const quota =
+              employeeAllowanceQuotas[emp.id] ?? createDefaultAllowanceQuota(emp.id);
+            const usage = computeEmployeeAllowanceUsage(emp.id, quota, employeeAllowances);
+            return (
+              <div key={emp.id} className="space-y-2.5 px-4 py-3.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#1A2E26]">{emp.full_name}</p>
+                    <p className="text-[11px] text-[#6B7280]">
+                      {emp.position || getRoleDisplayLabel(emp.role)} · Hari ini {usage.todayFoodUsed}/
+                      {quota.daily_food_quota} mkn · {usage.todayDrinkUsed}/{quota.daily_drink_quota} mnm
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEmployeeAllowanceQuota(emp.id, { is_active: !quota.is_active })
+                    }
+                    className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                      quota.is_active
+                        ? 'bg-[#E6F5EE] text-[#109A58]'
+                        : 'bg-[#F4F6F5] text-[#6B7280]'
+                    }`}
+                  >
+                    {quota.is_active ? 'Aktif' : 'Nonaktif'}
+                  </button>
+                </div>
+
+                <div className={`grid gap-2 ${canSeeHPP ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                  <div>
+                    <label className="block text-[10px] text-[#6B7280]">Makanan / hari</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      aria-label={`Kuota makanan harian ${emp.full_name}`}
+                      value={quota.daily_food_quota}
+                      onChange={(e) =>
+                        setEmployeeAllowanceQuota(emp.id, {
+                          daily_food_quota: Number(e.target.value) || 0,
+                        })
+                      }
+                      className="mt-1 h-9 w-full rounded-lg border border-[#E5E7EB] px-2 text-center font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#6B7280]">Minuman / hari</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      aria-label={`Kuota minuman harian ${emp.full_name}`}
+                      value={quota.daily_drink_quota}
+                      onChange={(e) =>
+                        setEmployeeAllowanceQuota(emp.id, {
+                          daily_drink_quota: Number(e.target.value) || 0,
+                        })
+                      }
+                      className="mt-1 h-9 w-full rounded-lg border border-[#E5E7EB] px-2 text-center font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                    />
+                  </div>
+                  {canSeeHPP && (
+                    <div>
+                      <label className="block text-[10px] text-[#6B7280]">Batas HPP/bln</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={25000}
+                        aria-label={`Batas anggaran HPP bulanan ${emp.full_name}`}
+                        value={quota.monthly_budget_limit ?? 0}
+                        onChange={(e) =>
+                          setEmployeeAllowanceQuota(emp.id, {
+                            monthly_budget_limit: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="mt-1 h-9 w-full rounded-lg border border-[#E5E7EB] px-2 text-right font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/70 text-[11px] font-semibold text-[#6B7280]">
@@ -406,8 +483,43 @@ export function EmployeeAllowancePanel() {
             Belum ada catatan pengambilan jatah makan/minum karyawan.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <>
+            <div className="divide-y divide-[#E5E7EB] md:hidden">
+              {employeeAllowances.map((log) => (
+                <div key={log.id} className="space-y-1.5 px-4 py-3 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#1A2E26]">
+                        {log.employee_name} · {log.quantity}x {log.menu_name}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
+                        {log.category_kind === 'food' ? 'Makanan' : 'Minuman'} ·{' '}
+                        {formatDateTime(log.consumed_at)}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {canSeeHPP && (
+                        <span className="font-semibold text-[#D97706] tabular-nums">
+                          {formatRupiah(log.total_hpp)}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setDeletingLog(log)}
+                        aria-label={`Hapus catatan jatah ${log.employee_name}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#FEF2F2] hover:text-[#EF4444]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {log.notes && <p className="text-[11px] text-[#6B7280]">{log.notes}</p>}
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/70 text-[11px] font-semibold text-[#6B7280]">
                   <th className="px-4 py-3">Waktu</th>
@@ -457,7 +569,8 @@ export function EmployeeAllowancePanel() {
                 ))}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
       </div>
 

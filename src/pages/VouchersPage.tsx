@@ -418,9 +418,6 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
           <h1 className="text-2xl font-bold tracking-tight text-[#1A2E26]">
             Voucher &amp; Promo Rush Hour
           </h1>
-          <p className="mt-1 text-sm text-[#6B7280]">
-            Buat kode voucher otomatis dengan jadwal tanggal &amp; jam khusus, potongan harga, harga spesial menu, hingga paket bundling.
-          </p>
         </div>
 
         {canManage && (
@@ -462,9 +459,6 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
               <h2 className="text-sm font-semibold text-[#1A2E26]">
                 Hasil Generate Massal ({recentBatchCodes.length} kode baru)
               </h2>
-              <p className="text-xs text-[#6B7280]">
-                Salin seluruh kode di bawah untuk dibagikan ke pelanggan atau dicetak sebagai kupon Rush Hour.
-              </p>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -624,9 +618,6 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
             <p className="mt-3 text-sm font-semibold text-[#1A2E26]">
               Belum ada voucher sesuai filter
             </p>
-            <p className="mt-1 text-xs text-[#6B7280]">
-              Ubah filter pencarian atau buat kode voucher Rush Hour baru untuk pelanggan Anda.
-            </p>
             {canManage && (
               <button
                 type="button"
@@ -640,7 +631,98 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
+            <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="vouchers-mobile-list">
+              {paginatedList.items.map(({ voucher, availability }) => {
+                const statusColor =
+                  availability.status === 'active'
+                    ? 'text-[#109A58]'
+                    : availability.status === 'outside_hours' ||
+                        availability.status === 'outside_day' ||
+                        availability.status === 'scheduled'
+                      ? 'text-[#D97706]'
+                      : 'text-[#DC2626]';
+                return (
+                  <div key={voucher.id} className="space-y-2 px-4 py-3.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="font-mono text-sm font-bold text-[#1A2E26] tabular-nums">
+                          {voucher.code}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCode(voucher)}
+                          aria-label={`Salin kode ${voucher.code}`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#6B7280]"
+                        >
+                          {copiedId === voucher.id ? (
+                            <Check className="h-3.5 w-3.5 text-[#109A58]" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      <span className={`shrink-0 font-semibold ${statusColor}`}>
+                        {availability.label}
+                      </span>
+                    </div>
+
+                    <div>
+                      <p className="font-semibold text-[#1A2E26]">{voucher.title}</p>
+                      <p className="mt-0.5 font-medium text-[#109A58]">
+                        {formatVoucherSchemeSummary(voucher, menus)}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#6B7280] tabular-nums">
+                      <span>
+                        {formatDateIdShort(voucher.valid_from_date)}–{formatDateIdShort(voucher.valid_until_date)}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {voucher.start_time}–{voucher.end_time}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        Kuota{' '}
+                        {voucher.max_usage_quota > 0
+                          ? `${voucher.used_count}/${voucher.max_usage_quota}`
+                          : `${voucher.used_count}/∞`}
+                      </span>
+                    </div>
+
+                    {canManage && (
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleVoucherActive(voucher.id)}
+                          className="inline-flex h-8 items-center rounded-lg border border-[#E5E7EB] px-2.5 text-[11px] font-semibold text-[#1A2E26]"
+                        >
+                          {voucher.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(voucher)}
+                          aria-label={`Edit voucher ${voucher.code}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#6B7280]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingVoucher(voucher)}
+                          aria-label={`Hapus voucher ${voucher.code}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E7EB] text-[#EF4444]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full min-w-[760px] text-left text-sm">
                 <thead>
                   <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-semibold text-[#6B7280]">
@@ -1075,9 +1157,6 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
                       }
                       className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] px-3 text-sm font-semibold tabular-nums focus:border-[#109A58] focus:outline-none"
                     />
-                    <p className="mt-1 text-[11px] text-[#6B7280]">
-                      Setiap menu yang memenuhi syarat akan otomatis dipotong menjadi harga spesial ini.
-                    </p>
                   </div>
                 )}
 

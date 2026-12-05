@@ -410,12 +410,8 @@ export function ShiftCalibrationPanel() {
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E5E7EB] pb-3.5">
           <div>
             <h2 className="text-sm font-semibold text-[#1A2E26]">
-              Kalibrasi Pembukaan Shift (Dial-In Espresso &amp; Takaran Menu)
+              Kalibrasi Pembukaan Shift
             </h2>
-            <p className="mt-0.5 text-xs text-[#6B7280]">
-              Catat uji takaran dosis kopi, yield, waktu ekstraksi, dan setting grinder setiap buka
-              shift. Stok biji kopi di inventori &amp; database akan terpotong otomatis.
-            </p>
           </div>
           {!activeCashierShift && (
             <button
@@ -430,26 +426,14 @@ export function ShiftCalibrationPanel() {
         </div>
 
         {!activeCashierShift ? (
-          <div className="flex items-start gap-2.5 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E]">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D97706]" />
-            <div>
-              <p className="font-semibold">Shift belum dibuka</p>
-              <p className="mt-0.5 leading-relaxed">
-                Buka shift terlebih dahulu agar hasil kalibrasi takaran menu dan pemakaian biji
-                kopi tercatat terikat pada nomor shift yang sedang berjalan.
-              </p>
-            </div>
+          <div className="flex items-center gap-2.5 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E]">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#D97706]" />
+            <p className="font-semibold">Buka shift kasir terlebih dahulu untuk mencatat kalibrasi.</p>
           </div>
         ) : coffeeBeanItems.length === 0 ? (
-          <div className="flex items-start gap-2.5 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] px-4 py-3 text-xs text-[#991B1B]">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" />
-            <div>
-              <p className="font-semibold">Belum ada bahan baku biji kopi di Inventori</p>
-              <p className="mt-0.5">
-                Tambahkan item biji kopi (misal Espresso Blend / Arabica Beans) pada modul Inventori
-                terlebih dahulu agar kalibrasi dapat memotong stok secara akurat.
-              </p>
-            </div>
+          <div className="flex items-center gap-2.5 rounded-xl border border-[#EF4444]/30 bg-[#FEF2F2] px-4 py-3 text-xs text-[#991B1B]">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#DC2626]" />
+            <p className="font-semibold">Tambahkan bahan biji kopi di Inventori terlebih dahulu.</p>
           </div>
         ) : (
           <>
@@ -690,9 +674,6 @@ export function ShiftCalibrationPanel() {
             <h3 className="text-sm font-semibold text-[#1A2E26]">
               Riwayat Kalibrasi Shift ({filteredHistory.length})
             </h3>
-            <p className="text-[11px] text-[#6B7280]">
-              Catatan dial-in pembukaan shift &amp; pemakaian biji kopi tersinkron dengan database.
-            </p>
           </div>
 
           <div className="inline-flex rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] p-0.5">
@@ -739,7 +720,63 @@ export function ShiftCalibrationPanel() {
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
+            <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="calibration-mobile-list">
+              {paginatedHistory.items.map((rec) => (
+                <div key={rec.id} className="space-y-2 px-4 py-3.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#1A2E26]">{rec.menu_name}</p>
+                      <p className="text-[11px] text-[#6B7280]">{rec.inventory_item_name}</p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-bold text-[#1A2E26] tabular-nums">{rec.total_grams} g</p>
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          rec.taste_result === 'balanced'
+                            ? 'text-[#109A58]'
+                            : rec.taste_result === 'under'
+                              ? 'text-[#D97706]'
+                              : 'text-[#DC2626]'
+                        }`}
+                      >
+                        {getTasteResultLabel(rec.taste_result)}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[#4B5563] tabular-nums">
+                    {rec.dose_grams}g × {rec.shots_count}
+                    {rec.yield_ml !== undefined ? ` · ${rec.yield_ml} ml` : ''}
+                    {rec.extraction_seconds !== undefined ? ` · ${rec.extraction_seconds} dtk` : ''}
+                    {rec.grind_setting ? ` · Grinder ${rec.grind_setting}` : ''}
+                  </p>
+                  {rec.stock_before !== undefined && rec.stock_after !== undefined && (
+                    <p className="text-[11px] text-[#6B7280] tabular-nums">
+                      Stok: {formatStockQty(rec.stock_before, rec.inventory_unit)} →{' '}
+                      {formatStockQty(rec.stock_after, rec.inventory_unit)}
+                    </p>
+                  )}
+                  {rec.notes && <p className="text-[11px] text-[#6B7280]">{rec.notes}</p>}
+                  <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-[#6B7280]">
+                    <span className="truncate tabular-nums">
+                      {rec.shift_number} · {rec.barista_name} · {formatDateTime(rec.created_at)}
+                    </span>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        aria-label={`Hapus kalibrasi ${rec.menu_name}`}
+                        onClick={() => setDeletingRecord(rec)}
+                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-[#DC2626] hover:bg-[#FEF2F2]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Hapus</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
               <table data-testid="calibration-history-table" className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/70 text-[11px] font-semibold text-[#6B7280]">

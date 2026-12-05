@@ -39,7 +39,8 @@ describe('thermalPrinterService hardware error formatting', () => {
     securityErr.name = 'SecurityError';
     const msg = formatHardwareConnectionError(securityErr, 'bluetooth');
     assert.match(msg, /Permissions-Policy/i);
-    assert.match(msg, /tab penuh Chrome\/Edge/i);
+    assert.match(msg, /tab penuh HTTPS/i);
+    assert.match(msg, /RawBT/i);
     assert.match(msg, /Driver OS/i);
   });
 });

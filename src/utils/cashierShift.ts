@@ -7,6 +7,7 @@ import type {
   PurchaseRecord,
   ShiftFinancialSnapshot,
 } from '../types';
+import { isOrderCancelled, isOrderRevenueEligible } from './financeAnalytics';
 import { formatRupiah } from './format';
 
 export const IDR_CASH_DENOMINATIONS = [100000, 50000, 20000, 10000, 5000, 2000, 1000, 500] as const;
@@ -104,12 +105,12 @@ export function computeShiftFinancialSnapshot(params: {
     const inShiftWindow = orderMs >= startMs && orderMs <= endMs;
     const inDailyWindow = getLocalDateKey(order.created_at) === dailyDateKey;
 
-    if (inShiftWindow && order.status === 'cancelled') {
+    if (inShiftWindow && isOrderCancelled(order)) {
       shiftCancelledCount += 1;
       continue;
     }
 
-    if (order.status !== 'completed') continue;
+    if (!isOrderRevenueEligible(order)) continue;
 
     const totalAmount = Math.max(0, Math.round(Number(order.total_amount) || 0));
     const subtotal = Math.max(0, Math.round(Number(order.subtotal) || 0));

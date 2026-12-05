@@ -69,6 +69,7 @@ export function EmployeeShiftingPanel() {
 
   const todayKey = useMemo(() => formatLocalDateKey(new Date()), []);
   const [anchorDate, setAnchorDate] = useState<string>(() => todayKey);
+  const [selectedMobileDay, setSelectedMobileDay] = useState<string>(() => todayKey);
   const [employeeFilter, setEmployeeFilter] = useState<string>('all');
   const [stationFilter, setStationFilter] = useState<'all' | ShiftStation>('all');
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
@@ -578,17 +579,147 @@ export function EmployeeShiftingPanel() {
             <p className="mt-2 text-sm font-semibold text-[#1A2E26]">
               Belum ada karyawan aktif untuk dijadwalkan
             </p>
-            <p className="mt-1 text-xs text-[#6B7280]">
-              Tambahkan karyawan aktif di tab Daftar Karyawan terlebih dahulu untuk menyusun jadwal
-              shifting.
-            </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table
-              data-testid="shifting-roster-table"
-              className="w-full min-w-[920px] border-collapse text-left"
-            >
+          <>
+            {/* Mobile Day Picker + Stacked Employee Roster */}
+            <div className="md:hidden" data-testid="shifting-mobile-roster">
+              {(() => {
+                const activeMobileDate = weekDateSet.has(selectedMobileDay)
+                  ? selectedMobileDay
+                  : weekDateSet.has(todayKey)
+                    ? todayKey
+                    : weekDates[0];
+                return (
+                  <>
+                    <div className="grid grid-cols-7 gap-1 border-b border-[#E5E7EB] bg-[#F9FAFB] p-2">
+                      {weekDates.map((dateStr) => {
+                        const header = formatDayHeaderId(dateStr);
+                        const isSelected = dateStr === activeMobileDate;
+                        const headcount = rosterSummary.dailyHeadcount[dateStr] ?? 0;
+                        return (
+                          <button
+                            key={dateStr}
+                            type="button"
+                            onClick={() => setSelectedMobileDay(dateStr)}
+                            className={`flex flex-col items-center rounded-xl py-1.5 text-center transition-colors ${
+                              isSelected
+                                ? 'bg-[#109A58] text-white'
+                                : 'bg-white text-[#1A2E26] border border-[#E5E7EB]'
+                            }`}
+                          >
+                            <span className="text-[10px] font-semibold">
+                              {header.dayName.slice(0, 3)}
+                            </span>
+                            <span className="text-[11px] font-bold tabular-nums">
+                              {header.dateLabel.split(' ')[0]}
+                            </span>
+                            <span
+                              className={`mt-0.5 text-[9px] tabular-nums ${
+                                isSelected
+                                  ? 'text-white/90'
+                                  : headcount === 0
+                                    ? 'text-[#D97706]'
+                                    : 'text-[#109A58]'
+                              }`}
+                            >
+                              {headcount}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="divide-y divide-[#E5E7EB]">
+                      {visibleEmployees.map((emp) => {
+                        const cellShifts =
+                          shiftsByEmpAndDate.get(`${emp.id}::${activeMobileDate}`) ?? [];
+                        const empHours = rosterSummary.employeeWeeklyHours[emp.id] ?? 0;
+                        const empDays = rosterSummary.employeeWeeklyWorkDays[emp.id] ?? 0;
+                        return (
+                          <div key={emp.id} className="space-y-2 px-4 py-3 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E6F5EE] text-xs font-bold text-[#109A58]">
+                                  {emp.avatar_initials}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold text-[#1A2E26]">
+                                    {emp.full_name}
+                                  </p>
+                                  <p className="truncate text-[11px] text-[#6B7280] tabular-nums">
+                                    {emp.position || getRoleDisplayLabel(emp.role)} · {empHours} jam ·{' '}
+                                    {empDays} hari
+                                  </p>
+                                </div>
+                              </div>
+                              {emp.is_active && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openCreateModal({ employeeId: emp.id, date: activeMobileDate })
+                                  }
+                                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[#E5E7EB] px-2.5 text-[11px] font-semibold text-[#109A58]"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                  <span>Shift</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {cellShifts.length === 0 ? (
+                              <p className="text-[11px] text-[#9CA3AF]">Belum ada shift hari ini.</p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {cellShifts.map((shift) => {
+                                  const surfaceClass =
+                                    shift.type === 'off'
+                                      ? 'border-[#E5E7EB] bg-[#F3F4F6] text-[#4B5563]'
+                                      : shift.type === 'sick'
+                                        ? 'border-[#F59E0B]/40 bg-[#FFFBEB] text-[#92400E]'
+                                        : 'border-[#109A58]/30 bg-[#E6F5EE]/65 text-[#1A2E26]';
+                                  return (
+                                    <button
+                                      key={shift.id}
+                                      type="button"
+                                      onClick={() => openEditModal(shift)}
+                                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left ${surfaceClass}`}
+                                    >
+                                      <div>
+                                        <p className="text-xs font-semibold">{shift.shift_label}</p>
+                                        <p className="text-[11px] opacity-80">
+                                          {shift.type === 'work'
+                                            ? shift.station
+                                            : shift.type === 'off'
+                                              ? 'Jadwal libur'
+                                              : 'Izin / sakit'}
+                                        </p>
+                                      </div>
+                                      {shift.type === 'work' && (
+                                        <span className="shrink-0 font-semibold text-[#0E7A45] tabular-nums">
+                                          {shift.start_time}–{shift.end_time}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+
+            {/* Desktop 7-Day Weekly Roster Table */}
+            <div className="hidden overflow-x-auto md:block">
+              <table
+                data-testid="shifting-roster-table"
+                className="w-full min-w-[920px] border-collapse text-left"
+              >
               <thead>
                 <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB]">
                   <th className="w-[210px] px-4 py-3 text-xs font-semibold text-[#4B5563]">
@@ -752,6 +883,7 @@ export function EmployeeShiftingPanel() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 

@@ -191,10 +191,6 @@ export function FinanceActivityLogSection({ logs }: FinanceActivityLogSectionPro
             <p className="mt-3 text-sm font-semibold text-[#1A2E26]">
               Belum ada log aktivitas keuangan
             </p>
-            <p className="mt-1 max-w-md text-xs text-[#6B7280]">
-              Setiap kali Owner mengedit atau menghapus data pemasukan maupun pengeluaran, jejak
-              lengkap beserta nama pelakunya akan muncul otomatis di sini.
-            </p>
           </div>
         ) : (
           <>

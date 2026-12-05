@@ -300,11 +300,7 @@ export function TVDisplayPage() {
           <div className="flex flex-col items-center justify-center px-6 text-center">
             <MonitorPlay className="h-12 w-12 text-[#109A58]/70" />
             <p className="mt-3 text-sm font-semibold text-white">
-              Belum Ada Video Aktif untuk Ditampilkan
-            </p>
-            <p className="mt-1 max-w-sm text-xs text-white/65">
-              Tambahkan video promosi, menu highlight, atau ambience coffee shop melalui form
-              playlist di samping.
+              Belum Ada Video Aktif
             </p>
           </div>
         ) : currentVideo.source_type === 'youtube' && currentVideo.embed_url ? (
@@ -416,10 +412,6 @@ export function TVDisplayPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-[#1A2E26]">Display TV Store</h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            Putar video promosi, highlight menu, dan suasana kedai di layar TV outlet. Dapat
-            dikelola oleh semua pengguna (Owner, Manager, &amp; Kasir).
-          </p>
         </div>
 
         <button
@@ -477,9 +469,6 @@ export function TVDisplayPage() {
               <div className="flex flex-col items-center justify-center py-12 text-center">
                 <Film className="h-8 w-8 text-[#6B7280]/50" />
                 <p className="mt-2.5 text-sm font-semibold text-[#1A2E26]">Playlist TV kosong</p>
-                <p className="mt-1 text-xs text-[#6B7280]">
-                  Tambahkan video dari link MP4/YouTube atau unggah file lokal di panel kanan.
-                </p>
               </div>
             ) : (
               <div className="divide-y divide-[#E5E7EB]">
@@ -600,9 +589,6 @@ export function TVDisplayPage() {
           >
             <div>
               <h2 className="text-base font-semibold text-[#1A2E26]">Tambah Video Display TV</h2>
-              <p className="mt-0.5 text-xs text-[#6B7280]">
-                Unggah file video langsung dari komputer/tablet atau tempel tautan YouTube / MP4.
-              </p>
             </div>
 
             {/* Source Mode Toggle */}
@@ -676,9 +662,6 @@ export function TVDisplayPage() {
                   placeholder="https://youtube.com/watch?v=... atau https://.../promo.mp4"
                   className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] px-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
                 />
-                <p className="mt-1 text-[11px] text-[#6B7280]">
-                  Mendukung link YouTube biasa, YouTube Shorts, maupun tautan langsung file MP4.
-                </p>
               </div>
             ) : (
               <div key="tv-source-upload">

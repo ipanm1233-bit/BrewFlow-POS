@@ -179,10 +179,6 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-[#1A2E26]">Membership &amp; Program Promo</h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            Kelola pelanggan setia, penukaran produk gratis dengan poin, tier diskon, dan promo
-            berkala.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -443,13 +439,49 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
               <div className="flex flex-col items-center justify-center py-14 text-center">
                 <Users className="h-9 w-9 text-[#6B7280]/50" />
                 <p className="mt-3 text-sm font-semibold text-[#1A2E26]">Member tidak ditemukan</p>
-                <p className="mt-1 text-xs text-[#6B7280]">
-                  Ubah kata kunci pencarian, filter tier, atau daftarkan pelanggan baru.
-                </p>
               </div>
             ) : (
               <>
-                <div className="overflow-x-auto">
+                <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="customers-mobile-list">
+                  {paginatedCustomers.items.map((customer) => {
+                    const discPct = Math.round(
+                      getMemberDiscountRate(customer.tier, membershipProgram.tiers) * 100
+                    );
+                    return (
+                      <div key={customer.id} className="space-y-2 px-4 py-3.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#1A2E26]">{customer.name}</p>
+                            <p className="mt-0.5 font-mono text-[11px] text-[#6B7280]">
+                              {customer.phone_number}
+                            </p>
+                          </div>
+                          <div className="shrink-0 text-right tabular-nums">
+                            <p className="font-bold text-[#1A2E26]">{customer.points} pts</p>
+                            <p className="text-[11px] font-semibold text-[#109A58]">
+                              {customer.tier} · {discPct}%
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <span className="text-[11px] text-[#6B7280] tabular-nums">
+                            Belanja {formatRupiah(customer.total_spent)} ·{' '}
+                            {formatShortDate(customer.created_at)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCustomerId(customer.id)}
+                            className="inline-flex h-8 shrink-0 items-center rounded-lg border border-[#109A58]/30 bg-[#E6F5EE] px-2.5 text-[11px] font-semibold text-[#109A58]"
+                          >
+                            Detail &amp; Poin
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden overflow-x-auto md:block">
                   <table className="w-full text-left text-sm">
                     <thead>
                       <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-xs font-semibold text-[#6B7280]">

@@ -121,18 +121,21 @@ export function TopHeader({
   const hwStatus = getActiveHardwareStatus();
   const isPrinterReady =
     settings.printerConnectionType === 'browser' ||
+    settings.printerConnectionType === 'rawbt' ||
     settings.printerConnectionType === 'network' ||
     (settings.printerConnectionType === 'bluetooth' && hwStatus.bluetoothConnected) ||
     (settings.printerConnectionType === 'usb_serial' && hwStatus.serialConnected);
 
   const printerShortLabel =
-    settings.printerConnectionType === 'bluetooth'
-      ? 'BT'
-      : settings.printerConnectionType === 'network'
-        ? 'LAN'
-        : settings.printerConnectionType === 'usb_serial'
-          ? 'USB'
-          : 'Printer';
+    settings.printerConnectionType === 'rawbt'
+      ? 'RawBT'
+      : settings.printerConnectionType === 'bluetooth'
+        ? 'BT'
+        : settings.printerConnectionType === 'network'
+          ? 'LAN'
+          : settings.printerConnectionType === 'usb_serial'
+            ? 'USB'
+            : 'Printer';
 
   const formattedTime = new Intl.DateTimeFormat('id-ID', {
     hour: '2-digit',

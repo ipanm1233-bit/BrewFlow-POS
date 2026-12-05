@@ -206,9 +206,6 @@ export function StartShiftModal({
                   </button>
                 ))}
               </div>
-              <p className="mt-1.5 text-[11px] leading-relaxed text-[#6B7280]">
-                Uang kembalian awal di laci kasir. Nilai ini akan dihitung otomatis saat rekonsiliasi tutup shift.
-              </p>
             </div>
 
             <div>

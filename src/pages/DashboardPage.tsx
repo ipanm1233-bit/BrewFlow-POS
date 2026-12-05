@@ -10,7 +10,7 @@ import { OwnerMonthlyReportModal } from '../components/dashboard/OwnerMonthlyRep
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { PageId } from '../types';
-import { isOrderRevenueEligible } from '../utils/financeAnalytics';
+import { isOrderRevenueEligible, normalizeOrderStatus } from '../utils/financeAnalytics';
 import { formatDateTime, formatPercent, formatRupiah } from '../utils/format';
 import { calculateMenuHpp } from '../utils/posCalculations';
 import { canAccessPage, canViewFinancialProfit } from '../utils/rbac';
@@ -98,9 +98,6 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-[#1A2E26]">Ringkasan Operasional</h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            Pantau performa penjualan harian dan status operasional kedai Anda.
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <div
@@ -270,7 +267,45 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
             </button>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="divide-y divide-[#E5E7EB] md:hidden">
+            {orders.slice(0, 5).map((order) => {
+              const status = normalizeOrderStatus(order.status, order.notes);
+              const isCancelled = status === 'cancelled';
+              return (
+                <div key={order.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-[#1A2E26]">
+                      <span className="font-mono">{order.order_number}</span> ·{' '}
+                      {order.customer_name || 'Walk-in Guest'}
+                      {isCancelled && (
+                        <span className="ml-1.5 text-[10px] font-semibold text-[#EF4444]">
+                          (Batal)
+                        </span>
+                      )}
+                      {status === 'draft' && (
+                        <span className="ml-1.5 text-[10px] font-semibold text-[#F59E0B]">
+                          (Draft)
+                        </span>
+                      )}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
+                      {order.table_number ? `${order.table_number} · ` : ''}
+                      {formatDateTime(order.created_at)}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 font-bold tabular-nums ${
+                      isCancelled ? 'text-[#9CA3AF] line-through' : 'text-[#1A2E26]'
+                    }`}
+                  >
+                    {formatRupiah(order.total_amount)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-[#E5E7EB] text-xs font-medium text-[#6B7280]">
@@ -281,23 +316,43 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
-                {orders.slice(0, 5).map((order) => (
-                  <tr key={order.id} className="hover:bg-[#F4F6F5]/60">
-                    <td className="px-5 py-3.5 font-mono text-xs font-medium text-[#1A2E26]">
-                      {order.order_number}
-                    </td>
-                    <td className="px-5 py-3.5 text-xs text-[#1A2E26]">
-                      {order.customer_name || 'Walk-in Guest'}
-                      <span className="ml-2 text-[#6B7280]">· {order.table_number}</span>
-                    </td>
-                    <td className="px-5 py-3.5 text-xs text-[#6B7280] tabular-nums">
-                      {formatDateTime(order.created_at)}
-                    </td>
-                    <td className="px-5 py-3.5 text-right text-xs font-semibold text-[#1A2E26] tabular-nums">
-                      {formatRupiah(order.total_amount)}
-                    </td>
-                  </tr>
-                ))}
+                {orders.slice(0, 5).map((order) => {
+                  const status = normalizeOrderStatus(order.status, order.notes);
+                  const isCancelled = status === 'cancelled';
+                  return (
+                    <tr key={order.id} className="hover:bg-[#F4F6F5]/60">
+                      <td className="px-5 py-3.5 font-mono text-xs font-medium text-[#1A2E26]">
+                        {order.order_number}
+                        {isCancelled && (
+                          <span className="ml-2 font-sans text-[11px] font-semibold text-[#EF4444]">
+                            Dibatalkan
+                          </span>
+                        )}
+                        {status === 'draft' && (
+                          <span className="ml-2 font-sans text-[11px] font-semibold text-[#F59E0B]">
+                            Draft
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-[#1A2E26]">
+                        {order.customer_name || 'Walk-in Guest'}
+                        {order.table_number && (
+                          <span className="ml-2 text-[#6B7280]">· {order.table_number}</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-[#6B7280] tabular-nums">
+                        {formatDateTime(order.created_at)}
+                      </td>
+                      <td
+                        className={`px-5 py-3.5 text-right text-xs font-semibold tabular-nums ${
+                          isCancelled ? 'text-[#9CA3AF] line-through' : 'text-[#1A2E26]'
+                        }`}
+                      >
+                        {formatRupiah(order.total_amount)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -526,10 +526,9 @@ export function PaymentModal({
                     <QrCode className="h-10 w-10 text-[#1A2E26]" strokeWidth={1.6} />
                   </div>
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#1A2E26]">QRIS BrewFlow Coffee</p>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-[#6B7280]">
-                      Minta pelanggan memindai QRIS kasir lalu klik konfirmasi setelah notifikasi
-                      pembayaran masuk.
+                    <p className="text-xs font-semibold text-[#1A2E26]">QRIS</p>
+                    <p className="mt-0.5 text-[11px] text-[#6B7280]">
+                      Pindai QRIS lalu konfirmasi pembayaran.
                     </p>
                   </div>
                 </div>

@@ -349,11 +349,6 @@ export function MenuFormModal({
             <h2 className="text-base font-semibold text-[#1A2E26]">
               {editingMenu ? `Edit Menu: ${editingMenu.name}` : 'Tambah Menu Baru'}
             </h2>
-            <p className="mt-0.5 text-xs text-[#6B7280]">
-              {showHppWorkflow
-                ? 'Isi detail menu, hitung komposisi HPP, lalu tentukan harga jual berdasarkan saran profitabilitas.'
-                : 'Menu yang aktif langsung muncul pada layar Kasir / POS.'}
-            </p>
           </div>
           <button
             type="button"
@@ -533,12 +528,8 @@ export function MenuFormModal({
                         <div className="min-w-0">
                           <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1A2E26]">
                             <Layers className="h-3.5 w-3.5 text-[#109A58]" />
-                            Jadikan Menu Bundling (Paket Harga Khusus)
+                            Menu Bundling (Paket)
                           </span>
-                          <p className="mt-0.5 text-[11px] text-[#6B7280]">
-                            Gabungkan beberapa menu dalam 1 paket harga spesial. Resep bahan baku
-                            (BOM) &amp; pemotongan stok POS otomatis digabung dari semua menu penyusun.
-                          </p>
                         </div>
                       </label>
 
@@ -708,12 +699,6 @@ export function MenuFormModal({
                     </span>
                   </div>
                 </div>
-
-                <p className="text-[11px] text-[#6B7280]">
-                  {isBundle
-                    ? 'Resep bahan baku di bawah otomatis digabungkan dari seluruh menu dalam paket bundling. Anda tetap dapat menambah kemasan tambahan (misal paper bag) jika diperlukan.'
-                    : 'Masukkan bahan baku dan kemasan per 1 porsi. Harga satuan otomatis mengambil harga beli terakhir dari Inventori.'}
-                </p>
 
                 {/* Add Ingredient Controls */}
                 <div className="flex flex-wrap items-center gap-2">

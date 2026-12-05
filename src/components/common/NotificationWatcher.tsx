@@ -9,12 +9,27 @@ import {
 import {
   getBrowserNotificationPermission,
   installNotificationAudioUnlock,
+  observeNotificationPermission,
   requestBrowserNotificationPermission,
   showDevicePushNotification,
   type NotificationPermissionState,
 } from '../../services/pwaNotificationService';
+import {
+  PUSH_PROMPT_DISMISSED_STORAGE_KEY,
+  PUSH_SUBSCRIPTION_CHANGED_EVENT,
+  deriveEffectiveNotificationStatus,
+  ensurePersistentPushSubscription,
+  getLatestPersistentPushState,
+  getStoredPushPreference,
+  isIosDevice,
+  isStandalonePwa,
+  setStoredPushPreference,
+  syncNotificationAppBadge,
+  type PersistentPushState,
+} from '../../services/webPushService';
 import type { AppNotification } from '../../types';
 import {
+  countUnreadForRole,
   isNotificationVisibleForRole,
   shouldAlertDeviceForNotification,
 } from '../../utils/operationalNotifications';
@@ -23,18 +38,6 @@ import {
   isPeriodicRecapDue,
 } from '../../utils/whatsappRecap';
 
-const PUSH_PROMPT_DISMISSED_KEY = 'brewflow_push_prompt_dismissed_v1';
-
-/**
- * NotificationWatcher
- * Background operational monitor mounted inside AppLayout:
- * 1. Installs a clean one-time user-gesture AudioContext unlock (eliminating Chrome autoplay warnings).
- * 2. Polls active Stock Opname schedules every 60s (and fetches from Supabase when live).
- * 3. Automatically triggers deduplicated WhatsApp push reminders (via Edge Function with circuit breaker)
- *    for newly due Stock Opname schedules and newly detected low-stock items.
- * 4. Dispatches live OS/PWA device push notifications + chime + in-app toast alerts
- *    whenever new role-targeted operational events arrive across devices (Kasir <-> Owner & Manager).
- */
 export function NotificationWatcher() {
   const { user, authMode } = useAuth();
   const {
@@ -59,31 +62,104 @@ export function NotificationWatcher() {
   const [permission, setPermission] = useState<NotificationPermissionState>(() =>
     getBrowserNotificationPermission()
   );
+  const [pushState, setPushState] = useState<PersistentPushState>(() =>
+    getLatestPersistentPushState()
+  );
+  const [storedEnabled, setStoredEnabled] = useState<boolean>(() => getStoredPushPreference());
   const [promptDismissed, setPromptDismissed] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem(PUSH_PROMPT_DISMISSED_KEY) === 'true';
+      return window.localStorage.getItem(PUSH_PROMPT_DISMISSED_STORAGE_KEY) === 'true';
     } catch {
       return false;
     }
   });
 
-  // Unlock shared AudioContext cleanly on the user's very first tap/key gesture
   useEffect(() => {
     return installNotificationAudioUnlock();
   }, []);
 
-  // Keep permission state synced across components (e.g. NotificationCenterDropdown)
+  // Observe authoritative OS/browser permission & keep push state synced across components
   useEffect(() => {
-    const syncPermission = () => {
-      setPermission(getBrowserNotificationPermission());
+    const unsubPerm = observeNotificationPermission((nextPerm) => {
+      setPermission(nextPerm);
+      if (nextPerm === 'granted') {
+        setStoredPushPreference(true);
+        setStoredEnabled(true);
+        setPromptDismissed(true);
+      }
+    });
+
+    const handlePushStateChanged = () => {
+      setPushState(getLatestPersistentPushState());
+      setStoredEnabled(getStoredPushPreference());
     };
-    window.addEventListener('brewflow:notification-permission-changed', syncPermission);
-    window.addEventListener('focus', syncPermission);
+    window.addEventListener(PUSH_SUBSCRIPTION_CHANGED_EVENT, handlePushStateChanged);
+
     return () => {
-      window.removeEventListener('brewflow:notification-permission-changed', syncPermission);
-      window.removeEventListener('focus', syncPermission);
+      unsubPerm();
+      window.removeEventListener(PUSH_SUBSCRIPTION_CHANGED_EVENT, handlePushStateChanged);
     };
   }, []);
+
+  // Automatically create/re-sync persistent Web Push subscription on login, app reopen, and SW rotation
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+
+    const syncSubscription = () => {
+      void ensurePersistentPushSubscription({
+        id: user.id,
+        full_name: user.full_name,
+        role: user.role,
+      }).then((nextState) => {
+        if (!active) return;
+        setPushState(nextState);
+        if (nextState.permission === 'granted' || nextState.subscribed) {
+          setPermission('granted');
+          setStoredEnabled(true);
+          setPromptDismissed(true);
+        }
+      });
+    };
+
+    syncSubscription();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncSubscription();
+      }
+    };
+    const handleSwMessage = (event: MessageEvent<{ type?: string }>) => {
+      if (event.data?.type === 'BREWFLOW_PUSH_SUBSCRIPTION_CHANGED') {
+        syncSubscription();
+      }
+    };
+
+    window.addEventListener('pageshow', syncSubscription);
+    document.addEventListener('visibilitychange', handleVisibility);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener('pageshow', syncSubscription);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [user, permission]);
+
+  // Sync PWA app icon badge with unread count
+  useEffect(() => {
+    if (!user) {
+      syncNotificationAppBadge(0);
+      return;
+    }
+    const unread = countUnreadForRole(notifications, user.role);
+    syncNotificationAppBadge(unread);
+  }, [notifications, user]);
 
   // Periodic schedule evaluation & Supabase sync every 60 seconds
   useEffect(() => {
@@ -106,7 +182,6 @@ export function NotificationWatcher() {
       isNotificationVisibleForRole(n, user.role)
     );
 
-    // Seed already-existing notification IDs on initial mount or role switch so we don't spam on load
     if (seenNotificationIdsRef.current === null || lastUserKeyRef.current !== userKey) {
       seenNotificationIdsRef.current = new Set(roleNotifications.map((n) => n.id));
       lastUserKeyRef.current = userKey;
@@ -124,7 +199,6 @@ export function NotificationWatcher() {
       return !isLocallyDispatchedNotification(n.id);
     });
 
-    // Always mark all currently visible notifications as seen so they aren't re-evaluated
     for (const item of roleNotifications) {
       seenNotificationIdsRef.current.add(item.id);
     }
@@ -138,6 +212,7 @@ export function NotificationWatcher() {
       title: `BrewFlow POS · ${latest.title}`,
       body: latest.message,
       tag: latest.id,
+      targetPage: latest.targetPage,
       playSound: true,
       requireInteraction: latest.type === 'restock_request' || latest.type === 'owner_message',
     });
@@ -210,7 +285,7 @@ export function NotificationWatcher() {
     sendWhatsAppMessage,
   ]);
 
-  // Automatic 5-hour periodic WhatsApp recap (orders & expenses) to Owner while app is open
+  // Automatic periodic WhatsApp recap to Owner while app is open
   useEffect(() => {
     if (!user || user.role === 'cashier') return;
     if (!settings.whatsappAutoPeriodicRecap) return;
@@ -238,7 +313,6 @@ export function NotificationWatcher() {
       });
     };
 
-    // Wait 15s after login/mount so initial Supabase hydration finishes before computing totals
     const initialTimer = window.setTimeout(checkAndSendRecap, 15_000);
     const pollId = window.setInterval(checkAndSendRecap, 60_000);
 
@@ -259,15 +333,24 @@ export function NotificationWatcher() {
   const handleEnableDeviceNotifications = async () => {
     const next = await requestBrowserNotificationPermission();
     setPermission(next);
-    window.dispatchEvent(new Event('brewflow:notification-permission-changed'));
     if (next === 'granted') {
+      setStoredPushPreference(true);
+      setStoredEnabled(true);
+      setPromptDismissed(true);
+    }
+    window.dispatchEvent(new Event('brewflow:notification-permission-changed'));
+    if (next === 'granted' && user) {
+      const synced = await ensurePersistentPushSubscription({
+        id: user.id,
+        full_name: user.full_name,
+        role: user.role,
+      });
+      setPushState(synced);
       await showDevicePushNotification({
-        title: 'BrewFlow POS — Notifikasi Perangkat Aktif',
-        body:
-          user?.role === 'cashier'
-            ? 'Perangkat Kasir kini menerima pesan Owner & update status restock secara langsung.'
-            : 'Perangkat Owner/Manager kini menerima pengajuan restock dari Kasir & alert stok secara langsung.',
+        title: 'BrewFlow POS — Notifikasi Aktif',
+        body: 'Notifikasi perangkat aktif dan tersimpan otomatis.',
         tag: 'brewflow-push-ready',
+        targetPage: 'dashboard',
         playSound: true,
         fromUserGesture: true,
       });
@@ -277,13 +360,24 @@ export function NotificationWatcher() {
   const handleDismissPrompt = () => {
     setPromptDismissed(true);
     try {
-      window.localStorage.setItem(PUSH_PROMPT_DISMISSED_KEY, 'true');
+      window.localStorage.setItem(PUSH_PROMPT_DISMISSED_STORAGE_KEY, 'true');
     } catch {
       // Ignore storage errors
     }
   };
 
-  const showPermissionPrompt = Boolean(user && permission === 'default' && !promptDismissed);
+  const effectiveStatus = deriveEffectiveNotificationStatus({
+    permission,
+    subscribed: pushState.subscribed,
+    serverConfigured: pushState.serverConfigured,
+    storedEnabled,
+    promptDismissed,
+    isIos: isIosDevice(),
+    isStandalone: isStandalonePwa(),
+    syncing: pushState.syncing,
+  });
+
+  const showPermissionPrompt = Boolean(user && effectiveStatus.shouldShowActivationPrompt);
 
   if (!liveToast && !showPermissionPrompt) return null;
 
@@ -324,12 +418,7 @@ export function NotificationWatcher() {
             <BellRing className="h-4 w-4" />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-[#1A2E26]">Nyalakan Notifikasi Perangkat</p>
-            <p className="mt-0.5 text-[11px] leading-snug text-[#6B7280]">
-              {user?.role === 'cashier'
-                ? 'Agar pesan Owner & update restock langsung bunyi di perangkat kasir.'
-                : 'Agar pengajuan bahan baku dari kasir & stok menipis langsung masuk.'}
-            </p>
+            <p className="text-xs font-semibold text-[#1A2E26]">Aktifkan Notifikasi</p>
             <div className="mt-2 flex items-center gap-2">
               <button
                 type="button"
@@ -337,7 +426,7 @@ export function NotificationWatcher() {
                 onClick={() => void handleEnableDeviceNotifications()}
                 className="rounded-lg bg-[#109A58] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#0D8A4E]"
               >
-                Aktifkan Sekarang
+                Aktifkan
               </button>
               <button
                 type="button"

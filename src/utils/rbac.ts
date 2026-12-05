@@ -50,7 +50,7 @@ export const NAV_ITEMS: NavItemConfig[] = [
   {
     id: 'petty-cash',
     label: 'Petty Cash',
-    allowedRoles: ['owner', 'manager', 'cashier'],
+    allowedRoles: ['owner', 'manager', 'head_barista', 'cashier'],
   },
   {
     id: 'vendors',
@@ -162,8 +162,8 @@ export function canCancelOrders(role: UserRole): boolean {
   return role === 'owner' || role === 'manager';
 }
 
-export function canDeleteCancelledOrders(role: UserRole): boolean {
-  return role === 'owner';
+export function canDeleteCancelledOrders(_role: UserRole): boolean {
+  return false;
 }
 
 export function canDeleteShiftCalibrations(role: UserRole): boolean {

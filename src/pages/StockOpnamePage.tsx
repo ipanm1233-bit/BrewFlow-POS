@@ -252,10 +252,6 @@ export function StockOpnamePage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-[#1A2E26]">Stock Opname Terjadwal</h1>
-          <p className="mt-0.5 text-sm text-[#6B7280]">
-            Cocokkan stok fisik aktual dengan catatan sistem, catat keterangan selisih, dan kirim
-            ringkasan otomatis ke WhatsApp Owner.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -312,11 +308,8 @@ export function StockOpnamePage() {
         >
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-[#1A2E26]">
-              Ada {unlinkedFinanceInventorySummary.uniqueItemNamesCount} item dari{' '}
-              {unlinkedFinanceInventorySummary.unlinkedPurchasesCount} data Keuangan yang belum masuk ke daftar Stock Opname.
-            </p>
-            <p className="mt-0.5 text-[11px] text-[#4B5563]">
-              Sinkronkan sekarang agar seluruh item Bahan Baku, Kemasan &amp; Perlengkapan, serta Aset langsung muncul pada form opname di bawah ini.
+              {unlinkedFinanceInventorySummary.uniqueItemNamesCount} item dari{' '}
+              {unlinkedFinanceInventorySummary.unlinkedPurchasesCount} data Keuangan belum masuk Stock Opname.
             </p>
           </div>
           <button
@@ -566,7 +559,94 @@ export function StockOpnamePage() {
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Opname Entry Cards */}
+          <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="opname-mobile-list">
+            {displayedTargetItems.length === 0 ? (
+              <div className="px-4 py-10 text-center text-xs text-[#6B7280]">
+                {opnameItemSearch.trim()
+                  ? 'Tidak ada item yang cocok.'
+                  : 'Belum ada item inventori untuk kategori ini.'}
+              </div>
+            ) : (
+              displayedTargetItems.map((item) => {
+                const inputVal = actualCounts[item.id] ?? String(item.current_stock);
+                const numericActual =
+                  inputVal === '' ? item.current_stock : Number(inputVal);
+                const variance = calculateOpnameVariance(item.current_stock, numericActual);
+                const hasVariance = variance !== 0;
+
+                return (
+                  <div
+                    key={item.id}
+                    className={`space-y-2.5 px-4 py-3.5 ${hasVariance ? 'bg-[#FEF2F2]/40' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#1A2E26]">{item.name}</p>
+                        <p className="font-mono text-[11px] text-[#6B7280]">{item.sku}</p>
+                      </div>
+                      <span
+                        className={`shrink-0 text-xs font-bold tabular-nums ${
+                          variance < 0
+                            ? 'text-[#EF4444]'
+                            : variance > 0
+                              ? 'text-[#109A58]'
+                              : 'text-[#6B7280]'
+                        }`}
+                      >
+                        Selisih {variance > 0 ? `+${variance}` : variance} {item.unit}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="rounded-xl bg-[#F4F6F5] px-3 py-2">
+                        <p className="text-[10px] font-medium text-[#6B7280]">Stok Sistem</p>
+                        <p className="mt-0.5 text-sm font-semibold text-[#1A2E26] tabular-nums">
+                          {item.current_stock} {item.unit}
+                        </p>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-medium text-[#6B7280]">
+                          Stok Fisik ({item.unit})
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min={0}
+                          aria-label={`Stok fisik aktual untuk ${item.name}`}
+                          value={inputVal}
+                          onChange={(e) =>
+                            setActualCounts((prev) => ({ ...prev, [item.id]: e.target.value }))
+                          }
+                          className="mt-1 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-right text-sm font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      aria-label={`Keterangan selisih untuk ${item.name}`}
+                      value={itemReasons[item.id] ?? ''}
+                      onChange={(e) =>
+                        setItemReasons((prev) => ({ ...prev, [item.id]: e.target.value }))
+                      }
+                      placeholder={
+                        hasVariance ? 'Keterangan selisih (wajib)...' : 'Keterangan (opsional)...'
+                      }
+                      className={`h-9 w-full rounded-xl border px-3 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none ${
+                        hasVariance
+                          ? 'border-[#EF4444]/40 bg-white'
+                          : 'border-[#E5E7EB] bg-[#F4F6F5]/60 focus:bg-white'
+                      }`}
+                    />
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Desktop Opname Table */}
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 font-semibold text-[#6B7280]">
@@ -583,7 +663,7 @@ export function StockOpnamePage() {
                     <td colSpan={5} className="px-5 py-10 text-center text-xs text-[#6B7280]">
                       {opnameItemSearch.trim()
                         ? 'Tidak ada item opname yang cocok dengan pencarian.'
-                        : 'Belum ada item inventori untuk kategori ini. Tambahkan item di menu Inventori atau import data keuangan (Bahan Baku / Kemasan).'}
+                        : 'Belum ada item inventori untuk kategori ini.'}
                     </td>
                   </tr>
                 ) : (
@@ -665,21 +745,21 @@ export function StockOpnamePage() {
             </table>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E7EB] p-5">
+          <div className="flex flex-col gap-3 border-t border-[#E5E7EB] p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Catatan umum opname (misal: pengecekan shift malam, kalibrasi espresso)..."
-              className="h-10 min-w-[260px] flex-1 rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] px-3.5 text-xs text-[#1A2E26] focus:border-[#109A58] focus:bg-white focus:outline-none"
+              placeholder="Catatan umum opname..."
+              className="h-10 w-full flex-1 rounded-xl border border-[#E5E7EB] bg-[#F4F6F5] px-3.5 text-xs text-[#1A2E26] focus:border-[#109A58] focus:bg-white focus:outline-none"
             />
             <button
               type="submit"
               disabled={submitting || targetItems.length === 0}
-              className="inline-flex h-10 items-center gap-2 rounded-full bg-[#109A58] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-full bg-[#109A58] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:opacity-50 whitespace-nowrap sm:w-auto"
             >
               <Send className="h-3.5 w-3.5" />
-              <span>{submitting ? 'Menyimpan...' : 'Simpan & Kirim Laporan WA Owner'}</span>
+              <span>{submitting ? 'Menyimpan...' : 'Simpan & Kirim Laporan'}</span>
             </button>
           </div>
         </form>
@@ -846,7 +926,34 @@ export function StockOpnamePage() {
             </div>
 
             <div className="max-h-[60vh] overflow-y-auto">
-              <table className="w-full text-left text-xs">
+              <div className="divide-y divide-[#E5E7EB] md:hidden">
+                {(detailModalLog.details ?? []).map((row) => (
+                  <div key={row.inventory_item_id} className="space-y-1 px-4 py-3 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-[#1A2E26]">{row.item_name}</span>
+                      <span
+                        className={`shrink-0 font-bold tabular-nums ${
+                          row.variance < 0
+                            ? 'text-[#EF4444]'
+                            : row.variance > 0
+                              ? 'text-[#109A58]'
+                              : 'text-[#6B7280]'
+                        }`}
+                      >
+                        {row.variance > 0 ? `+${row.variance}` : row.variance} {row.unit}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#6B7280] tabular-nums">
+                      Sistem {row.system_stock} {row.unit} → Fisik{' '}
+                      <strong className="text-[#1A2E26]">
+                        {row.actual_stock} {row.unit}
+                      </strong>
+                    </p>
+                    {row.reason && <p className="text-[11px] text-[#6B7280]">{row.reason}</p>}
+                  </div>
+                ))}
+              </div>
+              <table className="hidden w-full text-left text-xs md:table">
                 <thead>
                   <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/70 font-semibold text-[#6B7280]">
                     <th className="px-5 py-3">Item</th>
