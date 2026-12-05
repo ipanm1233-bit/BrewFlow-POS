@@ -404,7 +404,12 @@ export interface WhatsAppLogEntry {
   sent_at: string;
 }
 
-export type ThermalPrinterConnectionType = 'browser' | 'bluetooth' | 'network' | 'usb_serial';
+export type ThermalPrinterConnectionType =
+  | 'browser'
+  | 'bluetooth'
+  | 'rawbt'
+  | 'usb_serial'
+  | 'network';
 
 export type OperationalNotificationType =
   | 'opname'
