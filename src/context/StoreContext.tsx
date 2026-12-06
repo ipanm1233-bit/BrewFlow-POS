@@ -3584,7 +3584,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setMenus((prev) => prev.map((m) => (m.id === menuId ? updatedMenu : m)));
 
         const enableSync = patch.enableSupabaseSync ?? false;
-        const sync = await upsertMenuItemToSupabase(updatedMenu, false, enableSync);
+        const sync = await upsertMenuItemToSupabase(updatedMenu, false, enableSync, existing.name);
         if (!sync.synced) {
           // Roll back local state so UI never lies about unsaved price/menu edits
           saveBundleMetaEntry(menuId, prevIsBundle, prevBundleItems);

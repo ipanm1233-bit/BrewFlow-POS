@@ -1072,7 +1072,8 @@ export function verifyPersistedMenuPrice(
 export async function upsertMenuItemToSupabase(
   menu: MenuItem,
   isNew: boolean,
-  enableSupabaseSync = false
+  enableSupabaseSync = false,
+  previousName?: string
 ): Promise<SupabaseSyncStatus> {
   if (!enableSupabaseSync || !isSupabaseConfigured || !supabase) {
     return { mode: 'local', synced: true };
@@ -1081,19 +1082,28 @@ export async function upsertMenuItemToSupabase(
   try {
     let targetId = isUuid(menu.id) ? menu.id : null;
     let effectiveIsInsert = isNew;
+    const lookupNames = Array.from(
+      new Set(
+        [previousName?.trim(), menu.name.trim()].filter((n): n is string => Boolean(n))
+      )
+    );
 
-    // On edit of a non-UUID local menu ID, locate the real remote menu row by name first
+    // On edit of a non-UUID local menu ID, locate the real remote menu row by previousName / name first
     // so we update the existing menu instead of inserting a duplicate.
     if (!isNew && !targetId) {
-      const { data: matchedByName } = await supabase
-        .from('menus')
-        .select('id')
-        .ilike('name', menu.name.trim())
-        .limit(1)
-        .maybeSingle();
-      if (matchedByName?.id && isUuid(String(matchedByName.id))) {
-        targetId = String(matchedByName.id);
-      } else {
+      for (const candidateName of lookupNames) {
+        const { data: matchedByName } = await supabase
+          .from('menus')
+          .select('id')
+          .ilike('name', candidateName)
+          .limit(1)
+          .maybeSingle();
+        if (matchedByName?.id && isUuid(String(matchedByName.id))) {
+          targetId = String(matchedByName.id);
+          break;
+        }
+      }
+      if (!targetId) {
         effectiveIsInsert = true;
       }
     }
@@ -1102,6 +1112,32 @@ export async function upsertMenuItemToSupabase(
       menu,
       effectiveIsInsert
     );
+
+    const confirmPersistedWithFreshRead = async (
+      savedId: string
+    ): Promise<SupabaseSyncStatus> => {
+      try {
+        const { data: readBack, error: readErr } = await supabase!
+          .from('menus')
+          .select('id, selling_price')
+          .eq('id', savedId)
+          .maybeSingle();
+        if (!readErr && readBack) {
+          if (!verifyPersistedMenuPrice(readBack as Record<string, unknown>, menu.selling_price)) {
+            return {
+              mode: 'supabase',
+              synced: false,
+              error: `Verifikasi ulang database gagal: harga di tabel menus masih ${Number(
+                (readBack as Record<string, unknown>).selling_price
+              )} (bukan ${menu.selling_price}). Periksa trigger/RLS tabel menus di Supabase.`,
+            };
+          }
+        }
+      } catch {
+        // Non-blocking if transient read hiccup after confirmed write
+      }
+      return { mode: 'supabase', synced: true, id: savedId };
+    };
 
     const tryAtomicUpdateRpc = async (
       idToUpdate: string,
@@ -1134,7 +1170,7 @@ export async function upsertMenuItemToSupabase(
                   'Database mengembalikan harga berbeda setelah simpan. Periksa trigger/kolom tabel menus di Supabase.',
               };
             }
-            return { mode: 'supabase', synced: true, id: String(resObj.id) };
+            return await confirmPersistedWithFreshRead(String(resObj.id));
           }
           if (resObj.error) {
             return { mode: 'supabase', synced: false, error: resObj.error };
@@ -1168,7 +1204,7 @@ export async function upsertMenuItemToSupabase(
             error: 'Harga jual yang tersimpan di database tidak sesuai. Silakan coba lagi.',
           };
         }
-        return { mode: 'supabase', synced: true, id: String(data.id) };
+        return await confirmPersistedWithFreshRead(String(data.id));
       }
 
       const { data: updatedRows, error } = await supabase!
@@ -1194,7 +1230,7 @@ export async function upsertMenuItemToSupabase(
               'Database tidak menyimpan harga baru (harga yang kembali berbeda). Periksa trigger/aturan tabel menus.',
           };
         }
-        return { mode: 'supabase', synced: true, id: String(savedRow.id) };
+        return await confirmPersistedWithFreshRead(String(savedRow.id));
       }
 
       // 0 rows affected: first try atomic RPC fallback (handles strict/legacy RLS cleanly)
@@ -1217,16 +1253,22 @@ export async function upsertMenuItemToSupabase(
         };
       }
 
-      // Stale ID: try finding by exact name (case-insensitive)
-      const { data: matchedByName } = await supabase!
-        .from('menus')
-        .select('id')
-        .ilike('name', menu.name.trim())
-        .limit(1)
-        .maybeSingle();
+      // Stale ID: try finding by previousName / exact name (case-insensitive)
+      let matchedId: string | null = null;
+      for (const candidateName of lookupNames) {
+        const { data: matchedByName } = await supabase!
+          .from('menus')
+          .select('id')
+          .ilike('name', candidateName)
+          .limit(1)
+          .maybeSingle();
+        if (matchedByName?.id) {
+          matchedId = String(matchedByName.id);
+          break;
+        }
+      }
 
-      if (matchedByName?.id) {
-        const matchedId = String(matchedByName.id);
+      if (matchedId) {
         const { data: retryRows, error: retryErr } = await supabase!
           .from('menus')
           .update(payload)
@@ -1242,7 +1284,7 @@ export async function upsertMenuItemToSupabase(
               error: 'Database tidak menyimpan harga baru. Silakan muat ulang halaman.',
             };
           }
-          return { mode: 'supabase', synced: true, id: String(savedRow.id) };
+          return await confirmPersistedWithFreshRead(String(savedRow.id));
         }
         const retryRpc = await tryAtomicUpdateRpc(matchedId, payload);
         if (retryRpc) return retryRpc;

@@ -169,16 +169,31 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   const selectedMenu: MenuItem | undefined =
     menus.find((m) => m.id === selectedMenuId) ?? menus[0];
 
+  const selectedRecipesFingerprint = useMemo(
+    () =>
+      selectedMenu
+        ? selectedMenu.recipes
+            .map((r) => `${r.id}:${r.inventory_item_id}:${r.quantity_needed}`)
+            .join('|')
+        : '',
+    [selectedMenu]
+  );
+
   useEffect(() => {
     if (selectedMenu) {
       setHppSellingPriceInput(String(selectedMenu.selling_price));
+    }
+  }, [selectedMenu?.id, selectedMenu?.selling_price]);
+
+  useEffect(() => {
+    if (selectedMenu) {
       const nextDrafts: Record<string, string> = {};
       for (const r of selectedMenu.recipes) {
         nextDrafts[r.id] = String(r.quantity_needed);
       }
       setDraftRecipeQtys(nextDrafts);
     }
-  }, [selectedMenu?.id, selectedMenu?.selling_price, selectedMenu?.recipes]);
+  }, [selectedMenu?.id, selectedRecipesFingerprint]);
 
   useEffect(() => {
     return () => {
