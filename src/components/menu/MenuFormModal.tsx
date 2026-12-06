@@ -168,7 +168,8 @@ export function MenuFormModal({
 
   const selectedIngredientMeta = consumableInventory.find((i) => i.id === ingredientId);
   const requiresHppBeforePrice = !editingMenu && showHppWorkflow && consumableInventory.length > 0;
-  const isPriceStepUnlocked = !requiresHppBeforePrice || hppSummary.totalHpp > 0;
+  const isPriceStepUnlocked =
+    !requiresHppBeforePrice || hppSummary.totalHpp > 0 || (isBundle && bundleItems.length > 0);
 
   const syncRecipesFromBundle = (nextBundleItems: MenuBundleItem[]) => {
     const merged = aggregateBundleRecipes(
@@ -313,7 +314,7 @@ export function MenuFormModal({
       setErrorMsg('Pilih minimal 1 menu penyusun untuk paket bundling.');
       return;
     }
-    if (requiresHppBeforePrice && hppSummary.totalHpp <= 0) {
+    if (!isPriceStepUnlocked) {
       setErrorMsg(
         'Lengkapi Kalkulasi HPP (minimal 1 bahan baku/kemasan) pada Langkah 2 terlebih dahulu sebelum menentukan harga jual.'
       );
