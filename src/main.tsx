@@ -10,8 +10,31 @@ if (typeof window !== 'undefined') {
 }
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  registerSW({
+  let hasReloadedForNewSw = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hasReloadedForNewSw) return;
+    hasReloadedForNewSw = true;
+    window.location.reload();
+  });
+
+  const updateSW = registerSW({
     immediate: true,
+    onNeedRefresh() {
+      void updateSW(true);
+    },
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      const checkForUpdate = () => {
+        if (document.visibilityState === 'visible') {
+          void registration.update().catch(() => {
+            // Non-blocking SW update check
+          });
+        }
+      };
+      window.addEventListener('focus', checkForUpdate);
+      document.addEventListener('visibilitychange', checkForUpdate);
+      window.setInterval(checkForUpdate, 60_000);
+    },
     onRegisterError(err) {
       console.warn('[PWA] Service worker registration skipped:', err);
     },

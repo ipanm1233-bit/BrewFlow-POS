@@ -85,7 +85,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   const [expandedHppMenuId, setExpandedHppMenuId] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<{
     message: string;
-    tone: 'success' | 'error';
+    tone: 'success' | 'warning' | 'error';
   } | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const recipeQtyDebounceRef = useRef<Record<string, number>>({});
@@ -194,12 +194,12 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     return calculateMenuHpp(selectedMenu.selling_price, selectedMenu.recipes, inventory);
   }, [selectedMenu, isOwnerHppAuthorized, inventory]);
 
-  const showFeedback = (msg: string, tone: 'success' | 'error' = 'success') => {
+  const showFeedback = (msg: string, tone: 'success' | 'warning' | 'error' = 'success') => {
     if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
     setFeedbackBanner({ message: msg, tone });
     feedbackTimerRef.current = window.setTimeout(
       () => setFeedbackBanner(null),
-      tone === 'error' ? 10000 : 5000
+      tone === 'error' ? 12000 : tone === 'warning' ? 10000 : 5000
     );
   };
 
@@ -220,12 +220,19 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     if (!res.ok) {
       const errMsg = res.error || 'Gagal menyimpan harga jual ke database.';
       setRecipeError(errMsg);
-      showFeedback(`Harga jual gagal disimpan: ${errMsg}`, 'error');
+      showFeedback(`Harga jual gagal disimpan ke Supabase: ${errMsg}`, 'error');
       return;
     }
     setRecipeError(null);
+    if (res.syncMode === 'local') {
+      showFeedback(
+        `Harga "${selectedMenu.name}" hanya berubah di browser ini (koneksi Supabase belum aktif di lingkungan ini), sehingga akan kembali ke awal saat refresh.`,
+        'warning'
+      );
+      return;
+    }
     showFeedback(
-      `Harga jual "${selectedMenu.name}" diperbarui menjadi ${formatRupiah(nextPrice)}.`
+      `Harga jual "${selectedMenu.name}" diperbarui menjadi ${formatRupiah(nextPrice)} & tersimpan ke database Supabase.`
     );
   };
 
@@ -517,29 +524,37 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
         <div
           role={feedbackBanner.tone === 'error' ? 'alert' : 'status'}
           data-testid={`menu-feedback-${feedbackBanner.tone}`}
-          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-semibold ${
+          className={`fixed right-4 top-20 z-[85] flex max-w-md items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-semibold shadow-xl ${
             feedbackBanner.tone === 'error'
-              ? 'border-[#EF4444]/35 bg-[#FEF2F2] text-[#B91C1C]'
-              : 'border-[#109A58]/30 bg-[#E6F5EE] text-[#109A58]'
+              ? 'border-[#EF4444]/40 bg-[#FEF2F2] text-[#B91C1C]'
+              : feedbackBanner.tone === 'warning'
+                ? 'border-[#D97706]/40 bg-[#FFFBEB] text-[#92400E]'
+                : 'border-[#109A58]/35 bg-[#E6F5EE] text-[#065F46]'
           }`}
         >
-          <span className="flex items-center gap-2">
-            {feedbackBanner.tone === 'error' ? (
-              <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="flex items-start gap-2 leading-relaxed">
+            {feedbackBanner.tone === 'success' ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#109A58]" />
             ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <AlertTriangle
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  feedbackBanner.tone === 'error' ? 'text-[#DC2626]' : 'text-[#D97706]'
+                }`}
+              />
             )}
-            {feedbackBanner.message}
+            <span>{feedbackBanner.message}</span>
           </span>
           <button
             type="button"
             onClick={() => setFeedbackBanner(null)}
             aria-label="Tutup notifikasi menu"
-            className={
+            className={`shrink-0 ${
               feedbackBanner.tone === 'error'
                 ? 'text-[#B91C1C] hover:text-[#991B1B]'
-                : 'text-[#109A58] hover:text-[#0D8A4E]'
-            }
+                : feedbackBanner.tone === 'warning'
+                  ? 'text-[#92400E] hover:text-[#78350F]'
+                  : 'text-[#109A58] hover:text-[#0D8A4E]'
+            }`}
           >
             <X className="h-4 w-4" />
           </button>
@@ -1587,8 +1602,15 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                 `Gagal menyimpan perubahan menu ke database (data dikembalikan): ${res.error || 'Coba ulangi.'}`,
                 'error'
               );
+            } else if (res.syncMode === 'local') {
+              showFeedback(
+                `Perubahan "${pendingMenuEdit.data.name}" hanya tersimpan lokal di browser ini (koneksi Supabase belum aktif), sehingga akan kembali ke awal saat refresh.`,
+                'warning'
+              );
             } else {
-              showFeedback(`Menu "${pendingMenuEdit.data.name}" berhasil diperbarui.`);
+              showFeedback(
+                `Menu "${pendingMenuEdit.data.name}" (${formatRupiah(pendingMenuEdit.data.selling_price)}) tersimpan ke database Supabase.`
+              );
             }
             setPendingMenuEdit(null);
           } finally {

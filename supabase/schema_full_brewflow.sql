@@ -136,8 +136,13 @@ AS $$
       JOIN public.employees e
         ON (e.auth_user_id = u.id OR lower(trim(e.email)) = lower(trim(coalesce(u.email, ''))))
       WHERE u.id = auth.uid()
-        AND u.email_confirmed_at IS NOT NULL
         AND e.is_active = true
+      LIMIT 1
+    ),
+    (
+      SELECT lower(trim(p.role::text))
+      FROM public.profiles p
+      WHERE p.id = auth.uid()
       LIMIT 1
     )
   );
@@ -2316,7 +2321,57 @@ GRANT EXECUTE ON FUNCTION public.checkout_order_atomic(jsonb) TO anon, authentic
 GRANT EXECUTE ON FUNCTION public.cancel_order_atomic(uuid, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.record_shift_calibration_atomic(jsonb) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.delete_shift_calibration_atomic(text) TO anon, authenticated;
+CREATE OR REPLACE FUNCTION public.update_menu_item_atomic(
+  p_id uuid,
+  p_payload jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_updated public.menus%ROWTYPE;
+BEGIN
+  IF NOT public.is_active_manager_or_owner() THEN
+    RETURN jsonb_build_object(
+      'ok', false,
+      'error', 'Hanya Owner atau Manager aktif yang dapat mengubah harga/data menu.'
+    );
+  END IF;
+
+  UPDATE public.menus
+  SET
+    name = CASE WHEN p_payload ? 'name' THEN coalesce(nullif(trim(p_payload->>'name'), ''), name) ELSE name END,
+    selling_price = CASE WHEN p_payload ? 'selling_price' THEN (p_payload->>'selling_price')::numeric(14,2) ELSE selling_price END,
+    is_available = CASE WHEN p_payload ? 'is_available' THEN coalesce((p_payload->>'is_available')::boolean, is_available) ELSE is_available END,
+    description = CASE WHEN p_payload ? 'description' THEN coalesce(p_payload->>'description', '') ELSE description END,
+    image_url = CASE WHEN p_payload ? 'image_url' THEN nullif(p_payload->>'image_url', '') ELSE image_url END,
+    visual_tone = CASE WHEN p_payload ? 'visual_tone' THEN coalesce(nullif(p_payload->>'visual_tone', ''), visual_tone) ELSE visual_tone END,
+    category_id = CASE
+      WHEN p_payload ? 'category_id' AND nullif(p_payload->>'category_id', '') IS NOT NULL
+      THEN (p_payload->>'category_id')::uuid
+      ELSE category_id
+    END
+  WHERE id = p_id
+  RETURNING * INTO v_updated;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'Menu tidak ditemukan di database.');
+  END IF;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'id', v_updated.id,
+    'selling_price', v_updated.selling_price,
+    'name', v_updated.name,
+    'is_available', v_updated.is_available
+  );
+END;
+$$;
+
 GRANT EXECUTE ON FUNCTION public.get_owner_alert_emails() TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.update_menu_item_atomic(uuid, jsonb) TO anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- 11. STRICT RLS PER-ROLE (OWNER vs MANAGER vs HEAD BARISTA vs CASHIER)

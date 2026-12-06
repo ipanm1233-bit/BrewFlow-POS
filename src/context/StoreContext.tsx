@@ -588,7 +588,7 @@ interface StoreContextValue {
   updateMenuItem: (
     menuId: string,
     patch: Partial<MenuItemInput>
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; syncMode?: 'supabase' | 'local'; error?: string }>;
   deleteMenuItem: (menuId: string, enableSupabaseSync?: boolean) => Promise<void>;
   toggleMenuAvailability: (menuId: string, enableSupabaseSync?: boolean) => void;
   updateMenuRecipes: (
@@ -1353,6 +1353,8 @@ function formatShortTimeLabel(date: Date = new Date()): string {
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [menus, setMenus] = useState<MenuItem[]>(() => applyBundleMetaToMenus(INITIAL_MENUS));
+  const inFlightMenuWritesRef = useRef<number>(0);
+  const lastMenuWriteCompletedAtRef = useRef<number>(0);
   const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
   const [inventoryCostAccessBlocked, setInventoryCostAccessBlocked] = useState<boolean>(false);
   const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
@@ -1648,13 +1650,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         } = await supabase.auth.getSession();
         if (!session && !getAppSessionToken()) return;
 
+        const pollStartedAt = Date.now();
         const latest = await fetchLatestOperationalSyncFromSupabase();
         if (cancelled || !latest) return;
 
         if (latest.categories && latest.categories.length > 0) {
           setCategories(ensureAllCategoryTab(latest.categories));
         }
-        if (latest.menus) {
+        if (
+          latest.menus &&
+          inFlightMenuWritesRef.current === 0 &&
+          lastMenuWriteCompletedAtRef.current <= pollStartedAt
+        ) {
           const nextMenus = applyBundleMetaToMenus(latest.menus);
           if (latest.recipesHydrated === false) {
             setMenus((prev) => {
@@ -3520,7 +3527,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (
       menuId: string,
       patch: Partial<MenuItemInput>
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<{ ok: boolean; syncMode?: 'supabase' | 'local'; error?: string }> => {
       const existing = menus.find((m) => m.id === menuId);
       if (!existing) {
         return { ok: false, error: 'Menu tidak ditemukan.' };
@@ -3571,66 +3578,75 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         normalizedRecipes !== undefined &&
         haveMenuRecipesChanged(existing.recipes, normalizedRecipes);
 
-      saveBundleMetaEntry(menuId, updatedMenu.is_bundle, updatedMenu.bundle_items);
-      setMenus((prev) => prev.map((m) => (m.id === menuId ? updatedMenu : m)));
+      inFlightMenuWritesRef.current += 1;
+      try {
+        saveBundleMetaEntry(menuId, updatedMenu.is_bundle, updatedMenu.bundle_items);
+        setMenus((prev) => prev.map((m) => (m.id === menuId ? updatedMenu : m)));
 
-      const enableSync = patch.enableSupabaseSync ?? false;
-      const sync = await upsertMenuItemToSupabase(updatedMenu, false, enableSync);
-      if (!sync.synced) {
-        // Roll back local state so UI never lies about unsaved price/menu edits
-        saveBundleMetaEntry(menuId, prevIsBundle, prevBundleItems);
-        setMenus(prevMenus);
-        return {
-          ok: false,
-          error: sync.error || 'Gagal menyimpan perubahan menu ke Supabase.',
-        };
-      }
+        const enableSync = patch.enableSupabaseSync ?? false;
+        const sync = await upsertMenuItemToSupabase(updatedMenu, false, enableSync);
+        if (!sync.synced) {
+          // Roll back local state so UI never lies about unsaved price/menu edits
+          saveBundleMetaEntry(menuId, prevIsBundle, prevBundleItems);
+          setMenus(prevMenus);
+          return {
+            ok: false,
+            syncMode: sync.mode,
+            error: sync.error || 'Gagal menyimpan perubahan menu ke Supabase.',
+          };
+        }
 
-      const effectiveMenuId = sync.id || menuId;
-      if (sync.id && sync.id !== menuId) {
-        saveBundleMetaEntry(menuId, false, undefined);
-        saveBundleMetaEntry(sync.id, updatedMenu.is_bundle, updatedMenu.bundle_items);
-        setMenus((prev) =>
-          prev.map((m) =>
-            m.id === menuId
-              ? {
-                  ...updatedMenu,
-                  id: sync.id!,
-                  recipes: updatedMenu.recipes.map((r) => ({ ...r, menu_id: sync.id! })),
-                }
-              : m
-          )
-        );
-      }
-
-      // CRITICAL: Only touch `menu_recipes` in Supabase when recipes ACTUALLY changed.
-      // Editing selling_price, name, description, or photo NEVER touches `menu_recipes`.
-      if (recipesActuallyChanged && normalizedRecipes !== undefined) {
-        const recipeSync = await syncMenuRecipesToSupabase(
-          effectiveMenuId,
-          normalizedRecipes.map((r) => ({ ...r, menu_id: effectiveMenuId })),
-          enableSync
-        );
-        if (!recipeSync.synced) {
-          // Roll back only the recipe list while keeping the saved menu header fields
+        const effectiveMenuId = sync.id || menuId;
+        if (sync.id && sync.id !== menuId) {
+          saveBundleMetaEntry(menuId, false, undefined);
+          saveBundleMetaEntry(sync.id, updatedMenu.is_bundle, updatedMenu.bundle_items);
           setMenus((prev) =>
             prev.map((m) =>
-              m.id === effectiveMenuId
+              m.id === menuId
                 ? {
-                    ...m,
-                    recipes: existing.recipes.map((r) => ({ ...r, menu_id: effectiveMenuId })),
+                    ...updatedMenu,
+                    id: sync.id!,
+                    recipes: updatedMenu.recipes.map((r) => ({ ...r, menu_id: sync.id! })),
                   }
                 : m
             )
           );
-          return {
-            ok: false,
-            error: recipeSync.error || 'Menu tersimpan, tetapi resep HPP gagal disinkronkan.',
-          };
         }
-      }
 
-      return { ok: true };
+        // CRITICAL: Only touch `menu_recipes` in Supabase when recipes ACTUALLY changed.
+        // Editing selling_price, name, description, or photo NEVER touches `menu_recipes`.
+        if (recipesActuallyChanged && normalizedRecipes !== undefined) {
+          const recipeSync = await syncMenuRecipesToSupabase(
+            effectiveMenuId,
+            normalizedRecipes.map((r) => ({ ...r, menu_id: effectiveMenuId })),
+            enableSync
+          );
+          if (!recipeSync.synced) {
+            // Roll back only the recipe list while keeping the saved menu header fields
+            setMenus((prev) =>
+              prev.map((m) =>
+                m.id === effectiveMenuId
+                  ? {
+                      ...m,
+                      recipes: existing.recipes.map((r) => ({ ...r, menu_id: effectiveMenuId })),
+                    }
+                  : m
+              )
+            );
+            lastMenuWriteCompletedAtRef.current = Date.now();
+            return {
+              ok: false,
+              syncMode: sync.mode,
+              error: recipeSync.error || 'Menu tersimpan, tetapi resep HPP gagal disinkronkan.',
+            };
+          }
+        }
+
+        lastMenuWriteCompletedAtRef.current = Date.now();
+        return { ok: true, syncMode: sync.mode };
+      } finally {
+        inFlightMenuWritesRef.current = Math.max(0, inFlightMenuWritesRef.current - 1);
+      }
     },
     [categories, menus]
   );

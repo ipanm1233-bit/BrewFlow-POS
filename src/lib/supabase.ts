@@ -43,15 +43,16 @@ export function getAppSessionToken(): string | null {
 }
 
 const sessionAwareFetch: typeof fetch = (input, init) => {
-  if (!activeAppSessionToken) {
-    return fetch(input, init);
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined)
+  );
+  if (activeAppSessionToken) {
+    const currentClientInfo = headers.get('x-client-info') || 'supabase-js-web';
+    if (!currentClientInfo.includes('bf-sess=')) {
+      headers.set('x-client-info', `${currentClientInfo}; bf-sess=${activeAppSessionToken}`);
+    }
   }
-  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-  const currentClientInfo = headers.get('x-client-info') || 'supabase-js-web';
-  if (!currentClientInfo.includes('bf-sess=')) {
-    headers.set('x-client-info', `${currentClientInfo}; bf-sess=${activeAppSessionToken}`);
-  }
-  return fetch(input, { ...init, headers });
+  return fetch(input, { ...init, headers, cache: 'no-store' });
 };
 
 /**

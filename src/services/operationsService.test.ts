@@ -12,6 +12,7 @@ import {
   mergeInventoryWithNewItems,
   persistStockOpnameToSupabase,
   removeInventoryAndPruneRecipes,
+  verifyPersistedMenuPrice,
 } from './operationsService';
 import {
   buildMissingCatalog80sRecipesForExistingMenus,
@@ -485,6 +486,12 @@ test('buildMissingCatalog80sRecipesForExistingMenus restores missing HPP recipes
   assert.equal(restoredHpp.grossProfit, 19500 - 9300);
 });
 
-
-
-
+test('verifyPersistedMenuPrice catches mismatched or silent stale selling_price returned by database', () => {
+  assert.equal(verifyPersistedMenuPrice({ id: 'm1', selling_price: 33500 }, 33500), true);
+  assert.equal(verifyPersistedMenuPrice({ id: 'm1', selling_price: '33500.00' }, 33500), true);
+  assert.equal(verifyPersistedMenuPrice({ id: 'm1', selling_price: 28000 }, 33500), false);
+  assert.equal(verifyPersistedMenuPrice({ id: 'm1', selling_price: 'not-a-number' }, 33500), false);
+  assert.equal(verifyPersistedMenuPrice({ id: 'm1' }, 33500), true);
+  assert.equal(verifyPersistedMenuPrice(null, 33500), false);
+  assert.equal(verifyPersistedMenuPrice({}, 33500), false);
+});

@@ -1046,9 +1046,28 @@ export function diffMenuRecipesForSync(
 }
 
 /**
- * Persists a menu creation or update to Supabase `menus` with affected-row
- * verification (catching silent 0-row RLS rejections) and progressive fallback
- * if optional columns (`visual_tone`, `description`, `image_url`) are absent.
+ * Pure helper: verifies that a row returned by Supabase INSERT/UPDATE actually persisted
+ * the requested `selling_price` (catches triggers, stale mocks, or mismatched column updates).
+ */
+export function verifyPersistedMenuPrice(
+  row: Record<string, unknown> | null | undefined,
+  expectedSellingPrice: number
+): boolean {
+  if (!row || !row.id) return false;
+  if (!('selling_price' in row) || row.selling_price === null || row.selling_price === undefined) {
+    // Older mocked/custom responses that only return `id` remain accepted
+    return true;
+  }
+  const returnedPrice = Number(row.selling_price);
+  if (!Number.isFinite(returnedPrice)) return false;
+  return Math.abs(returnedPrice - Number(expectedSellingPrice)) < 0.01;
+}
+
+/**
+ * Persists a menu creation or update to Supabase `menus` with affected-row +
+ * persisted-price verification (catching silent 0-row RLS rejections), optional
+ * `update_menu_item_atomic` RPC fallback, and progressive fallback if optional
+ * columns (`visual_tone`, `description`, `image_url`) are absent.
  */
 export async function upsertMenuItemToSupabase(
   menu: MenuItem,
@@ -1084,12 +1103,55 @@ export async function upsertMenuItemToSupabase(
       effectiveIsInsert
     );
 
+    const tryAtomicUpdateRpc = async (
+      idToUpdate: string,
+      payload: Record<string, unknown>
+    ): Promise<SupabaseSyncStatus | null> => {
+      try {
+        const { data, error } = await supabase!.rpc('update_menu_item_atomic', {
+          p_id: idToUpdate,
+          p_payload: payload,
+        });
+        if (error) {
+          const code = String(error.code ?? '');
+          // RPC not deployed yet -> ignore and let caller report exact direct-update error
+          if (code === 'PGRST202' || code === '42883') return null;
+          return { mode: 'supabase', synced: false, error: error.message };
+        }
+        if (data && typeof data === 'object') {
+          const resObj = data as {
+            ok?: boolean;
+            id?: string;
+            selling_price?: number;
+            error?: string;
+          };
+          if (resObj.ok && resObj.id) {
+            if (!verifyPersistedMenuPrice(resObj as Record<string, unknown>, menu.selling_price)) {
+              return {
+                mode: 'supabase',
+                synced: false,
+                error:
+                  'Database mengembalikan harga berbeda setelah simpan. Periksa trigger/kolom tabel menus di Supabase.',
+              };
+            }
+            return { mode: 'supabase', synced: true, id: String(resObj.id) };
+          }
+          if (resObj.error) {
+            return { mode: 'supabase', synced: false, error: resObj.error };
+          }
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    };
+
     const attemptWrite = async (payload: Record<string, unknown>): Promise<SupabaseSyncStatus> => {
       if (effectiveIsInsert || !targetId) {
         const { data, error } = await supabase!
           .from('menus')
           .insert(payload)
-          .select('id')
+          .select('id, selling_price')
           .single();
         if (error) return { mode: 'supabase', synced: false, error: error.message };
         if (!data?.id) {
@@ -1099,6 +1161,13 @@ export async function upsertMenuItemToSupabase(
             error: 'Menu gagal disimpan ke database (tidak ada baris yang dikembalikan).',
           };
         }
+        if (!verifyPersistedMenuPrice(data as Record<string, unknown>, menu.selling_price)) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error: 'Harga jual yang tersimpan di database tidak sesuai. Silakan coba lagi.',
+          };
+        }
         return { mode: 'supabase', synced: true, id: String(data.id) };
       }
 
@@ -1106,14 +1175,33 @@ export async function upsertMenuItemToSupabase(
         .from('menus')
         .update(payload)
         .eq('id', targetId)
-        .select('id');
+        .select('id, selling_price');
 
-      if (error) return { mode: 'supabase', synced: false, error: error.message };
+      if (error) {
+        if (!isMissingColumnError(error.message)) {
+          const rpcFallback = await tryAtomicUpdateRpc(targetId, payload);
+          if (rpcFallback) return rpcFallback;
+        }
+        return { mode: 'supabase', synced: false, error: error.message };
+      }
       if (Array.isArray(updatedRows) && updatedRows.length > 0) {
-        return { mode: 'supabase', synced: true, id: String(updatedRows[0].id) };
+        const savedRow = updatedRows[0] as Record<string, unknown>;
+        if (!verifyPersistedMenuPrice(savedRow, menu.selling_price)) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error:
+              'Database tidak menyimpan harga baru (harga yang kembali berbeda). Periksa trigger/aturan tabel menus.',
+          };
+        }
+        return { mode: 'supabase', synced: true, id: String(savedRow.id) };
       }
 
-      // 0 rows affected: verify whether row exists (RLS block) or ID was stale
+      // 0 rows affected: first try atomic RPC fallback (handles strict/legacy RLS cleanly)
+      const rpcFallback = await tryAtomicUpdateRpc(targetId, payload);
+      if (rpcFallback) return rpcFallback;
+
+      // Verify whether row exists (RLS block) or ID was stale
       const { data: existingRow } = await supabase!
         .from('menus')
         .select('id')
@@ -1138,15 +1226,26 @@ export async function upsertMenuItemToSupabase(
         .maybeSingle();
 
       if (matchedByName?.id) {
+        const matchedId = String(matchedByName.id);
         const { data: retryRows, error: retryErr } = await supabase!
           .from('menus')
           .update(payload)
-          .eq('id', String(matchedByName.id))
-          .select('id');
+          .eq('id', matchedId)
+          .select('id, selling_price');
         if (retryErr) return { mode: 'supabase', synced: false, error: retryErr.message };
         if (Array.isArray(retryRows) && retryRows.length > 0) {
-          return { mode: 'supabase', synced: true, id: String(retryRows[0].id) };
+          const savedRow = retryRows[0] as Record<string, unknown>;
+          if (!verifyPersistedMenuPrice(savedRow, menu.selling_price)) {
+            return {
+              mode: 'supabase',
+              synced: false,
+              error: 'Database tidak menyimpan harga baru. Silakan muat ulang halaman.',
+            };
+          }
+          return { mode: 'supabase', synced: true, id: String(savedRow.id) };
         }
+        const retryRpc = await tryAtomicUpdateRpc(matchedId, payload);
+        if (retryRpc) return retryRpc;
         return {
           mode: 'supabase',
           synced: false,
