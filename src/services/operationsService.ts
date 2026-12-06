@@ -1122,19 +1122,39 @@ export async function upsertMenuItemToSupabase(
           .select('id, selling_price')
           .eq('id', savedId)
           .maybeSingle();
-        if (!readErr && readBack) {
-          if (!verifyPersistedMenuPrice(readBack as Record<string, unknown>, menu.selling_price)) {
-            return {
-              mode: 'supabase',
-              synced: false,
-              error: `Verifikasi ulang database gagal: harga di tabel menus masih ${Number(
-                (readBack as Record<string, unknown>).selling_price
-              )} (bukan ${menu.selling_price}). Periksa trigger/RLS tabel menus di Supabase.`,
-            };
-          }
+        if (readErr) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error: `Verifikasi baca ulang tabel menus gagal (${readErr.message}). Periksa kebijakan SELECT/RLS di Supabase.`,
+          };
         }
-      } catch {
-        // Non-blocking if transient read hiccup after confirmed write
+        if (!readBack) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error:
+              'Verifikasi ulang database gagal: baris menu tidak terbaca kembali setelah disimpan. Periksa kebijakan SELECT/RLS tabel menus di Supabase.',
+          };
+        }
+        if (!verifyPersistedMenuPrice(readBack as Record<string, unknown>, menu.selling_price)) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error: `Verifikasi ulang database gagal: harga di tabel menus masih ${Number(
+              (readBack as Record<string, unknown>).selling_price
+            )} (bukan ${menu.selling_price}). Periksa trigger/RLS tabel menus di Supabase.`,
+          };
+        }
+      } catch (readEx) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            readEx instanceof Error
+              ? `Gagal memverifikasi ulang harga di database: ${readEx.message}`
+              : 'Gagal memverifikasi ulang harga di database.',
+        };
       }
       return { mode: 'supabase', synced: true, id: savedId };
     };
@@ -1356,11 +1376,40 @@ const menuRecipeSyncQueues = new Map<string, Promise<SupabaseSyncStatus>>();
 export async function syncMenuRecipesToSupabase(
   menuId: string,
   recipes: MenuRecipeItem[],
-  enableSupabaseSync = false
+  enableSupabaseSync = false,
+  menuName?: string
 ): Promise<SupabaseSyncStatus> {
-  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase || !isUuid(menuId)) {
+  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase) {
     return { mode: 'local', synced: true };
   }
+
+  let resolvedMenuId = isUuid(menuId) ? menuId : null;
+  if (!resolvedMenuId && menuName?.trim()) {
+    try {
+      const { data: matchedMenu } = await supabase
+        .from('menus')
+        .select('id')
+        .ilike('name', menuName.trim())
+        .limit(1)
+        .maybeSingle();
+      if (matchedMenu?.id && isUuid(String(matchedMenu.id))) {
+        resolvedMenuId = String(matchedMenu.id);
+      }
+    } catch {
+      // Handled below as unsynced error
+    }
+  }
+
+  if (!resolvedMenuId) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        'Resep HPP belum dapat disimpan ke Supabase karena menu ini belum memiliki ID database yang tersinkron. Muat ulang halaman atau simpan data menu terlebih dahulu.',
+    };
+  }
+
+  const effectiveMenuId = resolvedMenuId;
 
   const runSync = async (): Promise<SupabaseSyncStatus> => {
     try {
@@ -1381,7 +1430,7 @@ export async function syncMenuRecipesToSupabase(
       const { data: existingData, error: fetchErr } = await supabase!
         .from('menu_recipes')
         .select('id, inventory_item_id, quantity_needed')
-        .eq('menu_id', menuId);
+        .eq('menu_id', effectiveMenuId);
 
       if (fetchErr) {
         return { mode: 'supabase', synced: false, error: fetchErr.message };
@@ -1395,7 +1444,7 @@ export async function syncMenuRecipesToSupabase(
           }))
         : [];
 
-      const diff = diffMenuRecipesForSync(menuId, existingRows, validRecipes);
+      const diff = diffMenuRecipesForSync(effectiveMenuId, existingRows, validRecipes);
 
       // 1. UPDATE changed quantities first (verifying affected row)
       for (const upd of diff.toUpdate) {
@@ -1457,15 +1506,16 @@ export async function syncMenuRecipesToSupabase(
     }
   };
 
-  const previous = menuRecipeSyncQueues.get(menuId) ?? Promise.resolve({ mode: 'supabase', synced: true });
+  const previous =
+    menuRecipeSyncQueues.get(effectiveMenuId) ?? Promise.resolve({ mode: 'supabase', synced: true });
   const next = previous.catch(() => ({ mode: 'supabase' as const, synced: true })).then(runSync);
-  menuRecipeSyncQueues.set(menuId, next);
+  menuRecipeSyncQueues.set(effectiveMenuId, next);
 
   try {
     return await next;
   } finally {
-    if (menuRecipeSyncQueues.get(menuId) === next) {
-      menuRecipeSyncQueues.delete(menuId);
+    if (menuRecipeSyncQueues.get(effectiveMenuId) === next) {
+      menuRecipeSyncQueues.delete(effectiveMenuId);
     }
   }
 }

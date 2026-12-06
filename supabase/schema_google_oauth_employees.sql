@@ -134,8 +134,13 @@ AS $$
       JOIN public.employees e
         ON (e.auth_user_id = u.id OR lower(trim(e.email)) = lower(trim(coalesce(u.email, ''))))
       WHERE u.id = auth.uid()
-        AND u.email_confirmed_at IS NOT NULL
         AND e.is_active = true
+      LIMIT 1
+    ),
+    (
+      SELECT lower(trim(p.role::text))
+      FROM public.profiles p
+      WHERE p.id = auth.uid()
       LIMIT 1
     )
   );

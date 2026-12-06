@@ -595,7 +595,7 @@ interface StoreContextValue {
     menuId: string,
     recipes: MenuItem['recipes'],
     enableSupabaseSync?: boolean
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; syncMode?: 'supabase' | 'local'; error?: string }>;
   restoreMissingCatalog80sRecipes: (enableSupabaseSync?: boolean) => Promise<{
     restoredMenusCount: number;
     restoredMenuNames: string[];
@@ -3571,7 +3571,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         bundle_items: nextBundleItems,
       };
 
-      const prevMenus = menus;
       const prevIsBundle = existing.is_bundle;
       const prevBundleItems = existing.bundle_items;
       const recipesActuallyChanged =
@@ -3586,9 +3585,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const enableSync = patch.enableSupabaseSync ?? false;
         const sync = await upsertMenuItemToSupabase(updatedMenu, false, enableSync, existing.name);
         if (!sync.synced) {
-          // Roll back local state so UI never lies about unsaved price/menu edits
+          // Roll back only the target menu item so concurrent edits to other menus/fields are preserved
           saveBundleMetaEntry(menuId, prevIsBundle, prevBundleItems);
-          setMenus(prevMenus);
+          setMenus((prev) => prev.map((m) => (m.id === menuId ? existing : m)));
           return {
             ok: false,
             syncMode: sync.mode,
@@ -3619,7 +3618,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const recipeSync = await syncMenuRecipesToSupabase(
             effectiveMenuId,
             normalizedRecipes.map((r) => ({ ...r, menu_id: effectiveMenuId })),
-            enableSync
+            enableSync,
+            updatedMenu.name
           );
           if (!recipeSync.synced) {
             // Roll back only the recipe list while keeping the saved menu header fields
@@ -3664,14 +3664,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (menuId: string, enableSupabaseSync = false) => {
       const target = menus.find((m) => m.id === menuId);
       if (!target) return;
-      const prevMenus = menus;
       const updated: MenuItem = { ...target, is_available: !target.is_available };
+      inFlightMenuWritesRef.current += 1;
       setMenus((prev) => prev.map((m) => (m.id === menuId ? updated : m)));
-      void upsertMenuItemToSupabase(updated, false, enableSupabaseSync).then((res) => {
-        if (!res.synced) {
-          setMenus(prevMenus);
-        }
-      });
+      void upsertMenuItemToSupabase(updated, false, enableSupabaseSync, target.name)
+        .then((res) => {
+          if (!res.synced) {
+            setMenus((prev) =>
+              prev.map((m) =>
+                m.id === menuId ? { ...m, is_available: target.is_available } : m
+              )
+            );
+          } else {
+            lastMenuWriteCompletedAtRef.current = Date.now();
+          }
+        })
+        .finally(() => {
+          inFlightMenuWritesRef.current = Math.max(0, inFlightMenuWritesRef.current - 1);
+        });
     },
     [menus]
   );
@@ -3681,18 +3691,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       menuId: string,
       recipes: MenuItem['recipes'],
       enableSupabaseSync = false
-    ): Promise<{ ok: boolean; error?: string }> => {
-      const prevMenus = menus;
-      setMenus((prev) => prev.map((m) => (m.id === menuId ? { ...m, recipes } : m)));
-      const sync = await syncMenuRecipesToSupabase(menuId, recipes, enableSupabaseSync);
-      if (!sync.synced) {
-        setMenus(prevMenus);
-        return {
-          ok: false,
-          error: sync.error || 'Gagal menyimpan perubahan resep HPP ke database.',
-        };
+    ): Promise<{ ok: boolean; syncMode?: 'supabase' | 'local'; error?: string }> => {
+      const target = menus.find((m) => m.id === menuId);
+      const prevRecipes = target?.recipes ?? [];
+      inFlightMenuWritesRef.current += 1;
+      try {
+        setMenus((prev) => prev.map((m) => (m.id === menuId ? { ...m, recipes } : m)));
+        const sync = await syncMenuRecipesToSupabase(
+          menuId,
+          recipes,
+          enableSupabaseSync,
+          target?.name
+        );
+        if (!sync.synced) {
+          // Roll back ONLY the target menu's recipes — NEVER overwrite concurrent selling_price edits!
+          setMenus((prev) =>
+            prev.map((m) => (m.id === menuId ? { ...m, recipes: prevRecipes } : m))
+          );
+          return {
+            ok: false,
+            syncMode: sync.mode,
+            error: sync.error || 'Gagal menyimpan perubahan resep HPP ke database.',
+          };
+        }
+        lastMenuWriteCompletedAtRef.current = Date.now();
+        return { ok: true, syncMode: sync.mode };
+      } finally {
+        inFlightMenuWritesRef.current = Math.max(0, inFlightMenuWritesRef.current - 1);
       }
-      return { ok: true };
     },
     [menus]
   );

@@ -212,10 +212,9 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   const showFeedback = (msg: string, tone: 'success' | 'warning' | 'error' = 'success') => {
     if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
     setFeedbackBanner({ message: msg, tone });
-    feedbackTimerRef.current = window.setTimeout(
-      () => setFeedbackBanner(null),
-      tone === 'error' ? 12000 : tone === 'warning' ? 10000 : 5000
-    );
+    if (tone === 'success') {
+      feedbackTimerRef.current = window.setTimeout(() => setFeedbackBanner(null), 6000);
+    }
   };
 
   const handleApplyHppSellingPrice = async (e: React.FormEvent) => {
@@ -349,7 +348,14 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     }
     setNewIngredientQty('');
     setRecipeError(null);
-    showFeedback(`Komposisi resep "${selectedMenu.name}" & kalkulasi HPP diperbarui.`);
+    if (res.syncMode === 'local') {
+      showFeedback(
+        `Komposisi resep "${selectedMenu.name}" hanya berubah lokal di browser ini (koneksi Supabase belum aktif), sehingga akan kembali saat refresh.`,
+        'warning'
+      );
+      return;
+    }
+    showFeedback(`Komposisi resep "${selectedMenu.name}" & kalkulasi HPP tersimpan ke database Supabase.`);
   };
 
   const commitRecipeQtyUpdate = async (menuSnapshot: MenuItem, recipeId: string, nextQtyRaw: string) => {
@@ -365,6 +371,12 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
       const errMsg = res.error || 'Gagal menyimpan takaran resep HPP ke database.';
       setRecipeError(errMsg);
       showFeedback(`Takaran resep HPP gagal disimpan: ${errMsg}`, 'error');
+    } else if (res.syncMode === 'local') {
+      setRecipeError(null);
+      showFeedback(
+        `Takaran resep "${menuSnapshot.name}" hanya tersimpan lokal di browser ini (Supabase belum aktif).`,
+        'warning'
+      );
     } else {
       setRecipeError(null);
     }
@@ -403,9 +415,15 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
       const errMsg = res.error || 'Gagal menghapus bahan dari resep HPP.';
       setRecipeError(errMsg);
       showFeedback(`Gagal memperbarui resep HPP: ${errMsg}`, 'error');
+    } else if (res.syncMode === 'local') {
+      setRecipeError(null);
+      showFeedback(
+        `Perubahan resep "${selectedMenu.name}" hanya tersimpan lokal di browser ini (Supabase belum aktif).`,
+        'warning'
+      );
     } else {
       setRecipeError(null);
-      showFeedback(`Bahan dihapus dari resep "${selectedMenu.name}".`);
+      showFeedback(`Bahan dihapus dari resep "${selectedMenu.name}" di database Supabase.`);
     }
   };
 
@@ -1547,6 +1565,16 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                       {savingTabPrice ? 'Menyimpan...' : 'Terapkan Harga Jual'}
                     </button>
                   </form>
+                  {recipeError && (
+                    <div
+                      role="alert"
+                      data-testid="hpp-tab-price-inline-error"
+                      className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+                    >
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{recipeError}</span>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
