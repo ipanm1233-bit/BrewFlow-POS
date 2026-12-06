@@ -1031,6 +1031,7 @@ const EMPLOYEE_ALLOWANCE_QUOTAS_STORAGE_KEY = 'brewflow_employee_allowance_quota
 const EMPLOYEE_SHIFT_SCHEDULES_STORAGE_KEY = 'brewflow_employee_shift_schedules_v1';
 const SHIFT_CALIBRATIONS_STORAGE_KEY = 'brewflow_shift_calibrations_v1';
 const MENU_BUNDLES_STORAGE_KEY = 'brewflow_menu_bundles_v1';
+const MENUS_STORAGE_KEY = 'brewflow_menus_v1';
 const PURCHASE_META_STORAGE_KEY = 'brewflow_purchase_meta_v1';
 const FINANCE_INCOMES_STORAGE_KEY = 'brewflow_finance_incomes_v1';
 const FINANCE_ACTIVITY_LOGS_STORAGE_KEY = 'brewflow_finance_activity_logs_v1';
@@ -1074,6 +1075,35 @@ function applyBundleMetaToMenus(list: MenuItem[]): MenuItem[] {
       bundle_items: entry.bundle_items,
     };
   });
+}
+
+function loadInitialMenus(): MenuItem[] {
+  try {
+    const raw = window.localStorage.getItem(MENUS_STORAGE_KEY);
+    if (!raw) return applyBundleMetaToMenus(INITIAL_MENUS);
+    const parsed = JSON.parse(raw) as MenuItem[];
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return applyBundleMetaToMenus(INITIAL_MENUS);
+    }
+    return applyBundleMetaToMenus(parsed);
+  } catch {
+    return applyBundleMetaToMenus(INITIAL_MENUS);
+  }
+}
+
+function persistMenusToStorage(list: MenuItem[]): void {
+  try {
+    window.localStorage.setItem(MENUS_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    try {
+      const compact = list.map((m) =>
+        m.image_url?.startsWith('data:') ? { ...m, image_url: undefined } : m
+      );
+      window.localStorage.setItem(MENUS_STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
 }
 
 function loadPurchaseMetaMap(): StoredPurchaseMeta {
@@ -1352,7 +1382,7 @@ function formatShortTimeLabel(date: Date = new Date()): string {
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
-  const [menus, setMenus] = useState<MenuItem[]>(() => applyBundleMetaToMenus(INITIAL_MENUS));
+  const [menus, setMenus] = useState<MenuItem[]>(loadInitialMenus);
   const inFlightMenuWritesRef = useRef<number>(0);
   const lastMenuWriteCompletedAtRef = useRef<number>(0);
   const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
@@ -1632,6 +1662,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           // Ignore malformed storage payload
         }
       }
+      if (event.key === MENUS_STORAGE_KEY && event.newValue) {
+        try {
+          const parsed = JSON.parse(event.newValue) as MenuItem[];
+          if (Array.isArray(parsed)) setMenus(applyBundleMetaToMenus(parsed));
+        } catch {
+          // Ignore malformed storage payload
+        }
+      }
     };
 
     window.addEventListener('storage', handleStorage);
@@ -1666,12 +1704,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (latest.recipesHydrated === false) {
             setMenus((prev) => {
               const prevRecipesByMenuId = new Map(prev.map((m) => [m.id, m.recipes]));
-              return nextMenus.map((m) => ({
+              const mergedMenus = nextMenus.map((m) => ({
                 ...m,
                 recipes: prevRecipesByMenuId.get(m.id) ?? m.recipes,
               }));
+              persistMenusToStorage(mergedMenus);
+              return mergedMenus;
             });
           } else {
+            persistMenusToStorage(nextMenus);
             setMenus(nextMenus);
           }
         }
@@ -1733,7 +1774,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // Ignore transient network polling errors
       }
     };
-
+    
     if (supabase) {
       try {
         realtimeChannel = supabase
@@ -3505,24 +3546,42 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       is_bundle: input.is_bundle ?? false,
       bundle_items: input.is_bundle ? input.bundle_items ?? [] : undefined,
     };
-    saveBundleMetaEntry(created.id, created.is_bundle, created.bundle_items);
-    setMenus((prev) => [created, ...prev]);
-    const enableSync = input.enableSupabaseSync ?? false;
-    const sync = await upsertMenuItemToSupabase(created, true, enableSync);
-    if (sync.synced && sync.id) {
-      const syncedRecipes = initialRecipes.map((r) => ({ ...r, menu_id: sync.id! }));
-      const persisted: MenuItem = { ...created, id: sync.id, recipes: syncedRecipes };
-      saveBundleMetaEntry(created.id, false, undefined);
-      saveBundleMetaEntry(persisted.id, persisted.is_bundle, persisted.bundle_items);
-      setMenus((prev) => prev.map((m) => (m.id === created.id ? persisted : m)));
-      if (syncedRecipes.length > 0) {
-        await syncMenuRecipesToSupabase(sync.id, syncedRecipes, enableSync);
-      }
-      return persisted;
-    }
-    return created;
-  }, [categories]);
 
+    inFlightMenuWritesRef.current += 1;
+    try {
+      saveBundleMetaEntry(created.id, created.is_bundle, created.bundle_items);
+      setMenus((prev) => {
+        const next = [created, ...prev];
+        persistMenusToStorage(next);
+        return next;
+      });
+
+      const enableSync =
+        input.enableSupabaseSync ?? Boolean(isSupabaseConfigured && supabase);
+      const sync = await upsertMenuItemToSupabase(created, true, enableSync);
+      if (sync.synced && sync.id) {
+        const syncedRecipes = initialRecipes.map((r) => ({ ...r, menu_id: sync.id! }));
+        const persisted: MenuItem = { ...created, id: sync.id, recipes: syncedRecipes };
+        saveBundleMetaEntry(created.id, false, undefined);
+        saveBundleMetaEntry(persisted.id, persisted.is_bundle, persisted.bundle_items);
+        setMenus((prev) => {
+          const next = prev.map((m) => (m.id === created.id ? persisted : m));
+          persistMenusToStorage(next);
+          return next;
+        });
+        if (syncedRecipes.length > 0) {
+          await syncMenuRecipesToSupabase(sync.id, syncedRecipes, enableSync);
+        }
+        lastMenuWriteCompletedAtRef.current = Date.now();
+        return persisted;
+      }
+      lastMenuWriteCompletedAtRef.current = Date.now();
+      return created;
+    } finally {
+      inFlightMenuWritesRef.current = Math.max(0, inFlightMenuWritesRef.current - 1);
+    }
+  }, [categories]);
+  
   const updateMenuItem = useCallback(
     async (
       menuId: string,
@@ -3580,14 +3639,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       inFlightMenuWritesRef.current += 1;
       try {
         saveBundleMetaEntry(menuId, updatedMenu.is_bundle, updatedMenu.bundle_items);
-        setMenus((prev) => prev.map((m) => (m.id === menuId ? updatedMenu : m)));
+        setMenus((prev) => {
+          const next = prev.map((m) => (m.id === menuId ? updatedMenu : m));
+          persistMenusToStorage(next);
+          return next;
+        });
 
-        const enableSync = patch.enableSupabaseSync ?? false;
+        const enableSync =
+          patch.enableSupabaseSync ?? Boolean(isSupabaseConfigured && supabase);
         const sync = await upsertMenuItemToSupabase(updatedMenu, false, enableSync, existing.name);
         if (!sync.synced) {
           // Roll back only the target menu item so concurrent edits to other menus/fields are preserved
           saveBundleMetaEntry(menuId, prevIsBundle, prevBundleItems);
-          setMenus((prev) => prev.map((m) => (m.id === menuId ? existing : m)));
+          setMenus((prev) => {
+            const rolledBack = prev.map((m) => (m.id === menuId ? existing : m));
+            persistMenusToStorage(rolledBack);
+            return rolledBack;
+          });
           return {
             ok: false,
             syncMode: sync.mode,
@@ -3599,8 +3667,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (sync.id && sync.id !== menuId) {
           saveBundleMetaEntry(menuId, false, undefined);
           saveBundleMetaEntry(sync.id, updatedMenu.is_bundle, updatedMenu.bundle_items);
-          setMenus((prev) =>
-            prev.map((m) =>
+          setMenus((prev) => {
+            const next = prev.map((m) =>
               m.id === menuId
                 ? {
                     ...updatedMenu,
@@ -3608,8 +3676,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                     recipes: updatedMenu.recipes.map((r) => ({ ...r, menu_id: sync.id! })),
                   }
                 : m
-            )
-          );
+            );
+            persistMenusToStorage(next);
+            return next;
+          });
         }
 
         // CRITICAL: Only touch `menu_recipes` in Supabase when recipes ACTUALLY changed.
@@ -3623,16 +3693,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           );
           if (!recipeSync.synced) {
             // Roll back only the recipe list while keeping the saved menu header fields
-            setMenus((prev) =>
-              prev.map((m) =>
+            setMenus((prev) => {
+              const rolledBack = prev.map((m) =>
                 m.id === effectiveMenuId
                   ? {
                       ...m,
                       recipes: existing.recipes.map((r) => ({ ...r, menu_id: effectiveMenuId })),
                     }
                   : m
-              )
-            );
+              );
+              persistMenusToStorage(rolledBack);
+              return rolledBack;
+            });
             lastMenuWriteCompletedAtRef.current = Date.now();
             return {
               ok: false,
@@ -3652,29 +3724,49 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const deleteMenuItem = useCallback(
-    async (menuId: string, enableSupabaseSync = false): Promise<void> => {
-      saveBundleMetaEntry(menuId, false, undefined);
-      setMenus((prev) => prev.filter((m) => m.id !== menuId));
-      await deleteMenuItemFromSupabase(menuId, enableSupabaseSync);
+    async (menuId: string, enableSupabaseSync?: boolean): Promise<void> => {
+      const enableSync =
+        enableSupabaseSync ?? Boolean(isSupabaseConfigured && supabase);
+      inFlightMenuWritesRef.current += 1;
+      try {
+        saveBundleMetaEntry(menuId, false, undefined);
+        setMenus((prev) => {
+          const next = prev.filter((m) => m.id !== menuId);
+          persistMenusToStorage(next);
+          return next;
+        });
+        await deleteMenuItemFromSupabase(menuId, enableSync);
+        lastMenuWriteCompletedAtRef.current = Date.now();
+      } finally {
+        inFlightMenuWritesRef.current = Math.max(0, inFlightMenuWritesRef.current - 1);
+      }
     },
     []
   );
-
+  
   const toggleMenuAvailability = useCallback(
-    (menuId: string, enableSupabaseSync = false) => {
+    (menuId: string, enableSupabaseSync?: boolean) => {
       const target = menus.find((m) => m.id === menuId);
       if (!target) return;
+      const enableSync =
+        enableSupabaseSync ?? Boolean(isSupabaseConfigured && supabase);
       const updated: MenuItem = { ...target, is_available: !target.is_available };
       inFlightMenuWritesRef.current += 1;
-      setMenus((prev) => prev.map((m) => (m.id === menuId ? updated : m)));
-      void upsertMenuItemToSupabase(updated, false, enableSupabaseSync, target.name)
+      setMenus((prev) => {
+        const next = prev.map((m) => (m.id === menuId ? updated : m));
+        persistMenusToStorage(next);
+        return next;
+      });
+      void upsertMenuItemToSupabase(updated, false, enableSync, target.name)
         .then((res) => {
           if (!res.synced) {
-            setMenus((prev) =>
-              prev.map((m) =>
+            setMenus((prev) => {
+              const rolledBack = prev.map((m) =>
                 m.id === menuId ? { ...m, is_available: target.is_available } : m
-              )
-            );
+              );
+              persistMenusToStorage(rolledBack);
+              return rolledBack;
+            });
           } else {
             lastMenuWriteCompletedAtRef.current = Date.now();
           }
@@ -6163,17 +6255,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           setInventory(hydrated.inventory);
           setInventoryCostAccessBlocked(Boolean(hydrated.inventoryCostAccessBlocked));
         }
-        if (hydrated.menus) {
+        if (hydrated.menus && inFlightMenuWritesRef.current === 0) {
           const nextMenus = applyBundleMetaToMenus(hydrated.menus);
           if (hydrated.recipesHydrated === false) {
             setMenus((prev) => {
               const prevRecipesByMenuId = new Map(prev.map((m) => [m.id, m.recipes]));
-              return nextMenus.map((m) => ({
+              const mergedMenus = nextMenus.map((m) => ({
                 ...m,
                 recipes: prevRecipesByMenuId.get(m.id) ?? m.recipes,
               }));
+              persistMenusToStorage(mergedMenus);
+              return mergedMenus;
             });
           } else {
+            persistMenusToStorage(nextMenus);
             setMenus(nextMenus);
           }
         }
@@ -6359,8 +6454,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     persistVendors,
     persistRestockRequests,
     persistOpsNotifications,
+    persistCashierShifts,
+    persistPettyCashTransactions,
+    persistPettyCashBudgets,
+    persistEmployeeShiftSchedules,
+    persistEmployeeAllowanceQuotas,
+    persistEmployeeAllowances,
+    persistShiftCalibrations,
   ]);
-
+  
   useEffect(() => {
     if (!supabase) return;
     void refreshAllFromSupabase();
