@@ -26,6 +26,7 @@ import { MenuFormModal } from '../components/menu/MenuFormModal';
 import { OwnerPricingAdvisor } from '../components/menu/OwnerPricingAdvisor';
 import { useAuth } from '../context/AuthContext';
 import { useStore, type MenuItemInput } from '../context/StoreContext';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { MenuItem } from '../types';
 import { calculateBundleEconomics, formatBundleItemsSummary } from '../utils/bundleMenu';
 import { buildMenuHppExcelData } from '../utils/excelExport';
@@ -60,7 +61,9 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     restoreMissingCatalog80sRecipes,
     importClientCatalog80s,
   } = useStore();
-  const liveSupabaseEnabled = authMode === 'supabase';
+
+  // Aktif untuk sesi login Supabase OAuth maupun Username/Password (non-local demo)
+  const liveSupabaseEnabled = Boolean(isSupabaseConfigured && supabase && authMode !== 'local');
 
   // Strict double-check: HPP module is strictly restricted to role === 'owner'
   const isOwnerHppAuthorized = user?.role === 'owner' && canSeeHPP;
@@ -267,7 +270,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
           `Berhasil memulihkan resep & perhitungan HPP untuk ${res.restoredMenusCount} menu tanpa mengubah harga jual menu Anda.`
         );
       } else {
-        showFeedback('Semua menu katalog 80\'s sudah memiliki resep HPP.');
+        showFeedback("Semua menu katalog 80's sudah memiliki resep HPP.");
       }
     } finally {
       setRestoringHppRecipes(false);
