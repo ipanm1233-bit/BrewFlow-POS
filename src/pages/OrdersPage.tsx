@@ -13,6 +13,7 @@ import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ExcelImportModal } from '../components/common/ExcelImportModal';
 import { ModalPortal } from '../components/common/ModalPortal';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { PrintableReceipt } from '../components/common/PrintableReceipt';
 import { ShiftCalibrationPanel } from '../components/orders/ShiftCalibrationPanel';
@@ -144,9 +145,11 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
           </h1>
         </div>
 
-        {activeTab === 'history' && (
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-1">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <ModuleRefreshButton />
+          {activeTab === 'history' && (
+            <>
+              <div className="inline-flex rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-1">
               {[
                 { id: 'all' as const, label: 'Semua' },
                 { id: 'completed' as const, label: 'Selesai' },
@@ -190,8 +193,9 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
                 })
               }
             />
-          </div>
-        )}
+            </>
+          )}
+        </div>
       </div>
 
       {/* Primary Module Tabs: Riwayat Pesanan vs Kalibrasi Shift */}

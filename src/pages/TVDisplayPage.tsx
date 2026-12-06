@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { StoreVideoItem } from '../types';
@@ -414,15 +415,18 @@ export function TVDisplayPage() {
           <h1 className="text-xl font-semibold text-[#1A2E26]">Display TV Store</h1>
         </div>
 
-        <button
-          type="button"
-          onClick={enterFullscreen}
-          disabled={activePlaylist.length === 0}
-          className="inline-flex h-10 items-center gap-2 rounded-full bg-[#109A58] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:opacity-40 whitespace-nowrap"
-        >
-          <Maximize2 className="h-4 w-4" />
-          <span>Tampilkan ke Layar TV</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <ModuleRefreshButton />
+          <button
+            type="button"
+            onClick={enterFullscreen}
+            disabled={activePlaylist.length === 0}
+            className="inline-flex h-10 items-center gap-2 rounded-full bg-[#109A58] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:opacity-40 whitespace-nowrap"
+          >
+            <Maximize2 className="h-4 w-4" />
+            <span>Tampilkan ke Layar TV</span>
+          </button>
+        </div>
       </div>
 
       {toast && (

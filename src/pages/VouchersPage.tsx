@@ -15,6 +15,7 @@ import {
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ModalPortal } from '../components/common/ModalPortal';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { VoucherRecord, VoucherSchemeType } from '../types';
@@ -420,17 +421,20 @@ export function VouchersPage({ searchQuery }: VouchersPageProps) {
           </h1>
         </div>
 
-        {canManage && (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            data-testid="create-voucher-button"
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#109A58] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0D8A4E] whitespace-nowrap"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Buat / Generate Voucher</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <ModuleRefreshButton />
+          {canManage && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              data-testid="create-voucher-button"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#109A58] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0D8A4E] whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Buat / Generate Voucher</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Feedback Banner */}

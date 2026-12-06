@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
   FileSpreadsheet,
   FileText,
@@ -18,10 +19,12 @@ import {
   Trash2,
   UserCheck,
   X,
+  XCircle,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ModalPortal } from '../components/common/ModalPortal';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { PettyCashCategoryId, PettyCashEntryType, PettyCashTransaction } from '../types';
@@ -38,6 +41,7 @@ import {
   calculateWeeklyPettyCashReport,
   getMondayOfWeek,
   getPettyCashCategoryLabel,
+  resolvePettyCashApprovalStatus,
   shiftWeekStart,
 } from '../utils/pettyCash';
 import { getRoleDisplayLabel } from '../utils/rbac';
@@ -226,10 +230,11 @@ export function PettyCashPage() {
     }
     setPage(1);
     setTxModalType(null);
+    const needsOwnerApproval = user.role !== 'owner';
     flashNotice(
       txModalType === 'topup'
-        ? `Top-up petty cash ${formatRupiah(numericAmount)} berhasil dicatat (${res.transaction?.reference_number}).`
-        : `Pengeluaran petty cash "${txTitle.trim()}" sebesar ${formatRupiah(numericAmount)} berhasil dicatat.`
+        ? `Penambahan saldo petty cash ${formatRupiah(numericAmount)} berhasil dicatat (${res.transaction?.reference_number})${needsOwnerApproval ? ' dan dikirim ke Keuangan untuk konfirmasi Owner.' : '.'}`
+        : `Pengeluaran petty cash "${txTitle.trim()}" sebesar ${formatRupiah(numericAmount)} berhasil dicatat${needsOwnerApproval ? ' dan dikirim ke Keuangan untuk konfirmasi Owner.' : '.'}`
     );
   };
 
@@ -289,6 +294,7 @@ export function PettyCashPage() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 lg:flex-nowrap">
+          <ModuleRefreshButton />
           <button
             type="button"
             data-testid="petty-cash-export-excel"
@@ -700,6 +706,7 @@ export function PettyCashPage() {
               <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="petty-cash-mobile-list">
                 {paginated.items.map((tx) => {
                   const isTopUp = tx.entry_type === 'topup';
+                  const approvalStatus = resolvePettyCashApprovalStatus(tx);
                   const canDelete =
                     user.role === 'owner' ||
                     user.role === 'manager' ||
@@ -716,19 +723,57 @@ export function PettyCashPage() {
                             </span>{' '}
                             · {tx.reference_number} · {formatDateTime(tx.transaction_date)}
                           </p>
+                          <div className="mt-1">
+                            {approvalStatus === 'pending' ? (
+                              <span
+                                data-testid={`petty-cash-status-${tx.id}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-1.5 py-0.5 text-[10px] font-semibold text-[#B45309]"
+                              >
+                                <Clock className="h-2.5 w-2.5" />
+                                Menunggu Konfirmasi Owner
+                              </span>
+                            ) : approvalStatus === 'rejected' ? (
+                              <span
+                                data-testid={`petty-cash-status-${tx.id}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-1.5 py-0.5 text-[10px] font-semibold text-[#DC2626]"
+                              >
+                                <XCircle className="h-2.5 w-2.5" />
+                                Ditolak Owner
+                              </span>
+                            ) : (
+                              <span
+                                data-testid={`petty-cash-status-${tx.id}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-[#A7F3D0] bg-[#E6F5EE] px-1.5 py-0.5 text-[10px] font-semibold text-[#0E7A45]"
+                              >
+                                <CheckCircle2 className="h-2.5 w-2.5" />
+                                Terkonfirmasi Owner
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <span
                           className={`shrink-0 text-sm font-bold tabular-nums ${
-                            isTopUp ? 'text-[#109A58]' : 'text-[#1A2E26]'
+                            approvalStatus === 'rejected'
+                              ? 'text-[#9CA3AF] line-through'
+                              : isTopUp
+                                ? 'text-[#109A58]'
+                                : 'text-[#1A2E26]'
                           }`}
                         >
                           {isTopUp ? '+' : '-'}
                           {formatRupiah(tx.amount)}
                         </span>
                       </div>
-                      {(tx.recipient || tx.notes || tx.receipt_note) && (
+                      {(tx.recipient || tx.notes || tx.receipt_note || tx.finance_confirmation_note) && (
                         <p className="text-[11px] text-[#6B7280]">
-                          {[tx.recipient, tx.receipt_note ? `Nota: ${tx.receipt_note}` : '', tx.notes]
+                          {[
+                            tx.recipient,
+                            tx.receipt_note ? `Nota: ${tx.receipt_note}` : '',
+                            tx.notes,
+                            tx.finance_confirmation_note
+                              ? `Catatan Owner: ${tx.finance_confirmation_note}`
+                              : '',
+                          ]
                             .filter(Boolean)
                             .join(' · ')}
                         </p>
@@ -762,6 +807,7 @@ export function PettyCashPage() {
                     <th className="px-4 py-3">Jenis &amp; Kategori</th>
                     <th className="px-4 py-3">Keperluan &amp; Penerima</th>
                     <th className="px-4 py-3">Dicatat Oleh</th>
+                    <th className="px-4 py-3">Status Keuangan</th>
                     <th className="px-4 py-3 text-right">Nominal</th>
                     <th className="px-4 py-3 text-right">Aksi</th>
                   </tr>
@@ -769,6 +815,7 @@ export function PettyCashPage() {
                 <tbody className="divide-y divide-[#E5E7EB]">
                   {paginated.items.map((tx) => {
                     const isTopUp = tx.entry_type === 'topup';
+                    const approvalStatus = resolvePettyCashApprovalStatus(tx);
                     const canDelete =
                       user.role === 'owner' ||
                       user.role === 'manager' ||
@@ -805,6 +852,11 @@ export function PettyCashPage() {
                               {[tx.recipient, tx.notes].filter(Boolean).join(' · ')}
                             </p>
                           )}
+                          {tx.finance_confirmation_note && (
+                            <p className="mt-0.5 text-[11px] font-medium text-[#DC2626]">
+                              Catatan Owner: {tx.finance_confirmation_note}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3 align-top">
                           <p className="font-medium text-[#1A2E26]">{tx.recorded_by_name}</p>
@@ -812,10 +864,41 @@ export function PettyCashPage() {
                             {getRoleDisplayLabel(tx.recorded_by_role)}
                           </p>
                         </td>
+                        <td className="px-4 py-3 align-top">
+                          {approvalStatus === 'pending' ? (
+                            <span
+                              data-testid={`petty-cash-desktop-status-${tx.id}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 text-[11px] font-semibold text-[#B45309]"
+                            >
+                              <Clock className="h-3 w-3" />
+                              Menunggu Owner
+                            </span>
+                          ) : approvalStatus === 'rejected' ? (
+                            <span
+                              data-testid={`petty-cash-desktop-status-${tx.id}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-semibold text-[#DC2626]"
+                            >
+                              <XCircle className="h-3 w-3" />
+                              Ditolak
+                            </span>
+                          ) : (
+                            <span
+                              data-testid={`petty-cash-desktop-status-${tx.id}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#A7F3D0] bg-[#E6F5EE] px-2 py-0.5 text-[11px] font-semibold text-[#0E7A45]"
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              Terkonfirmasi
+                            </span>
+                          )}
+                        </td>
                         <td className="px-4 py-3 text-right align-top">
                           <span
                             className={`font-bold tabular-nums ${
-                              isTopUp ? 'text-[#109A58]' : 'text-[#1A2E26]'
+                              approvalStatus === 'rejected'
+                                ? 'text-[#9CA3AF] line-through'
+                                : isTopUp
+                                  ? 'text-[#109A58]'
+                                  : 'text-[#1A2E26]'
                             }`}
                           >
                             {isTopUp ? '+' : '-'}

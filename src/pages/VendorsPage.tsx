@@ -21,6 +21,7 @@ import { AccessDenied } from '../components/common/AccessDenied';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ModalPortal } from '../components/common/ModalPortal';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { ItemCategoryType, PageId, VendorRecord } from '../types';
@@ -401,15 +402,18 @@ export function VendorsPage({ searchQuery, onNavigate }: VendorsPageProps) {
           </h1>
         </div>
 
-        <button
-          type="button"
-          data-testid="add-vendor-button"
-          onClick={openAddModal}
-          className="inline-flex h-10 items-center gap-2 rounded-full bg-[#109A58] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] whitespace-nowrap"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Tambah Vendor</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <ModuleRefreshButton />
+          <button
+            type="button"
+            data-testid="add-vendor-button"
+            onClick={openAddModal}
+            className="inline-flex h-10 items-center gap-2 rounded-full bg-[#109A58] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Tambah Vendor</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Summary Strip */}

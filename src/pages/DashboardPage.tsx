@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   TrendingUp,
 } from 'lucide-react';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { OwnerMonthlyReportModal } from '../components/dashboard/OwnerMonthlyReportModal';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
@@ -100,6 +101,7 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
           <h1 className="text-xl font-semibold text-[#1A2E26]">Ringkasan Operasional</h1>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <ModuleRefreshButton />
           <div
             role="tablist"
             aria-label="Filter Periode Ringkasan"

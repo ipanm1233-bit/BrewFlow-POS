@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { ProductVisual } from '../components/common/ProductVisual';
 import { EmployeeAllowanceModal } from '../components/pos/EmployeeAllowanceModal';
 import { MemberModal } from '../components/pos/MemberModal';
@@ -717,11 +718,14 @@ export function POSPage({ searchQuery }: POSPageProps) {
             </div>
           </div>
 
-          {cashierClockLabel && (
-            <p className="hidden shrink-0 text-xs font-medium text-[#6B7280] tabular-nums sm:block">
-              {cashierClockLabel}
-            </p>
-          )}
+          <div className="flex shrink-0 items-center gap-2.5">
+            {cashierClockLabel && (
+              <p className="hidden shrink-0 text-xs font-medium text-[#6B7280] tabular-nums sm:block">
+                {cashierClockLabel}
+              </p>
+            )}
+            <ModuleRefreshButton compact />
+          </div>
         </header>
 
         {!activeCashierShift && (

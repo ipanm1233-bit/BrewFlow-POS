@@ -8,6 +8,7 @@ import {
   formatBundleItemsSummary,
 } from '../../utils/bundleMenu';
 import { formatPercent, formatRupiah } from '../../utils/format';
+import { compressImageFileToDataUrl } from '../../utils/imageCompression';
 import { inferCategoryVisualTone, resolveMenuCategoryId } from '../../utils/menuCategoryMatcher';
 import { calculateMenuHpp } from '../../utils/posCalculations';
 import { ProductVisual } from '../common/ProductVisual';
@@ -44,6 +45,7 @@ export function MenuFormModal({
   onSubmit,
 }: MenuFormModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const initializedModalKeyRef = useRef<string | null>(null);
 
   const selectableCategories = useMemo(
     () => categories.filter((c) => c.id !== 'all'),
@@ -66,6 +68,7 @@ export function MenuFormModal({
   const [ingredientQty, setIngredientQty] = useState('');
   const [recipeInlineError, setRecipeInlineError] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const consumableInventory = useMemo(
@@ -87,7 +90,14 @@ export function MenuFormModal({
   );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initializedModalKeyRef.current = null;
+      return;
+    }
+    const modalKey = editingMenu?.id ?? 'new';
+    if (initializedModalKeyRef.current === modalKey) return;
+    initializedModalKeyRef.current = modalKey;
+
     if (editingMenu) {
       const resolvedEditCat = resolveMenuCategoryId(editingMenu.category_id, categories);
       const validEditCat = selectableCategories.some((c) => c.id === resolvedEditCat)
@@ -120,6 +130,16 @@ export function MenuFormModal({
     setRecipeInlineError(null);
     setErrorMsg(null);
   }, [isOpen, editingMenu, consumableInventory, availableConstituentMenus, categories, selectableCategories, defaultCategoryId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!ingredientId && consumableInventory.length > 0) {
+      setIngredientId(consumableInventory[0].id);
+    }
+    if (!selectedBundleMenuId && availableConstituentMenus.length > 0) {
+      setSelectedBundleMenuId(availableConstituentMenus[0].id);
+    }
+  }, [isOpen, ingredientId, consumableInventory, selectedBundleMenuId, availableConstituentMenus]);
 
   useEffect(() => {
     if (!isOpen || selectableCategories.length === 0) return;
@@ -215,26 +235,29 @@ export function MenuFormModal({
     setErrorMsg(null);
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setErrorMsg('File yang diunggah harus berupa gambar (JPG, PNG, WEBP).');
-      return;
-    }
-    if (file.size > 3 * 1024 * 1024) {
-      setErrorMsg('Ukuran gambar maksimal 3 MB.');
-      return;
-    }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageUrl(reader.result);
-        setErrorMsg(null);
-      }
-    };
-    reader.readAsDataURL(file);
+    setUploadingImage(true);
+    try {
+      const compressedDataUrl = await compressImageFileToDataUrl(file, {
+        maxWidth: 640,
+        maxHeight: 640,
+        quality: 0.82,
+      });
+      setImageUrl(compressedDataUrl);
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memproses gambar. Gunakan file JPG/PNG/WEBP.'
+      );
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handleAddDraftIngredient = () => {
@@ -395,7 +418,7 @@ export function MenuFormModal({
                 <div className="min-w-0 flex-1 space-y-2">
                   <p className="text-xs font-semibold text-[#1A2E26]">Foto Produk Menu</p>
                   <p className="text-[11px] text-[#6B7280]">
-                    Format JPG/PNG/WEBP, maks. 3 MB. Ditampilkan pada kartu produk kasir.
+                    Format JPG/PNG/WEBP, maks. 10 MB (otomatis dikompresi).
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
@@ -408,11 +431,18 @@ export function MenuFormModal({
                     />
                     <button
                       type="button"
+                      disabled={uploadingImage}
                       onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F5EE] px-3.5 py-1.5 text-xs font-semibold text-[#109A58] hover:bg-[#D5EFE2]"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F5EE] px-3.5 py-1.5 text-xs font-semibold text-[#109A58] hover:bg-[#D5EFE2] disabled:opacity-50"
                     >
                       <ImagePlus className="h-3.5 w-3.5" />
-                      <span>{imageUrl ? 'Ganti Gambar' : 'Upload Gambar'}</span>
+                      <span>
+                        {uploadingImage
+                          ? 'Memproses foto...'
+                          : imageUrl
+                            ? 'Ganti Gambar'
+                            : 'Upload Gambar'}
+                      </span>
                     </button>
                     {imageUrl && (
                       <button
@@ -931,7 +961,7 @@ export function MenuFormModal({
             </button>
             <button
               type="submit"
-              disabled={submitting || !isPriceStepUnlocked}
+              disabled={submitting || uploadingImage || !isPriceStepUnlocked}
               className="h-10 rounded-full bg-[#109A58] px-6 text-xs font-semibold text-white hover:bg-[#0D8A4E] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? 'Menyimpan...' : editingMenu ? 'Simpan Perubahan' : 'Simpan Menu'}

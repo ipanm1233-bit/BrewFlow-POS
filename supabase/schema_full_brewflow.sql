@@ -1162,6 +1162,49 @@ CREATE TABLE IF NOT EXISTS public.restock_requests (
 ALTER TABLE public.restock_requests ADD COLUMN IF NOT EXISTS handled_by_name text;
 ALTER TABLE public.restock_requests ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
+-- Pastikan FK ke inventory_items pada tabel riwayat selalu ON DELETE SET NULL (bukan RESTRICT/NO ACTION)
+-- agar item inventori yang sudah habis dapat dihapus tanpa merusak riwayat Stock Opname / Pembelian / Restock.
+DO $$
+DECLARE
+  v_rec record;
+BEGIN
+  FOR v_rec IN
+    SELECT
+      conrelid::regclass::text AS tbl_name,
+      conname AS constraint_name
+    FROM pg_constraint
+    WHERE contype = 'f'
+      AND confrelid = 'public.inventory_items'::regclass
+      AND conrelid IN (
+        'public.stock_opname_details'::regclass,
+        'public.purchase_items'::regclass,
+        'public.restock_requests'::regclass,
+        'public.menu_recipes'::regclass
+      )
+  LOOP
+    EXECUTE format('ALTER TABLE %s DROP CONSTRAINT IF EXISTS %I', v_rec.tbl_name, v_rec.constraint_name);
+  END LOOP;
+END $$;
+
+ALTER TABLE public.stock_opname_details ALTER COLUMN inventory_item_id DROP NOT NULL;
+ALTER TABLE public.stock_opname_details
+  ADD CONSTRAINT stock_opname_details_inventory_item_id_fkey
+  FOREIGN KEY (inventory_item_id) REFERENCES public.inventory_items(id) ON DELETE SET NULL;
+
+ALTER TABLE public.purchase_items ALTER COLUMN inventory_item_id DROP NOT NULL;
+ALTER TABLE public.purchase_items
+  ADD CONSTRAINT purchase_items_inventory_item_id_fkey
+  FOREIGN KEY (inventory_item_id) REFERENCES public.inventory_items(id) ON DELETE SET NULL;
+
+ALTER TABLE public.restock_requests ALTER COLUMN inventory_item_id DROP NOT NULL;
+ALTER TABLE public.restock_requests
+  ADD CONSTRAINT restock_requests_inventory_item_id_fkey
+  FOREIGN KEY (inventory_item_id) REFERENCES public.inventory_items(id) ON DELETE SET NULL;
+
+ALTER TABLE public.menu_recipes
+  ADD CONSTRAINT menu_recipes_inventory_item_id_fkey
+  FOREIGN KEY (inventory_item_id) REFERENCES public.inventory_items(id) ON DELETE CASCADE;
+
 CREATE TABLE IF NOT EXISTS public.operational_notifications (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   type text NOT NULL DEFAULT 'owner_message',
@@ -1256,11 +1299,36 @@ CREATE TABLE IF NOT EXISTS public.petty_cash_transactions (
   recorded_by_role text NOT NULL DEFAULT 'cashier',
   receipt_note text DEFAULT '',
   notes text DEFAULT '',
+  finance_approval_status text NOT NULL DEFAULT 'confirmed'
+    CHECK (finance_approval_status IN ('pending', 'confirmed', 'rejected')),
+  finance_confirmed_by_name text DEFAULT '',
+  finance_confirmed_at timestamptz,
+  finance_confirmation_note text DEFAULT '',
+  linked_finance_record_id text,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.petty_cash_transactions
+  ADD COLUMN IF NOT EXISTS finance_approval_status text NOT NULL DEFAULT 'confirmed';
+ALTER TABLE public.petty_cash_transactions
+  DROP CONSTRAINT IF EXISTS petty_cash_transactions_finance_approval_status_check;
+ALTER TABLE public.petty_cash_transactions
+  ADD CONSTRAINT petty_cash_transactions_finance_approval_status_check
+  CHECK (finance_approval_status IN ('pending', 'confirmed', 'rejected'));
+ALTER TABLE public.petty_cash_transactions
+  ADD COLUMN IF NOT EXISTS finance_confirmed_by_name text DEFAULT '';
+ALTER TABLE public.petty_cash_transactions
+  ADD COLUMN IF NOT EXISTS finance_confirmed_at timestamptz;
+ALTER TABLE public.petty_cash_transactions
+  ADD COLUMN IF NOT EXISTS finance_confirmation_note text DEFAULT '';
+ALTER TABLE public.petty_cash_transactions
+  ADD COLUMN IF NOT EXISTS linked_finance_record_id text;
+
 CREATE INDEX IF NOT EXISTS petty_cash_transactions_date_idx
   ON public.petty_cash_transactions (transaction_date DESC);
+
+CREATE INDEX IF NOT EXISTS petty_cash_transactions_approval_idx
+  ON public.petty_cash_transactions (finance_approval_status, transaction_date DESC);
 
 -- Anggaran Mingguan Petty Cash Multi-Perangkat (ditentukan kasir / manager / owner per Senin-Minggu)
 CREATE TABLE IF NOT EXISTS public.petty_cash_weekly_budgets (
@@ -2443,6 +2511,9 @@ CREATE POLICY "Staff read opname details"
 DROP POLICY IF EXISTS "Staff insert opname details" ON public.stock_opname_details;
 CREATE POLICY "Staff insert opname details"
   ON public.stock_opname_details FOR INSERT TO anon, authenticated WITH CHECK (public.is_active_employee());
+DROP POLICY IF EXISTS "Manager/Owner update opname details" ON public.stock_opname_details;
+CREATE POLICY "Manager/Owner update opname details"
+  ON public.stock_opname_details FOR UPDATE TO anon, authenticated USING (public.is_active_manager_or_owner()) WITH CHECK (public.is_active_manager_or_owner());
 DROP POLICY IF EXISTS "Manager/Owner manage opname details" ON public.stock_opname_details;
 CREATE POLICY "Manager/Owner manage opname details"
   ON public.stock_opname_details FOR DELETE TO anon, authenticated USING (public.is_active_manager_or_owner());

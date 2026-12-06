@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ModalPortal } from '../components/common/ModalPortal';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
@@ -36,7 +37,6 @@ export function StockOpnamePage() {
     unlinkedFinanceInventorySummary,
     syncPurchasesToInventory,
     submitStockOpname,
-    refreshAllFromSupabase,
   } = useStore();
   const liveSupabaseEnabled = authMode === 'supabase';
 
@@ -57,7 +57,6 @@ export function StockOpnamePage() {
   const [itemReasons, setItemReasons] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [refreshingDb, setRefreshingDb] = useState(false);
   const [syncingFromFinance, setSyncingFromFinance] = useState(false);
   const [financeSyncNotice, setFinanceSyncNotice] = useState<{
     message: string;
@@ -215,12 +214,6 @@ export function StockOpnamePage() {
     });
   };
 
-  const handleRefreshFromSupabase = async () => {
-    setRefreshingDb(true);
-    await refreshAllFromSupabase();
-    setRefreshingDb(false);
-  };
-
   const handleSyncFromFinance = async () => {
     if (syncingFromFinance) return;
     setSyncingFromFinance(true);
@@ -255,6 +248,7 @@ export function StockOpnamePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <ModuleRefreshButton />
           {canManageInventory &&
             (inventory.length === 0 || unlinkedFinanceInventorySummary.unlinkedLinesCount > 0) && (
               <button
@@ -281,17 +275,6 @@ export function StockOpnamePage() {
               })
             }
           />
-          {liveSupabaseEnabled && (
-            <button
-              type="button"
-              onClick={handleRefreshFromSupabase}
-              disabled={refreshingDb}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] px-3.5 text-xs font-semibold text-[#1A2E26] transition-colors hover:border-[#109A58] hover:text-[#109A58] disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshingDb ? 'animate-spin' : ''}`} />
-              <span>{refreshingDb ? 'Memuat...' : 'Sinkronkan Database'}</span>
-            </button>
-          )}
           {dueOpnameSchedules.length > 0 && (
             <div className="inline-flex items-center gap-2 rounded-full border border-[#EF4444]/30 bg-[#FEF2F2] px-4 py-1.5 text-xs font-semibold text-[#EF4444]">
               <AlertTriangle className="h-3.5 w-3.5" />

@@ -1912,6 +1912,12 @@ export function mapPettyCashTransactionRow(row: Record<string, unknown>): PettyC
     ? (rawCategory as PettyCashCategoryId)
     : 'lainnya';
 
+  const rawApproval = String(row.finance_approval_status || '').trim().toLowerCase();
+  const financeApprovalStatus: PettyCashTransaction['finance_approval_status'] =
+    rawApproval === 'pending' || rawApproval === 'confirmed' || rawApproval === 'rejected'
+      ? rawApproval
+      : undefined;
+
   return {
     id: String(row.id),
     reference_number: String(row.reference_number || ''),
@@ -1926,6 +1932,17 @@ export function mapPettyCashTransactionRow(row: Record<string, unknown>): PettyC
     recorded_by_role: (row.recorded_by_role as UserRole) || 'cashier',
     receipt_note: row.receipt_note ? String(row.receipt_note) : undefined,
     notes: row.notes ? String(row.notes) : undefined,
+    finance_approval_status: financeApprovalStatus,
+    finance_confirmed_by_name: row.finance_confirmed_by_name
+      ? String(row.finance_confirmed_by_name)
+      : undefined,
+    finance_confirmed_at: row.finance_confirmed_at ? String(row.finance_confirmed_at) : undefined,
+    finance_confirmation_note: row.finance_confirmation_note
+      ? String(row.finance_confirmation_note)
+      : undefined,
+    linked_finance_record_id: row.linked_finance_record_id
+      ? String(row.linked_finance_record_id)
+      : undefined,
   };
 }
 
@@ -2070,7 +2087,7 @@ export async function insertPettyCashTransactionToSupabase(
     return { mode: 'local', synced: true };
   }
   try {
-    const payload = {
+    const corePayload = {
       reference_number: tx.reference_number,
       entry_type: tx.entry_type,
       category: tx.category,
@@ -2085,13 +2102,38 @@ export async function insertPettyCashTransactionToSupabase(
       notes: tx.notes ?? '',
     };
 
+    const extendedPayload = {
+      ...corePayload,
+      finance_approval_status: tx.finance_approval_status ?? 'confirmed',
+      finance_confirmed_by_name: tx.finance_confirmed_by_name ?? '',
+      finance_confirmed_at: tx.finance_confirmed_at ?? null,
+      finance_confirmation_note: tx.finance_confirmation_note ?? '',
+      linked_finance_record_id: tx.linked_finance_record_id ?? null,
+    };
+
     const { data, error } = await supabase
       .from('petty_cash_transactions')
-      .upsert(payload, { onConflict: 'reference_number' })
+      .upsert(extendedPayload, { onConflict: 'reference_number' })
       .select('id')
       .single();
 
     if (error) {
+      // Fallback to core columns if the new approval columns haven't been added in Supabase yet
+      const errMsg = String(error.message || '').toLowerCase();
+      if (errMsg.includes('finance_approval_status') || errMsg.includes('column')) {
+        const retry = await supabase
+          .from('petty_cash_transactions')
+          .upsert(corePayload, { onConflict: 'reference_number' })
+          .select('id')
+          .single();
+        if (!retry.error) {
+          return {
+            mode: 'supabase',
+            synced: true,
+            id: retry.data?.id ? String(retry.data.id) : undefined,
+          };
+        }
+      }
       if (isMissingTableOrSchemaError(error)) {
         pettyCashTxTableUnavailable = true;
       }
@@ -2104,6 +2146,43 @@ export async function insertPettyCashTransactionToSupabase(
       synced: false,
       error:
         err instanceof Error ? err.message : 'Gagal menyimpan transaksi petty cash ke Supabase.',
+    };
+  }
+}
+
+export async function updatePettyCashConfirmationInSupabase(
+  tx: PettyCashTransaction
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase || pettyCashTxTableUnavailable) {
+    return { mode: 'local', synced: true };
+  }
+  try {
+    const patch = {
+      finance_approval_status: tx.finance_approval_status ?? 'confirmed',
+      finance_confirmed_by_name: tx.finance_confirmed_by_name ?? '',
+      finance_confirmed_at: tx.finance_confirmed_at ?? new Date().toISOString(),
+      finance_confirmation_note: tx.finance_confirmation_note ?? '',
+      linked_finance_record_id: tx.linked_finance_record_id ?? null,
+    };
+    const query = isUuid(tx.id)
+      ? supabase.from('petty_cash_transactions').update(patch).eq('id', tx.id)
+      : supabase
+          .from('petty_cash_transactions')
+          .update(patch)
+          .eq('reference_number', tx.reference_number);
+    const { error } = await query;
+    if (error) {
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Gagal memperbarui status konfirmasi petty cash di Supabase.',
     };
   }
 }

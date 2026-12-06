@@ -36,8 +36,12 @@ export interface EmbeddedPurchaseMeta {
   settlement_payment_method?: ExpensePaymentMethod;
   settlement_notes?: string;
   item_conversions?: EmbeddedItemConversionMeta[];
-  /** Line indices entered via "Input Bebas" that must never auto-sync into Inventory */
+  /** Line indices entered via "Input Bebas" or detached from deleted inventory */
   free_input_indices?: number[];
+  /** Immutable purchase_items.id values detached from inventory (survives DB row reordering) */
+  free_input_item_ids?: string[];
+  /** Lowercased item names detached from inventory (fallback when line has no DB id) */
+  free_input_item_names?: string[];
 }
 
 export interface StoredPurchaseMetaEntry
@@ -164,6 +168,30 @@ export function decodePurchaseNotesWithMeta(rawNotes: unknown): {
         meta.free_input_indices = validIndices;
       }
     }
+    if (Array.isArray(parsed.fid)) {
+      const validIds = Array.from(
+        new Set(
+          parsed.fid
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim())
+        )
+      );
+      if (validIds.length > 0) {
+        meta.free_input_item_ids = validIds;
+      }
+    }
+    if (Array.isArray(parsed.fn)) {
+      const validNames = Array.from(
+        new Set(
+          parsed.fn
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim().toLowerCase())
+        )
+      );
+      if (validNames.length > 0) {
+        meta.free_input_item_names = validNames;
+      }
+    }
     return { cleanNotes: visiblePart || undefined, meta };
   } catch {
     return { cleanNotes: visiblePart || undefined, meta: null };
@@ -200,20 +228,38 @@ function extractCompactItemConversions(
   return result;
 }
 
-function extractFreeInputLineIndices(items?: PurchaseItemRecord[]): number[] {
-  if (!Array.isArray(items) || items.length === 0) return [];
+function extractFreeInputLineMeta(items?: PurchaseItemRecord[]): {
+  indices: number[];
+  ids: string[];
+  names: string[];
+} {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { indices: [], ids: [], names: [] };
+  }
   const indices: number[] = [];
+  const ids = new Set<string>();
+  const names = new Set<string>();
   items.forEach((item, idx) => {
     if (item.skip_inventory_sync && !item.inventory_item_id) {
       indices.push(idx);
+      if (item.id && item.id.trim()) {
+        ids.add(item.id.trim());
+      }
+      if (item.item_name && item.item_name.trim()) {
+        names.add(item.item_name.trim().toLowerCase());
+      }
     }
   });
-  return indices;
+  return {
+    indices,
+    ids: Array.from(ids),
+    names: Array.from(names),
+  };
 }
 
 /**
  * Preserves clean notes plus compact `[BFMETA:{...}]` ONLY when any purchase line
- * carries non-destructive stock/HPP unit conversion metadata or "Input Bebas" skip-sync flags,
+ * carries non-destructive stock/HPP unit conversion metadata or "Input Bebas" / deleted-inventory skip-sync flags,
  * so Supabase full-column writes retain them across reloads without touching original `purchase_items`.
  */
 export function encodePurchaseNotesPreservingConversions(
@@ -221,13 +267,20 @@ export function encodePurchaseNotesPreservingConversions(
 ): string {
   const cleanNotes = stripPurchaseNotesMeta(purchase.notes);
   const ic = extractCompactItemConversions(purchase.items);
-  const fi = extractFreeInputLineIndices(purchase.items);
-  if (ic.length === 0 && fi.length === 0) {
+  const freeMeta = extractFreeInputLineMeta(purchase.items);
+  if (
+    ic.length === 0 &&
+    freeMeta.indices.length === 0 &&
+    freeMeta.ids.length === 0 &&
+    freeMeta.names.length === 0
+  ) {
     return cleanNotes;
   }
   const compact: Record<string, unknown> = {};
   if (ic.length > 0) compact.ic = ic;
-  if (fi.length > 0) compact.fi = fi;
+  if (freeMeta.indices.length > 0) compact.fi = freeMeta.indices;
+  if (freeMeta.ids.length > 0) compact.fid = freeMeta.ids;
+  if (freeMeta.names.length > 0) compact.fn = freeMeta.names;
   const tag = `${BFMETA_MARKER}${JSON.stringify(compact)}]`;
   return cleanNotes ? `${cleanNotes}\n${tag}` : tag;
 }
@@ -264,8 +317,10 @@ export function encodePurchaseNotesWithMeta(
   if (purchase.settlement_notes?.trim()) compact.sn = purchase.settlement_notes.trim();
   const ic = extractCompactItemConversions(purchase.items);
   if (ic.length > 0) compact.ic = ic;
-  const fi = extractFreeInputLineIndices(purchase.items);
-  if (fi.length > 0) compact.fi = fi;
+  const freeMeta = extractFreeInputLineMeta(purchase.items);
+  if (freeMeta.indices.length > 0) compact.fi = freeMeta.indices;
+  if (freeMeta.ids.length > 0) compact.fid = freeMeta.ids;
+  if (freeMeta.names.length > 0) compact.fn = freeMeta.names;
 
   if (Object.keys(compact).length === 0) {
     return cleanNotes;
@@ -352,12 +407,24 @@ export function hydratePurchaseRowFromDb(
     (noteMeta?.item_conversions ?? []).map((entry) => [entry.i, entry])
   );
   const freeInputIdxSet = new Set<number>(noteMeta?.free_input_indices ?? []);
+  const freeInputIdSet = new Set<string>(noteMeta?.free_input_item_ids ?? []);
+  const freeInputNameSet = new Set<string>(noteMeta?.free_input_item_names ?? []);
+  const hasStableFreeInputKeys = freeInputIdSet.size > 0 || freeInputNameSet.size > 0;
   const hydratedItems: PurchaseItemRecord[] =
-    conversionByIdx.size === 0 && freeInputIdxSet.size === 0
+    conversionByIdx.size === 0 &&
+    freeInputIdxSet.size === 0 &&
+    freeInputIdSet.size === 0 &&
+    freeInputNameSet.size === 0
       ? items
       : items.map((item, idx) => {
           const conv = conversionByIdx.get(idx);
-          const isFreeInput = freeInputIdxSet.has(idx) && !item.inventory_item_id;
+          const itemIdKey = item.id?.trim() ?? '';
+          const itemNameKey = item.item_name.trim().toLowerCase();
+          const matchedFreeInput = hasStableFreeInputKeys
+            ? (itemIdKey !== '' && freeInputIdSet.has(itemIdKey)) ||
+              (itemNameKey !== '' && freeInputNameSet.has(itemNameKey))
+            : freeInputIdxSet.has(idx);
+          const isFreeInput = matchedFreeInput && !item.inventory_item_id;
           if (!conv && !isFreeInput) return item;
           return {
             ...item,
@@ -411,6 +478,32 @@ export function mergePurchaseWithLocalMeta(
     ? entry.payment_status ?? p.payment_status
     : p.payment_status ?? entry.payment_status;
 
+  const mergedItems = (() => {
+    if (!entry.items || entry.items.length === 0) return p.items;
+    if (!p.items || p.items.length === 0) return entry.items;
+    const dbDetachedIds = new Set(
+      p.items
+        .filter((it) => it.skip_inventory_sync && !it.inventory_item_id && it.id)
+        .map((it) => it.id!.trim())
+    );
+    const dbDetachedNames = new Set(
+      p.items
+        .filter((it) => it.skip_inventory_sync && !it.inventory_item_id && it.item_name)
+        .map((it) => it.item_name.trim().toLowerCase())
+    );
+    if (dbDetachedIds.size === 0 && dbDetachedNames.size === 0) {
+      return entry.items;
+    }
+    return entry.items.map((it) => {
+      const idMatch = Boolean(it.id && dbDetachedIds.has(it.id.trim()));
+      const nameMatch = dbDetachedNames.has(it.item_name.trim().toLowerCase());
+      if (idMatch || nameMatch) {
+        return { ...it, inventory_item_id: null, skip_inventory_sync: true };
+      }
+      return it;
+    });
+  })();
+
   return {
     ...p,
     purchase_channel: entry.purchase_channel ?? p.purchase_channel,
@@ -422,7 +515,7 @@ export function mergePurchaseWithLocalMeta(
     shipping_cost: entry.shipping_cost ?? p.shipping_cost,
     service_fee: entry.service_fee ?? p.service_fee,
     total_cost: entry.total_cost ?? p.total_cost,
-    items: entry.items && entry.items.length > 0 ? entry.items : p.items,
+    items: mergedItems,
     payee_type: preferLocalMeta ? entry.payee_type ?? p.payee_type : p.payee_type ?? entry.payee_type,
     payment_source: preferLocalMeta
       ? entry.payment_source ?? p.payment_source

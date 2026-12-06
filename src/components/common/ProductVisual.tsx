@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Coffee, Cookie, CupSoda, Utensils } from 'lucide-react';
 import type { MenuItem } from '../../types';
 
@@ -25,6 +25,11 @@ const TONE_MAP: Record<
 
 export function ProductVisual({ tone, name, imageUrl, size = 'md' }: ProductVisualProps) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [imageUrl]);
+
   const palette = TONE_MAP[tone] ?? TONE_MAP.latte;
   const dim = size === 'sm' ? 'h-10 w-10 rounded-xl' : 'h-24 w-24 rounded-full';
 

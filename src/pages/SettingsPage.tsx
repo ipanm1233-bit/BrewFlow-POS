@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { PrintableReceipt } from '../components/common/PrintableReceipt';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
@@ -25,6 +26,7 @@ import type {
   WhatsAppEventType,
 } from '../types';
 import { formatDateTime } from '../utils/format';
+import { compressImageFileToDataUrl } from '../utils/imageCompression';
 import {
   getCategoryTargetLabel,
   getFrequencyDescription,
@@ -62,6 +64,7 @@ export function SettingsPage() {
   const liveSupabaseEnabled = authMode === 'supabase';
 
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const logoDirtyRef = useRef(false);
 
   const [activeTab, setActiveTab] = useState<'store' | 'schedule' | 'whatsapp'>('store');
   const [deletingSchedule, setDeletingSchedule] = useState<{ id: string; title: string } | null>(
@@ -76,6 +79,7 @@ export function SettingsPage() {
     settings.customerServiceContact ?? ''
   );
   const [shopLogoUrl, setShopLogoUrl] = useState<string | null>(settings.shopLogoUrl ?? null);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [taxEnabled, setTaxEnabled] = useState(Boolean(settings.taxEnabled));
   const [taxPercent, setTaxPercent] = useState(String(settings.taxPercent ?? 10));
   const [taxLabel, setTaxLabel] = useState(settings.taxLabel ?? 'PB1 / Pajak Restoran');
@@ -117,6 +121,12 @@ export function SettingsPage() {
   const [sendingRecapWa, setSendingRecapWa] = useState(false);
 
   const [savedToast, setSavedToast] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!logoDirtyRef.current) {
+      setShopLogoUrl(settings.shopLogoUrl ?? null);
+    }
+  }, [settings.shopLogoUrl]);
 
   React.useEffect(() => {
     if (settings.whatsappOwnerPhone) {
@@ -204,30 +214,36 @@ export function SettingsPage() {
     window.setTimeout(() => setSavedToast(null), 5000);
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setLogoError('Logo harus berupa file gambar (PNG, JPG, SVG, WEBP).');
-      return;
+
+    setUploadingLogo(true);
+    try {
+      const compressedDataUrl = await compressImageFileToDataUrl(file, {
+        maxWidth: 400,
+        maxHeight: 400,
+        quality: 0.85,
+        preserveTransparency: true,
+      });
+      logoDirtyRef.current = true;
+      setShopLogoUrl(compressedDataUrl);
+      setLogoError(null);
+    } catch (err) {
+      setLogoError(
+        err instanceof Error
+          ? err.message
+          : 'Logo harus berupa file gambar (PNG, JPG, SVG, WEBP).'
+      );
+    } finally {
+      setUploadingLogo(false);
     }
-    if (file.size > 2 * 1024 * 1024) {
-      setLogoError('Ukuran file logo maksimal 2 MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setShopLogoUrl(reader.result);
-        setLogoError(null);
-      }
-    };
-    reader.readAsDataURL(file);
   };
 
   const handleSaveStoreAndReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateSettings(
+    const res = await updateSettings(
       {
         shopName: shopName.trim() || settings.shopName,
         address: address.trim(),
@@ -247,6 +263,13 @@ export function SettingsPage() {
       },
       liveSupabaseEnabled
     );
+    logoDirtyRef.current = false;
+    if (!res.ok) {
+      notifySaved(
+        `Pengaturan tersimpan lokal, tetapi gagal sinkron ke database: ${res.error || 'Coba ulangi.'}`
+      );
+      return;
+    }
     notifySaved(
       `Pengaturan toko, ${taxEnabled ? `pajak (${parsedTaxPercent}%)` : 'pajak nonaktif'}, logo, dan format struk berhasil disimpan.`
     );
@@ -343,11 +366,13 @@ export function SettingsPage() {
           <h1 className="text-xl font-semibold text-[#1A2E26]">Pengaturan Sistem</h1>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Tab Pengaturan"
-          className="inline-flex flex-wrap rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-1"
-        >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <ModuleRefreshButton />
+          <div
+            role="tablist"
+            aria-label="Tab Pengaturan"
+            className="inline-flex flex-wrap rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-1"
+          >
           <button
             type="button"
             role="tab"
@@ -396,6 +421,7 @@ export function SettingsPage() {
               </button>
             </>
           )}
+          </div>
         </div>
       </div>
 
@@ -438,7 +464,7 @@ export function SettingsPage() {
                 <div className="min-w-0 flex-1 space-y-2">
                   <p className="text-xs font-semibold text-[#1A2E26]">Logo Coffee Shop</p>
                   <p className="text-[11px] text-[#6B7280]">
-                    Format PNG/JPG/SVG (latar transparan disarankan), maksimal 2 MB.
+                    Format PNG/JPG/SVG/WEBP, maks. 10 MB (otomatis dikompresi).
                   </p>
                   {logoError && <p className="text-[11px] font-medium text-[#EF4444]">{logoError}</p>}
                   <div className="flex flex-wrap items-center gap-2">
@@ -452,16 +478,24 @@ export function SettingsPage() {
                     />
                     <button
                       type="button"
+                      disabled={uploadingLogo}
                       onClick={() => logoInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F5EE] px-3.5 py-1.5 text-xs font-semibold text-[#109A58] hover:bg-[#D5EFE2]"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F5EE] px-3.5 py-1.5 text-xs font-semibold text-[#109A58] hover:bg-[#D5EFE2] disabled:opacity-50"
                     >
                       <ImagePlus className="h-3.5 w-3.5" />
-                      <span>{shopLogoUrl ? 'Ganti Logo' : 'Upload Logo'}</span>
+                      <span>
+                        {uploadingLogo
+                          ? 'Memproses logo...'
+                          : shopLogoUrl
+                            ? 'Ganti Logo'
+                            : 'Upload Logo'}
+                      </span>
                     </button>
                     {shopLogoUrl && (
                       <button
                         type="button"
                         onClick={() => {
+                          logoDirtyRef.current = true;
                           setShopLogoUrl(null);
                           if (logoInputRef.current) logoInputRef.current.value = '';
                         }}

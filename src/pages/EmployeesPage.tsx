@@ -25,6 +25,7 @@ import { AccessDenied } from '../components/common/AccessDenied';
 import { ConfirmDialog, type ConfirmDialogVariant } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ModalPortal } from '../components/common/ModalPortal';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { EmployeeAllowancePanel } from '../components/employees/EmployeeAllowancePanel';
 import { EmployeeShiftingPanel } from '../components/employees/EmployeeShiftingPanel';
 import { useAuth } from '../context/AuthContext';
@@ -509,8 +510,8 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 p-4 lg:p-6">
-      <div>
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-xl font-semibold text-[#1A2E26]">
             {canManageEmployeeAccounts ? 'Karyawan & Hak Akses Role' : 'Shift & Jatah Karyawan'}
           </h1>
@@ -522,6 +523,7 @@ export function EmployeesPage({ onNavigate }: EmployeesPageProps) {
             {canManageEmployeeAccounts ? 'Khusus Owner' : 'Akses Head Barista'}
           </span>
         </div>
+        <ModuleRefreshButton />
       </div>
 
       {/* Dedicated left-anchored tab bar so tab buttons never shift position on click */}

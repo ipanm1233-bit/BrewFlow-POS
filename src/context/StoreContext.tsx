@@ -138,6 +138,7 @@ import {
   reversePurchaseFromInventory,
 } from '../utils/financeAuditLog';
 import {
+  detachDeletedInventoryFromPurchases,
   findUnlinkedInventoryPurchaseLines,
   reconcilePurchasesToInventory,
   type UnlinkedInventoryPurchaseSummary,
@@ -190,6 +191,7 @@ import {
   fetchActiveOpnameSchedulesFromSupabase,
   linkPurchaseItemsToInventoryInSupabase,
   mergeInventoryWithNewItems,
+  persistDetachedPurchaseNotesToSupabase,
   persistPurchaseToSupabase,
   persistStockOpnameToSupabase,
   persistStoreSettingsToSupabase,
@@ -270,6 +272,7 @@ import {
   persistMembershipProgramToSupabase,
   recordShiftCalibrationInSupabase,
   updateCustomerPointsInSupabase,
+  updatePettyCashConfirmationInSupabase,
   updateRestockRequestStatusInSupabase,
   upsertCashierShiftToSupabase,
   upsertEmployeeAllowanceQuotaToSupabase,
@@ -281,6 +284,8 @@ import {
   upsertVoucherToSupabase,
 } from '../services/supabaseHydrationService';
 import {
+  detectNewlyLowStockItems,
+  isInventoryLowStock,
   mergeIncomingOperationalNotifications,
   mergeIncomingRestockRequests,
   reconcileRemoteOperationalNotifications,
@@ -298,8 +303,11 @@ import {
   DEFAULT_WEEKLY_PETTY_CASH_BUDGET,
   calculateWeeklyPettyCashReport,
   generatePettyCashRefNumber,
+  getInitialPettyCashApprovalStatus,
   getPettyCashCategoryLabel,
   getWeekBounds,
+  mapPettyCashCategoryToExpenseCategory,
+  resolvePettyCashApprovalStatus,
 } from '../utils/pettyCash';
 import {
   DEFAULT_PERIODIC_RECAP_HOURS,
@@ -572,7 +580,10 @@ interface StoreContextValue {
   toggleStoreVideo: (videoId: string) => void;
   moveStoreVideo: (videoId: string, direction: 'up' | 'down') => void;
   addMenuItem: (input: MenuItemInput) => Promise<MenuItem>;
-  updateMenuItem: (menuId: string, patch: Partial<MenuItemInput>) => Promise<void>;
+  updateMenuItem: (
+    menuId: string,
+    patch: Partial<MenuItemInput>
+  ) => Promise<{ ok: boolean; error?: string }>;
   deleteMenuItem: (menuId: string, enableSupabaseSync?: boolean) => Promise<void>;
   toggleMenuAvailability: (menuId: string, enableSupabaseSync?: boolean) => void;
   updateMenuRecipes: (
@@ -592,11 +603,11 @@ interface StoreContextValue {
   updateInventoryItem: (
     itemId: string,
     patch: Partial<InventoryItemInput>
-  ) => Promise<void>;
+  ) => Promise<{ ok: boolean; error?: string }>;
   deleteInventoryItem: (
     itemId: string,
     enableSupabaseSync?: boolean
-  ) => Promise<{ affectedMenuCount: number }>;
+  ) => Promise<{ ok: boolean; affectedMenuCount: number; error?: string }>;
   updateAssetCondition: (
     itemId: string,
     condition: AssetCondition,
@@ -863,10 +874,17 @@ interface StoreContextValue {
     transactionId: string;
     actor: FinanceAuditActor;
   }) => { ok: boolean; error?: string };
+  confirmPettyCashTransaction: (input: {
+    transactionId: string;
+    decision: 'confirmed' | 'rejected';
+    note?: string;
+    actor: FinanceAuditActor;
+    enableSupabaseSync?: boolean;
+  }) => Promise<{ ok: boolean; error?: string; linkedPurchaseId?: string }>;
   updateSettings: (
     patch: Partial<StoreSettings>,
     enableSupabaseSync?: boolean
-  ) => Promise<void>;
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -996,6 +1014,7 @@ const VENDORS_STORAGE_KEY = 'brewflow_vendors_v1';
 const RESTOCK_REQUESTS_STORAGE_KEY = 'brewflow_restock_requests_v1';
 const OPS_NOTIFICATIONS_STORAGE_KEY = 'brewflow_ops_notifications_v1';
 const DISMISSED_AUTO_NOTIFS_STORAGE_KEY = 'brewflow_dismissed_auto_notifs_v1';
+const READ_AUTO_NOTIFS_STORAGE_KEY = 'brewflow_read_auto_notifs_v1';
 const EMPLOYEE_ALLOWANCES_STORAGE_KEY = 'brewflow_employee_allowances_v1';
 const EMPLOYEE_ALLOWANCE_QUOTAS_STORAGE_KEY = 'brewflow_employee_allowance_quotas_v1';
 const EMPLOYEE_SHIFT_SCHEDULES_STORAGE_KEY = 'brewflow_employee_shift_schedules_v1';
@@ -1342,7 +1361,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [customNotifications, setCustomNotifications] = useState<AppNotification[]>(
     loadInitialOpsNotifications
   );
-  const [readAutoNotifIds, setReadAutoNotifIds] = useState<Set<string>>(() => new Set());
+  const [readAutoNotifIds, setReadAutoNotifIds] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem(READ_AUTO_NOTIFS_STORAGE_KEY);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.map((id) => String(id))) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
   const [dismissedAutoNotifIds, setDismissedAutoNotifIds] = useState<Set<string>>(() => {
     try {
       const raw = window.localStorage.getItem(DISMISSED_AUTO_NOTIFS_STORAGE_KEY);
@@ -1433,6 +1461,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     try {
       window.localStorage.setItem(
         DISMISSED_AUTO_NOTIFS_STORAGE_KEY,
+        JSON.stringify(Array.from(next))
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const persistReadAutoNotifs = useCallback((next: Set<string>) => {
+    try {
+      window.localStorage.setItem(
+        READ_AUTO_NOTIFS_STORAGE_KEY,
         JSON.stringify(Array.from(next))
       );
     } catch {
@@ -1548,6 +1587,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const parsed = JSON.parse(event.newValue);
           if (Array.isArray(parsed)) {
             setDismissedAutoNotifIds(new Set(parsed.map((id) => String(id))));
+          }
+        } catch {
+          // Ignore malformed storage payload
+        }
+      }
+      if (event.key === READ_AUTO_NOTIFS_STORAGE_KEY && event.newValue) {
+        try {
+          const parsed = JSON.parse(event.newValue);
+          if (Array.isArray(parsed)) {
+            setReadAutoNotifIds(new Set(parsed.map((id) => String(id))));
           }
         } catch {
           // Ignore malformed storage payload
@@ -1833,34 +1882,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const updateVendor = useCallback(
     (vendorId: string, patch: Partial<Omit<VendorRecord, 'id' | 'created_at'>>) => {
-      let updatedTarget: VendorRecord | null = null;
+      const existing = vendors.find((v) => v.id === vendorId);
+      if (!existing) return;
+      const updatedTarget: VendorRecord = {
+        ...existing,
+        ...patch,
+        name: patch.name !== undefined ? patch.name.trim() : existing.name,
+        contact_person:
+          patch.contact_person !== undefined
+            ? patch.contact_person.trim()
+            : existing.contact_person,
+        phone: patch.phone !== undefined ? patch.phone.trim() : existing.phone,
+        supplied_items:
+          patch.supplied_items !== undefined
+            ? patch.supplied_items.map((s) => s.trim()).filter(Boolean)
+            : existing.supplied_items,
+      };
       setVendors((prev) => {
-        const next = prev.map((v) => {
-          if (v.id !== vendorId) return v;
-          updatedTarget = {
-            ...v,
-            ...patch,
-            name: patch.name !== undefined ? patch.name.trim() : v.name,
-            contact_person:
-              patch.contact_person !== undefined
-                ? patch.contact_person.trim()
-                : v.contact_person,
-            phone: patch.phone !== undefined ? patch.phone.trim() : v.phone,
-            supplied_items:
-              patch.supplied_items !== undefined
-                ? patch.supplied_items.map((s) => s.trim()).filter(Boolean)
-                : v.supplied_items,
-          };
-          return updatedTarget;
-        });
+        const next = prev.map((v) => (v.id === vendorId ? updatedTarget : v));
         persistVendors(next);
         return next;
       });
-      if (updatedTarget) {
-        void upsertVendorToSupabase(updatedTarget);
-      }
+      void upsertVendorToSupabase(updatedTarget);
     },
-    [persistVendors]
+    [vendors, persistVendors]
   );
 
   const deleteVendor = useCallback(
@@ -2112,8 +2157,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (notificationId: string) => {
       if (notificationId.startsWith('notif-opname-') || notificationId.startsWith('notif-stock-')) {
         setReadAutoNotifIds((prev) => {
+          if (prev.has(notificationId)) return prev;
           const next = new Set(prev);
           next.add(notificationId);
+          persistReadAutoNotifs(next);
           return next;
         });
         return;
@@ -2125,7 +2172,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
       void markOperationalNotificationReadInSupabase(notificationId);
     },
-    [persistOpsNotifications]
+    [persistOpsNotifications, persistReadAutoNotifs]
   );
 
   const markAllNotificationsRead = useCallback(
@@ -2134,6 +2181,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const next = new Set(prev);
         for (const sch of opnameSchedules) next.add(`notif-opname-${sch.id}`);
         for (const inv of inventory) next.add(`notif-stock-${inv.id}`);
+        persistReadAutoNotifs(next);
         return next;
       });
       setCustomNotifications((prev) => {
@@ -2144,7 +2192,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
     },
-    [inventory, opnameSchedules, persistOpsNotifications]
+    [inventory, opnameSchedules, persistOpsNotifications, persistReadAutoNotifs]
   );
 
   const deleteNotification = useCallback(
@@ -2189,12 +2237,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const lowStockItems = useMemo(
-    () =>
-      inventory.filter(
-        (item) => item.category_type !== 'asset' && item.current_stock <= item.min_stock_threshold
-      ),
+    () => inventory.filter((item) => isInventoryLowStock(item)),
     [inventory]
   );
+
+  // When a previously low/empty ingredient is restocked above threshold, reset its dismissed/read auto-alert
+  // so it can legitimately notify once if it runs out again in the future.
+  useEffect(() => {
+    const restockedIds = inventory
+      .filter((item) => !isInventoryLowStock(item))
+      .map((item) => `notif-stock-${item.id}`);
+    if (restockedIds.length === 0) return;
+
+    setDismissedAutoNotifIds((prev) => {
+      if (!restockedIds.some((id) => prev.has(id))) return prev;
+      const next = new Set(prev);
+      for (const id of restockedIds) next.delete(id);
+      persistDismissedAutoNotifs(next);
+      return next;
+    });
+
+    setReadAutoNotifIds((prev) => {
+      if (!restockedIds.some((id) => prev.has(id))) return prev;
+      const next = new Set(prev);
+      for (const id of restockedIds) next.delete(id);
+      persistReadAutoNotifs(next);
+      return next;
+    });
+  }, [inventory, persistDismissedAutoNotifs, persistReadAutoNotifs]);
 
   const dueOpnameSchedules = useMemo(
     () => opnameSchedules.filter((sch) => isOpnameScheduleDue(sch, watcherNow)),
@@ -2618,12 +2688,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const touchedIds = new Set(deductions.map((d) => d.inventoryItemId));
       const newlyLowStock =
         input.status === 'completed' && deductions.length > 0
-          ? stockCalc.updatedInventory.filter(
-              (inv) =>
-                touchedIds.has(inv.id) &&
-                inv.category_type !== 'asset' &&
-                inv.current_stock <= inv.min_stock_threshold
-            )
+          ? detectNewlyLowStockItems(inventory, stockCalc.updatedInventory, touchedIds)
           : [];
 
       const updatedCustomer: Customer | null =
@@ -3032,19 +3097,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [membershipProgram.limits, persistProgram]
   );
 
-  const adjustCustomerPoints = useCallback((customerId: string, delta: number) => {
-    let updatedTarget: Customer | null = null;
-    setCustomers((prev) =>
-      prev.map((c) => {
-        if (c.id !== customerId) return c;
-        updatedTarget = { ...c, points: Math.max(0, c.points + delta) };
-        return updatedTarget;
-      })
-    );
-    if (updatedTarget) {
+  const adjustCustomerPoints = useCallback(
+    (customerId: string, delta: number) => {
+      const existing = customers.find((c) => c.id === customerId);
+      if (!existing) return;
+      const updatedTarget: Customer = {
+        ...existing,
+        points: Math.max(0, existing.points + delta),
+      };
+      setCustomers((prev) => prev.map((c) => (c.id === customerId ? updatedTarget : c)));
       void updateCustomerPointsInSupabase(updatedTarget);
-    }
-  }, []);
+    },
+    [customers]
+  );
 
   const updateMembershipLimits = useCallback(
     (patch: Partial<RedemptionLimitConfig>) => {
@@ -3346,25 +3411,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const moveStoreVideo = useCallback(
     (videoId: string, direction: 'up' | 'down') => {
-      let reordered: StoreVideoItem[] = [];
-      setStoreVideos((prev) => {
-        const idx = prev.findIndex((v) => v.id === videoId);
-        if (idx < 0) return prev;
-        const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-        if (swapIdx < 0 || swapIdx >= prev.length) return prev;
-        const next = [...prev];
-        [next[idx], next[swapIdx]] = [next[swapIdx], next[idx]];
-        reordered = next;
-        persistVideos(next);
-        return next;
+      const idx = storeVideos.findIndex((v) => v.id === videoId);
+      if (idx < 0) return;
+      const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (swapIdx < 0 || swapIdx >= storeVideos.length) return;
+      const reordered = [...storeVideos];
+      [reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]];
+      setStoreVideos(reordered);
+      persistVideos(reordered);
+      reordered.forEach((v, orderIdx) => {
+        void upsertStoreVideoToSupabase(v, orderIdx);
       });
-      if (reordered.length > 0) {
-        reordered.forEach((v, idx) => {
-          void upsertStoreVideoToSupabase(v, idx);
-        });
-      }
     },
-    [persistVideos]
+    [storeVideos, persistVideos]
   );
 
   const addMenuItem = useCallback(async (input: MenuItemInput): Promise<MenuItem> => {
@@ -3407,8 +3466,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [categories]);
 
   const updateMenuItem = useCallback(
-    async (menuId: string, patch: Partial<MenuItemInput>): Promise<void> => {
-      let updatedMenu: MenuItem | null = null;
+    async (
+      menuId: string,
+      patch: Partial<MenuItemInput>
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const existing = menus.find((m) => m.id === menuId);
+      if (!existing) {
+        return { ok: false, error: 'Menu tidak ditemukan.' };
+      }
+
       const resolvedPatchCategoryId =
         patch.category_id !== undefined
           ? resolveMenuCategoryId(patch.category_id, categories)
@@ -3421,45 +3487,78 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               menu_id: menuId,
             }))
           : undefined;
-      setMenus((prev) =>
-        prev.map((m) => {
-          if (m.id !== menuId) return m;
-          const nextIsBundle = patch.is_bundle !== undefined ? patch.is_bundle : m.is_bundle;
-          const nextBundleItems =
-            patch.bundle_items !== undefined
-              ? nextIsBundle
-                ? patch.bundle_items
-                : undefined
-              : nextIsBundle
-                ? m.bundle_items
-                : undefined;
-          updatedMenu = {
-            ...m,
-            name: patch.name !== undefined ? patch.name.trim() : m.name,
-            category_id: resolvedPatchCategoryId ?? m.category_id,
-            selling_price: patch.selling_price ?? m.selling_price,
-            description:
-              patch.description !== undefined ? patch.description.trim() : m.description,
-            visual_tone: patch.visual_tone ?? m.visual_tone,
-            image_url: 'image_url' in patch ? patch.image_url : m.image_url,
-            is_available: patch.is_available ?? m.is_available,
-            recipes: normalizedRecipes !== undefined ? normalizedRecipes : m.recipes,
-            is_bundle: nextIsBundle,
-            bundle_items: nextBundleItems,
+
+      const nextIsBundle = patch.is_bundle !== undefined ? patch.is_bundle : existing.is_bundle;
+      const nextBundleItems =
+        patch.bundle_items !== undefined
+          ? nextIsBundle
+            ? patch.bundle_items
+            : undefined
+          : nextIsBundle
+            ? existing.bundle_items
+            : undefined;
+
+      const updatedMenu: MenuItem = {
+        ...existing,
+        name: patch.name !== undefined ? patch.name.trim() : existing.name,
+        category_id: resolvedPatchCategoryId ?? existing.category_id,
+        selling_price: patch.selling_price ?? existing.selling_price,
+        description:
+          patch.description !== undefined ? patch.description.trim() : existing.description,
+        visual_tone: patch.visual_tone ?? existing.visual_tone,
+        image_url: 'image_url' in patch ? patch.image_url : existing.image_url,
+        is_available: patch.is_available ?? existing.is_available,
+        recipes: normalizedRecipes !== undefined ? normalizedRecipes : existing.recipes,
+        is_bundle: nextIsBundle,
+        bundle_items: nextBundleItems,
+      };
+
+      saveBundleMetaEntry(menuId, updatedMenu.is_bundle, updatedMenu.bundle_items);
+      setMenus((prev) => prev.map((m) => (m.id === menuId ? updatedMenu : m)));
+
+      const enableSync = patch.enableSupabaseSync ?? false;
+      const sync = await upsertMenuItemToSupabase(updatedMenu, false, enableSync);
+      if (!sync.synced) {
+        return {
+          ok: false,
+          error: sync.error || 'Gagal menyimpan perubahan menu ke Supabase.',
+        };
+      }
+
+      const effectiveMenuId = sync.id || menuId;
+      if (sync.id && sync.id !== menuId) {
+        saveBundleMetaEntry(menuId, false, undefined);
+        saveBundleMetaEntry(sync.id, updatedMenu.is_bundle, updatedMenu.bundle_items);
+        setMenus((prev) =>
+          prev.map((m) =>
+            m.id === menuId
+              ? {
+                  ...updatedMenu,
+                  id: sync.id!,
+                  recipes: updatedMenu.recipes.map((r) => ({ ...r, menu_id: sync.id! })),
+                }
+              : m
+          )
+        );
+      }
+
+      if (normalizedRecipes !== undefined) {
+        const recipeSync = await syncMenuRecipesToSupabase(
+          effectiveMenuId,
+          normalizedRecipes.map((r) => ({ ...r, menu_id: effectiveMenuId })),
+          enableSync
+        );
+        if (!recipeSync.synced) {
+          return {
+            ok: false,
+            error: recipeSync.error || 'Menu tersimpan, tetapi resep HPP gagal disinkronkan.',
           };
-          saveBundleMetaEntry(menuId, updatedMenu.is_bundle, updatedMenu.bundle_items);
-          return updatedMenu;
-        })
-      );
-      if (updatedMenu) {
-        const enableSync = patch.enableSupabaseSync ?? false;
-        await upsertMenuItemToSupabase(updatedMenu, false, enableSync);
-        if (normalizedRecipes !== undefined) {
-          await syncMenuRecipesToSupabase(menuId, normalizedRecipes, enableSync);
         }
       }
+
+      return { ok: true };
     },
-    [categories]
+    [categories, menus]
   );
 
   const deleteMenuItem = useCallback(
@@ -3702,72 +3801,150 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateInventoryItem = useCallback(
-    async (itemId: string, patch: Partial<InventoryItemInput>): Promise<void> => {
-      const nowIso = new Date().toISOString();
-      let updatedItem: InventoryItem | null = null;
-      setInventory((prev) =>
-        prev.map((inv) => {
-          if (inv.id !== itemId) return inv;
-          const nextCategory = patch.category_type ?? inv.category_type;
-          updatedItem = {
-            ...inv,
-            name: patch.name !== undefined ? patch.name.trim() : inv.name,
-            sku: patch.sku !== undefined ? patch.sku.trim().toUpperCase() : inv.sku,
-            category_type: nextCategory,
-            expense_category:
-              patch.expense_category ??
-              inv.expense_category ??
-              getDefaultExpenseCategoryForInventory(nextCategory),
-            unit: patch.unit !== undefined ? patch.unit.trim() : inv.unit,
-            current_stock:
-              patch.current_stock !== undefined ? Number(patch.current_stock) : inv.current_stock,
-            min_stock_threshold:
-              nextCategory === 'asset'
-                ? 0
-                : patch.min_stock_threshold !== undefined
-                  ? Number(patch.min_stock_threshold)
-                  : inv.min_stock_threshold,
-            last_purchase_price:
-              patch.last_purchase_price !== undefined
-                ? Number(patch.last_purchase_price)
-                : inv.last_purchase_price,
-            asset_condition:
-              nextCategory === 'asset'
-                ? patch.asset_condition ?? inv.asset_condition ?? 'Baik'
-                : undefined,
-            updated_at: nowIso,
-          };
-          return updatedItem;
-        })
-      );
-      if (updatedItem) {
-        const sync = await upsertInventoryItemToSupabase(
-          updatedItem,
-          false,
-          patch.enableSupabaseSync ?? false
-        );
-        if (sync.synced && sync.id && sync.id !== itemId) {
-          setInventory((prev) =>
-            prev.map((inv) => (inv.id === itemId ? { ...inv, id: sync.id! } : inv))
-          );
-        }
+    async (
+      itemId: string,
+      patch: Partial<InventoryItemInput>
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const existing = inventory.find((inv) => inv.id === itemId);
+      if (!existing) {
+        return { ok: false, error: 'Item inventori tidak ditemukan.' };
       }
+
+      const nowIso = new Date().toISOString();
+      const nextCategory = patch.category_type ?? existing.category_type;
+      const updatedItem: InventoryItem = {
+        ...existing,
+        name: patch.name !== undefined ? patch.name.trim() : existing.name,
+        sku: patch.sku !== undefined ? patch.sku.trim().toUpperCase() : existing.sku,
+        category_type: nextCategory,
+        expense_category:
+          patch.expense_category ??
+          existing.expense_category ??
+          getDefaultExpenseCategoryForInventory(nextCategory),
+        unit: patch.unit !== undefined ? patch.unit.trim() : existing.unit,
+        current_stock:
+          patch.current_stock !== undefined
+            ? Number(patch.current_stock)
+            : existing.current_stock,
+        min_stock_threshold:
+          nextCategory === 'asset'
+            ? 0
+            : patch.min_stock_threshold !== undefined
+              ? Number(patch.min_stock_threshold)
+              : existing.min_stock_threshold,
+        last_purchase_price:
+          patch.last_purchase_price !== undefined
+            ? Number(patch.last_purchase_price)
+            : existing.last_purchase_price,
+        asset_condition:
+          nextCategory === 'asset'
+            ? patch.asset_condition ?? existing.asset_condition ?? 'Baik'
+            : undefined,
+        updated_at: nowIso,
+      };
+
+      setInventory((prev) => prev.map((inv) => (inv.id === itemId ? updatedItem : inv)));
+
+      const sync = await upsertInventoryItemToSupabase(
+        updatedItem,
+        false,
+        patch.enableSupabaseSync ?? false
+      );
+      if (!sync.synced) {
+        return {
+          ok: false,
+          error: sync.error || 'Gagal menyimpan perubahan inventori ke Supabase.',
+        };
+      }
+      if (sync.id && sync.id !== itemId) {
+        setInventory((prev) =>
+          prev.map((inv) => (inv.id === itemId ? { ...inv, id: sync.id! } : inv))
+        );
+      }
+      return { ok: true };
     },
-    []
+    [inventory]
   );
 
   const deleteInventoryItem = useCallback(
-    async (itemId: string, enableSupabaseSync = false): Promise<{ affectedMenuCount: number }> => {
-      const targetSku = inventory.find((i) => i.id === itemId)?.sku;
+    async (
+      itemId: string,
+      enableSupabaseSync = false
+    ): Promise<{ ok: boolean; affectedMenuCount: number; error?: string }> => {
+      const prevInventory = inventory;
+      const prevMenus = menus;
+      const prevPurchases = purchases;
+      const targetItem = inventory.find((i) => i.id === itemId);
       const result = removeInventoryAndPruneRecipes(inventory, menus, itemId);
+      const remainingInventoryIds = new Set(result.inventory.map((i) => i.id));
+      const detached = targetItem
+        ? detachDeletedInventoryFromPurchases(purchases, targetItem, remainingInventoryIds)
+        : { nextPurchases: purchases, modifiedPurchases: [] as PurchaseRecord[] };
+
+      const prevModifiedPurchases = detached.modifiedPurchases
+        .map((mod) => prevPurchases.find((p) => p.id === mod.id))
+        .filter((p): p is PurchaseRecord => Boolean(p));
+
+      const rollbackState = () => {
+        setInventory(prevInventory);
+        if (result.affectedMenuCount > 0) {
+          setMenus(prevMenus);
+        }
+        if (detached.modifiedPurchases.length > 0) {
+          setPurchases(prevPurchases);
+          for (const orig of prevModifiedPurchases) {
+            savePurchaseMetaEntry(orig);
+          }
+        }
+      };
+
       setInventory(result.inventory);
       if (result.affectedMenuCount > 0) {
         setMenus(result.menus);
       }
-      await deleteInventoryItemFromSupabase(itemId, enableSupabaseSync, targetSku);
-      return { affectedMenuCount: result.affectedMenuCount };
+      if (detached.modifiedPurchases.length > 0) {
+        setPurchases(detached.nextPurchases);
+        for (const mod of detached.modifiedPurchases) {
+          savePurchaseMetaEntry(mod);
+        }
+      }
+
+      if (enableSupabaseSync) {
+        if (detached.modifiedPurchases.length > 0) {
+          const detachSync = await persistDetachedPurchaseNotesToSupabase(
+            detached.modifiedPurchases,
+            enableSupabaseSync
+          );
+          if (!detachSync.synced) {
+            rollbackState();
+            return {
+              ok: false,
+              affectedMenuCount: 0,
+              error:
+                detachSync.error ||
+                'Gagal memperbarui penanda riwayat pembelian di Supabase sebelum menghapus item.',
+            };
+          }
+        }
+
+        const deleteSync = await deleteInventoryItemFromSupabase(
+          itemId,
+          enableSupabaseSync,
+          targetItem?.sku
+        );
+        if (!deleteSync.synced) {
+          rollbackState();
+          return {
+            ok: false,
+            affectedMenuCount: 0,
+            error: deleteSync.error || 'Gagal menghapus item inventori di Supabase.',
+          };
+        }
+      }
+
+      return { ok: true, affectedMenuCount: result.affectedMenuCount };
     },
-    [inventory, menus]
+    [inventory, menus, purchases]
   );
 
   const updateAssetCondition = useCallback(
@@ -5797,7 +5974,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (hydrated.inventory) setInventory(hydrated.inventory);
         if (hydrated.menus) setMenus(applyBundleMetaToMenus(hydrated.menus));
         if (hydrated.customers) setCustomers(hydrated.customers);
-        if (hydrated.orders) setOrders(hydrated.orders);
+        if (hydrated.orders) {
+          setOrders((prev) => {
+            const remoteOrders = hydrated.orders ?? [];
+            const remoteIds = new Set(remoteOrders.map((o) => o.id));
+            const remoteNumbers = new Set(remoteOrders.map((o) => o.order_number));
+            const unsyncedLocal = prev.filter(
+              (o) =>
+                (o.sync_status === 'pending_sync' || o.sync_status === 'local') &&
+                !remoteIds.has(o.id) &&
+                !remoteNumbers.has(o.order_number)
+            );
+            return unsyncedLocal.length > 0 ? [...unsyncedLocal, ...remoteOrders] : remoteOrders;
+          });
+        }
         if (hydrated.purchases) setPurchases(applyPurchaseMeta(hydrated.purchases));
         if (hydrated.opnameSchedules) setOpnameSchedules(hydrated.opnameSchedules);
         if (hydrated.opnameLogs) setOpnameLogs(hydrated.opnameLogs);
@@ -6506,7 +6696,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateSettings = useCallback(
-    async (patch: Partial<StoreSettings>, enableSupabaseSync = false): Promise<void> => {
+    async (
+      patch: Partial<StoreSettings>,
+      enableSupabaseSync = false
+    ): Promise<{ ok: boolean; error?: string }> => {
       const next: StoreSettings = { ...settings, ...patch };
       setSettings(next);
       try {
@@ -6514,7 +6707,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // Ignore quota errors (e.g. very large logo data URL)
       }
-      await persistStoreSettingsToSupabase(next, enableSupabaseSync);
+      const sync = await persistStoreSettingsToSupabase(next, enableSupabaseSync);
+      if (!sync.synced) {
+        return {
+          ok: false,
+          error: sync.error || 'Gagal menyimpan pengaturan toko ke Supabase.',
+        };
+      }
+      return { ok: true };
     },
     [settings]
   );
@@ -6672,21 +6872,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const toggleVoucherActive = useCallback(
     (voucherId: string) => {
-      let updatedVoucher: VoucherRecord | null = null;
+      const existing = vouchers.find((v) => v.id === voucherId);
+      if (!existing) return;
+      const updatedVoucher: VoucherRecord = { ...existing, is_active: !existing.is_active };
       setVouchers((prev) => {
-        const next = prev.map((v) => {
-          if (v.id !== voucherId) return v;
-          updatedVoucher = { ...v, is_active: !v.is_active };
-          return updatedVoucher;
-        });
+        const next = prev.map((v) => (v.id === voucherId ? updatedVoucher : v));
         persistVouchers(next);
         return next;
       });
-      if (updatedVoucher) {
-        void upsertVoucherToSupabase(updatedVoucher);
-      }
+      void upsertVoucherToSupabase(updatedVoucher);
     },
-    [persistVouchers]
+    [vouchers, persistVouchers]
   );
 
   const deleteVoucher = useCallback(
@@ -6964,6 +7160,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const txDate = input.transactionDate ? new Date(input.transactionDate) : new Date();
       const safeDate = Number.isNaN(txDate.getTime()) ? new Date() : txDate;
+      const initialApprovalStatus = getInitialPettyCashApprovalStatus(input.actor.role);
+      const nowIso = new Date().toISOString();
 
       const created: PettyCashTransaction = {
         id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -6979,6 +7177,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         recorded_by_role: input.actor.role,
         receipt_note: input.receiptNote?.trim() || undefined,
         notes: input.notes?.trim() || undefined,
+        finance_approval_status: initialApprovalStatus,
+        finance_confirmed_by_name: initialApprovalStatus === 'confirmed' ? input.actor.name : undefined,
+        finance_confirmed_at: initialApprovalStatus === 'confirmed' ? nowIso : undefined,
       };
 
       const nextList = [created, ...pettyCashTransactions].sort(
@@ -6997,6 +7198,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           });
         }
       });
+
+      // Notify Owner in Keuangan whenever Kasir / Barista / Manager inputs Petty Cash expense or top-up
+      if (initialApprovalStatus === 'pending') {
+        const typeText = created.entry_type === 'topup' ? 'Penambahan Saldo' : 'Pengeluaran';
+        pushOperationalNotification({
+          title: `Konfirmasi Petty Cash (${typeText}) · ${created.reference_number}`,
+          message: `${input.actor.name} mencatat ${typeText.toLowerCase()} "${created.title}" sebesar ${formatRupiah(amount)}. Buka menu Keuangan → Konfirmasi Petty Cash untuk verifikasi.`,
+          type: 'purchase',
+          targetPage: 'purchasing',
+          targetRoles: ['owner'],
+          senderName: input.actor.name,
+          senderRole: input.actor.role,
+        });
+      }
 
       // Alert Owner & Manager if weekly petty cash reaches >= 85% or exceeds budget
       if (created.entry_type === 'expense') {
@@ -7028,6 +7243,152 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pettyCashTransactions,
       pettyCashWeeklyBudgets,
       persistPettyCashTransactions,
+      pushOperationalNotification,
+    ]
+  );
+
+  const confirmPettyCashTransaction = useCallback(
+    async (input: {
+      transactionId: string;
+      decision: 'confirmed' | 'rejected';
+      note?: string;
+      actor: FinanceAuditActor;
+      enableSupabaseSync?: boolean;
+    }): Promise<{ ok: boolean; error?: string; linkedPurchaseId?: string }> => {
+      if (input.actor.role !== 'owner') {
+        return {
+          ok: false,
+          error: 'Hanya Owner yang dapat mengonfirmasi atau menolak pencatatan Petty Cash.',
+        };
+      }
+
+      const target = pettyCashTransactions.find((tx) => tx.id === input.transactionId);
+      if (!target) {
+        return { ok: false, error: 'Transaksi petty cash tidak ditemukan.' };
+      }
+
+      const currentStatus = resolvePettyCashApprovalStatus(target);
+      if (currentStatus === input.decision) {
+        return { ok: true, linkedPurchaseId: target.linked_finance_record_id };
+      }
+
+      const nowIso = new Date().toISOString();
+      let linkedPurchaseId = target.linked_finance_record_id;
+
+      // When Owner confirms a Petty Cash Expense, record it cleanly in Finance Expenses (non-inventory)
+      if (input.decision === 'confirmed' && target.entry_type === 'expense' && !linkedPurchaseId) {
+        const existingLinked = purchases.find(
+          (p) => p.invoice_number.trim().toLowerCase() === target.reference_number.trim().toLowerCase()
+        );
+        if (existingLinked) {
+          linkedPurchaseId = existingLinked.id;
+        } else {
+          const noteParts = [
+            `[Konfirmasi Petty Cash ${target.reference_number}]`,
+            `Kategori: ${getPettyCashCategoryLabel(target.category)}`,
+            `Dicatat oleh: ${target.recorded_by_name}`,
+            target.receipt_note ? `Nota: ${target.receipt_note}` : '',
+            target.notes ? target.notes : '',
+            input.note?.trim() ? `Catatan Owner: ${input.note.trim()}` : '',
+          ].filter(Boolean);
+
+          const createdPurchase = await createPurchase({
+            expense_category: mapPettyCashCategoryToExpenseCategory(target.category),
+            supplier_name: target.recipient || 'Petty Cash Operasional',
+            invoice_number: target.reference_number,
+            purchase_date: target.transaction_date,
+            payment_method: 'cash',
+            payee_type: 'individual',
+            payment_source: 'kas_cafe',
+            payment_term: 'cash_immediate',
+            payment_status: 'paid',
+            paid_at: nowIso,
+            paid_by_name: input.actor.name,
+            notes: noteParts.join(' · '),
+            purchased_by_id: target.recorded_by_id || input.actor.id,
+            purchased_by_name: target.recorded_by_name || input.actor.name,
+            items: [
+              {
+                inventory_item_id: null,
+                item_name: target.title,
+                unit: 'transaksi',
+                quantity: 1,
+                unit_price: target.amount,
+              },
+            ],
+            enableSupabaseSync: input.enableSupabaseSync ?? true,
+          });
+          linkedPurchaseId = createdPurchase.purchase.id;
+        }
+      }
+
+      const updatedTx: PettyCashTransaction = {
+        ...target,
+        finance_approval_status: input.decision,
+        finance_confirmed_by_name: input.actor.name,
+        finance_confirmed_at: nowIso,
+        finance_confirmation_note: input.note?.trim() || undefined,
+        linked_finance_record_id: linkedPurchaseId,
+      };
+
+      setPettyCashTransactions((prev) => {
+        const next = prev.map((tx) => (tx.id === target.id ? updatedTx : tx));
+        persistPettyCashTransactions(next);
+        return next;
+      });
+
+      const sync = await updatePettyCashConfirmationInSupabase(updatedTx);
+
+      const typeLabel = target.entry_type === 'topup' ? 'Penambahan Saldo Petty Cash' : 'Pengeluaran Petty Cash';
+      const decisionLabel = input.decision === 'confirmed' ? 'Dikonfirmasi' : 'Ditolak';
+      const logEntry = createFinanceActivityLogEntry({
+        action: 'edit',
+        targetType: target.entry_type === 'topup' ? 'income' : 'expense',
+        recordId: linkedPurchaseId || target.id,
+        referenceNumber: target.reference_number,
+        recordTitle: `${typeLabel} · ${target.title}`,
+        amountBefore: target.amount,
+        amountAfter: input.decision === 'confirmed' ? target.amount : 0,
+        summary: `${decisionLabel} oleh Owner (${input.actor.name})${
+          input.decision === 'confirmed' && target.entry_type === 'expense'
+            ? ' dan dicatat ke Pengeluaran Keuangan'
+            : input.decision === 'confirmed'
+              ? ' sebagai alokasi saldo kas kecil'
+              : ''
+        }${input.note?.trim() ? ` — ${input.note.trim()}` : ''}.`,
+        actor: input.actor,
+        createdAt: nowIso,
+      });
+      appendFinanceActivityLog(logEntry);
+
+      pushOperationalNotification({
+        title: `Petty Cash ${decisionLabel} · ${target.reference_number}`,
+        message: `${input.actor.name} (Owner) telah ${decisionLabel.toLowerCase()} ${typeLabel.toLowerCase()} "${target.title}" (${formatRupiah(target.amount)}).${
+          input.note?.trim() ? ` Catatan: ${input.note.trim()}` : ''
+        }`,
+        type: input.decision === 'confirmed' ? 'info' : 'owner_message',
+        targetPage: 'petty-cash',
+        targetRoles: ['cashier', 'head_barista', 'manager'],
+        senderName: input.actor.name,
+        senderRole: input.actor.role,
+      });
+
+      if (!sync.synced && sync.error) {
+        return {
+          ok: true,
+          linkedPurchaseId,
+          error: `Tersimpan lokal, namun sinkronisasi kolom konfirmasi Supabase belum lengkap (${sync.error}). Jalankan update SQL terbaru.`,
+        };
+      }
+
+      return { ok: true, linkedPurchaseId };
+    },
+    [
+      pettyCashTransactions,
+      purchases,
+      createPurchase,
+      persistPettyCashTransactions,
+      appendFinanceActivityLog,
       pushOperationalNotification,
     ]
   );
@@ -7197,6 +7558,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       updateEmployeeRole,
       setWeeklyPettyCashBudget,
       addPettyCashTransaction,
+      confirmPettyCashTransaction,
       deletePettyCashTransaction,
       updateSettings,
     }),
@@ -7331,6 +7693,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       updateEmployeeRole,
       setWeeklyPettyCashBudget,
       addPettyCashTransaction,
+      confirmPettyCashTransaction,
       deletePettyCashTransaction,
       updateSettings,
     ]

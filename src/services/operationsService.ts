@@ -12,6 +12,7 @@ import type {
 } from '../types';
 import type { SupabaseSyncStatus } from './posService';
 import {
+  decodePurchaseNotesWithMeta,
   encodePurchaseNotesPreservingConversions,
   encodePurchaseNotesWithMeta,
 } from '../utils/purchaseMetaSync';
@@ -284,7 +285,121 @@ export async function linkPurchaseItemsToInventoryInSupabase(
 }
 
 /**
- * Deletes an inventory item from Supabase `inventory_items`.
+ * Persists detached (`skip_inventory_sync: true`) purchase metadata into Supabase `purchases.notes`
+ * BEFORE deleting an inventory item, so historical purchases remain intact without resurrecting
+ * the deleted inventory item on page reload.
+ */
+export async function persistDetachedPurchaseNotesToSupabase(
+  modifiedPurchases: PurchaseRecord[],
+  enableSupabaseSync = false
+): Promise<SupabaseSyncStatus> {
+  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase || modifiedPurchases.length === 0) {
+    return { mode: enableSupabaseSync ? 'supabase' : 'local', synced: true };
+  }
+
+  try {
+    for (const purchase of modifiedPurchases) {
+      if (!isUuid(purchase.id)) continue;
+
+      const { data: existingRow, error: readErr } = await supabase
+        .from('purchases')
+        .select('notes')
+        .eq('id', purchase.id)
+        .maybeSingle();
+
+      if (readErr) {
+        return { mode: 'supabase', synced: false, error: readErr.message };
+      }
+      if (!existingRow) continue;
+
+      const { meta: existingMeta } = decodePurchaseNotesWithMeta(existingRow.notes);
+      const hasLegacyFallbackPaymentMeta = Boolean(
+        existingMeta &&
+          (existingMeta.payee_type ||
+            existingMeta.payment_source ||
+            existingMeta.payment_term ||
+            existingMeta.payment_status ||
+            existingMeta.due_date ||
+            existingMeta.paid_at ||
+            existingMeta.paid_by_name ||
+            existingMeta.settlement_payment_method ||
+            existingMeta.settlement_notes)
+      );
+
+      const nextNotes = hasLegacyFallbackPaymentMeta
+        ? encodePurchaseNotesWithMeta(purchase)
+        : encodePurchaseNotesPreservingConversions(purchase);
+
+      const { data: updatedRows, error: updateErr } = await supabase
+        .from('purchases')
+        .update({ notes: nextNotes })
+        .eq('id', purchase.id)
+        .select('id');
+
+      if (updateErr) {
+        return { mode: 'supabase', synced: false, error: updateErr.message };
+      }
+
+      if (!updatedRows || updatedRows.length === 0) {
+        const { data: stillExists, error: verifyErr } = await supabase
+          .from('purchases')
+          .select('id')
+          .eq('id', purchase.id)
+          .maybeSingle();
+        if (verifyErr) {
+          return { mode: 'supabase', synced: false, error: verifyErr.message };
+        }
+        if (stillExists?.id) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error:
+              'Gagal memperbarui penanda pembelian di Supabase (periksa hak akses Owner/Manager atau kebijakan RLS).',
+          };
+        }
+      }
+    }
+
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan pelepasan tautan pembelian ke Supabase.',
+    };
+  }
+}
+
+export function isInventoryForeignKeyError(message: string | null | undefined, code?: string): boolean {
+  if (code === '23503') return true;
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return lower.includes('foreign key constraint') || lower.includes('23503');
+}
+
+export function formatInventoryDeleteErrorMessage(message: string | null | undefined, code?: string): string {
+  if (isInventoryForeignKeyError(message, code)) {
+    return 'Item pernah tercatat di riwayat Stock Opname / Pembelian sehingga masih terkunci oleh constraint database lama. Jalankan SQL perbaikan relasi inventori di Supabase SQL Editor lalu coba hapus kembali.';
+  }
+  return message || 'Gagal menghapus item inventori di Supabase.';
+}
+
+async function detachInventoryReferencesInSupabase(targetId: string): Promise<void> {
+  if (!supabase || !isUuid(targetId)) return;
+  await Promise.allSettled([
+    supabase.from('menu_recipes').delete().eq('inventory_item_id', targetId),
+    supabase.from('stock_opname_details').update({ inventory_item_id: null }).eq('inventory_item_id', targetId),
+    supabase.from('purchase_items').update({ inventory_item_id: null }).eq('inventory_item_id', targetId),
+    supabase.from('restock_requests').update({ inventory_item_id: null }).eq('inventory_item_id', targetId),
+  ]);
+}
+
+/**
+ * Deletes an inventory item from Supabase `inventory_items` and verifies the row was actually removed
+ * (catching silent 0-row RLS rejections and retrying once after detaching child references on FK errors).
  */
 export async function deleteInventoryItemFromSupabase(
   itemId: string,
@@ -296,16 +411,69 @@ export async function deleteInventoryItemFromSupabase(
   }
 
   try {
-    if (isUuid(itemId)) {
-      const { error } = await supabase.from('inventory_items').delete().eq('id', itemId);
-      if (error) return { mode: 'supabase', synced: false, error: error.message };
+    let resolvedId: string | null = isUuid(itemId) ? itemId : null;
+    if (!resolvedId && skuFallback) {
+      const { data: foundBySku, error: findErr } = await supabase
+        .from('inventory_items')
+        .select('id')
+        .eq('sku', skuFallback)
+        .maybeSingle();
+      if (findErr) {
+        return { mode: 'supabase', synced: false, error: findErr.message };
+      }
+      if (!foundBySku?.id) {
+        return { mode: 'supabase', synced: true };
+      }
+      resolvedId = String(foundBySku.id);
+    }
+
+    if (!resolvedId) {
       return { mode: 'supabase', synced: true };
     }
-    if (skuFallback) {
-      const { error } = await supabase.from('inventory_items').delete().eq('sku', skuFallback);
-      if (error) return { mode: 'supabase', synced: false, error: error.message };
+
+    let { data, error } = await supabase
+      .from('inventory_items')
+      .delete()
+      .eq('id', resolvedId)
+      .select('id');
+
+    if (error && isInventoryForeignKeyError(error.message, error.code)) {
+      await detachInventoryReferencesInSupabase(resolvedId);
+      const retry = await supabase
+        .from('inventory_items')
+        .delete()
+        .eq('id', resolvedId)
+        .select('id');
+      data = retry.data;
+      error = retry.error;
     }
-    return { mode: 'supabase', synced: true };
+
+    if (error) {
+      return {
+        mode: 'supabase',
+        synced: false,
+        error: formatInventoryDeleteErrorMessage(error.message, error.code),
+      };
+    }
+
+    if (!data || data.length === 0) {
+      const { data: stillExists, error: verifyErr } = await supabase
+        .from('inventory_items')
+        .select('id')
+        .eq('id', resolvedId)
+        .maybeSingle();
+      if (verifyErr) return { mode: 'supabase', synced: false, error: verifyErr.message };
+      if (stillExists?.id) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Item tidak terhapus di Supabase (periksa hak akses Owner/Manager atau kebijakan RLS).',
+        };
+      }
+    }
+
+    return { mode: 'supabase', synced: true, id: resolvedId };
   } catch (err) {
     return {
       mode: 'supabase',

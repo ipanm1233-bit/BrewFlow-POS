@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { AppNotification, RestockRequestRecord } from '../types';
+import type { AppNotification, InventoryItem, RestockRequestRecord } from '../types';
 import {
   buildVendorOrderMessage,
   buildVendorWhatsAppUrl,
   countUnreadForRole,
+  detectNewlyLowStockItems,
+  isAutoSynthesizedNotificationId,
+  isInventoryLowStock,
   isNotificationVisibleForRole,
   mergeIncomingOperationalNotifications,
   mergeIncomingRestockRequests,
@@ -358,3 +361,119 @@ test('reconcileRemoteRestockRequests propagates remote deletions and suppresses 
   const emptied = reconcileRemoteRestockRequests([reqA, reqB], []);
   assert.equal(emptied.length, 0);
 });
+
+test('shouldAlertDeviceForNotification never fires live toast/push for auto-synthesized stock/opname IDs', () => {
+  assert.equal(isAutoSynthesizedNotificationId('notif-stock-inv-1'), true);
+  assert.equal(isAutoSynthesizedNotificationId('notif-opname-sch-1'), true);
+  assert.equal(isAutoSynthesizedNotificationId('ops-notif-123'), false);
+
+  const autoStockNotif: AppNotification = {
+    id: 'notif-stock-550e8400-e29b-41d4-a716-446655440099',
+    type: 'low_stock',
+    title: 'Stok Habis: Susu Fresh Milk',
+    message: 'Susu Fresh Milk HABIS (0 ml).',
+    targetPage: 'inventory',
+    targetRoles: ['owner', 'manager', 'cashier'],
+    timestamp: 'Otomatis',
+    unread: true,
+  };
+
+  assert.equal(
+    shouldAlertDeviceForNotification({
+      notification: autoStockNotif,
+      activeUserRole: 'owner',
+      activeUserName: 'Neny Andrika',
+      seenIds: new Set(),
+    }),
+    false
+  );
+});
+
+test('isInventoryLowStock ignores assets and unconfigured operational items while flagging low/depleted consumables', () => {
+  const base: InventoryItem = {
+    id: 'inv-1',
+    name: 'Susu Fresh Milk',
+    sku: 'RM-01',
+    category_type: 'raw_material',
+    unit: 'ml',
+    current_stock: 0,
+    min_stock_threshold: 1000,
+    last_purchase_price: 25,
+    updated_at: '2026-12-01T00:00:00.000Z',
+  };
+
+  assert.equal(isInventoryLowStock(base), true);
+  assert.equal(isInventoryLowStock({ ...base, current_stock: 2500 }), false);
+  assert.equal(isInventoryLowStock({ ...base, category_type: 'asset', current_stock: 0, min_stock_threshold: 0 }), false);
+  assert.equal(
+    isInventoryLowStock({ ...base, category_type: 'operational', current_stock: 0, min_stock_threshold: 0 }),
+    false
+  );
+  assert.equal(
+    isInventoryLowStock({ ...base, category_type: 'operational', current_stock: 1, min_stock_threshold: 2 }),
+    true
+  );
+});
+
+test('detectNewlyLowStockItems fires only on transition to low/zero stock and suppresses repeat alerts', () => {
+  const milkOk: InventoryItem = {
+    id: 'inv-milk',
+    name: 'Susu Fresh Milk',
+    sku: 'RM-MILK',
+    category_type: 'raw_material',
+    unit: 'ml',
+    current_stock: 1200,
+    min_stock_threshold: 1000,
+    last_purchase_price: 20,
+    updated_at: '2026-12-01T00:00:00.000Z',
+  };
+  const syrupAlreadyLow: InventoryItem = {
+    id: 'inv-syrup',
+    name: 'Sirup Gula Aren',
+    sku: 'RM-SYRUP',
+    category_type: 'raw_material',
+    unit: 'ml',
+    current_stock: 300,
+    min_stock_threshold: 500,
+    last_purchase_price: 40,
+    updated_at: '2026-12-01T00:00:00.000Z',
+  };
+  const cupAlreadyZero: InventoryItem = {
+    id: 'inv-cup',
+    name: 'Cup 16oz',
+    sku: 'PK-CUP',
+    category_type: 'packaging',
+    unit: 'pcs',
+    current_stock: 0,
+    min_stock_threshold: 50,
+    last_purchase_price: 500,
+    updated_at: '2026-12-01T00:00:00.000Z',
+  };
+
+  // Milk crosses 1200 -> 900 (newly low: YES); Syrup stays low 300 -> 250 (NO); Cup stays 0 -> 0 (NO)
+  const firstDrop = detectNewlyLowStockItems(
+    [milkOk, syrupAlreadyLow, cupAlreadyZero],
+    [
+      { ...milkOk, current_stock: 900 },
+      { ...syrupAlreadyLow, current_stock: 250 },
+      { ...cupAlreadyZero, current_stock: 0 },
+    ],
+    new Set(['inv-milk', 'inv-syrup', 'inv-cup'])
+  );
+  assert.deepEqual(
+    firstDrop.map((i) => i.id),
+    ['inv-milk']
+  );
+
+  // Syrup drops from 250 -> 0 (newly depleted: YES)
+  const hitZero = detectNewlyLowStockItems(
+    [{ ...syrupAlreadyLow, current_stock: 250 }],
+    [{ ...syrupAlreadyLow, current_stock: 0 }],
+    new Set(['inv-syrup'])
+  );
+  assert.deepEqual(
+    hitZero.map((i) => i.id),
+    ['inv-syrup']
+  );
+});
+

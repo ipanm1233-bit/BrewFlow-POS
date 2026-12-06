@@ -15,6 +15,7 @@ import {
 import { AccessDenied } from '../components/common/AccessDenied';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { ProductVisual } from '../components/common/ProductVisual';
 import { MenuFormModal } from '../components/menu/MenuFormModal';
@@ -171,11 +172,15 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
       return;
     }
     setSavingTabPrice(true);
-    await updateMenuItem(selectedMenu.id, {
+    const res = await updateMenuItem(selectedMenu.id, {
       selling_price: nextPrice,
       enableSupabaseSync: liveSupabaseEnabled,
     });
     setSavingTabPrice(false);
+    if (!res.ok) {
+      setRecipeError(res.error || 'Gagal menyimpan harga jual ke database.');
+      return;
+    }
     setRecipeError(null);
     showFeedback(
       `Harga jual "${selectedMenu.name}" diperbarui menjadi ${formatRupiah(nextPrice)}.`
@@ -289,6 +294,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <ModuleRefreshButton />
           {isOwnerHppAuthorized && (
             <div
               role="tablist"
@@ -1143,11 +1149,17 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
           if (!pendingMenuEdit) return;
           setConfirmMenuBusy(true);
           try {
-            await updateMenuItem(pendingMenuEdit.id, {
+            const res = await updateMenuItem(pendingMenuEdit.id, {
               ...pendingMenuEdit.data,
               enableSupabaseSync: liveSupabaseEnabled,
             });
-            showFeedback(`Menu "${pendingMenuEdit.data.name}" berhasil diperbarui.`);
+            if (!res.ok) {
+              showFeedback(
+                `Perubahan lokal tersimpan, tetapi gagal sinkron ke database: ${res.error || 'Coba ulangi.'}`
+              );
+            } else {
+              showFeedback(`Menu "${pendingMenuEdit.data.name}" berhasil diperbarui.`);
+            }
             setPendingMenuEdit(null);
           } finally {
             setConfirmMenuBusy(false);

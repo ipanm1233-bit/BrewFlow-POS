@@ -46,6 +46,7 @@ export function NotificationWatcher() {
     dueOpnameSchedules,
     lowStockItems,
     isLocallyDispatchedNotification,
+    markNotificationRead,
     refreshOpnameWatcher,
     sendWhatsAppMessage,
     lastPeriodicRecapAt,
@@ -398,7 +399,10 @@ export function NotificationWatcher() {
           </div>
           <button
             type="button"
-            onClick={() => setLiveToast(null)}
+            onClick={() => {
+              markNotificationRead(liveToast.id);
+              setLiveToast(null);
+            }}
             aria-label="Tutup notifikasi cepat"
             className="rounded-lg p-1 text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]"
           >

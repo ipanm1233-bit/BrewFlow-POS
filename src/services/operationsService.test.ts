@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   applyPurchaseToInventory,
   buildStoreSettingsSupabasePayload,
+  formatInventoryDeleteErrorMessage,
   getInventoryStockStatus,
+  isInventoryForeignKeyError,
   mergeInventoryWithNewItems,
   persistStockOpnameToSupabase,
   removeInventoryAndPruneRecipes,
@@ -305,6 +307,22 @@ test('applyPurchaseToInventory preserves ml/gr HPP price when unconverted pcs/pa
   const after = applyPurchaseToInventory(seedInventory, unconvertedMilkLine, '2026-11-26T11:00:00Z');
   const milk = after.find((i) => i.id === 'inv-milk');
   assert.equal(milk?.last_purchase_price, 22); // Must NOT become 20000 Rp/ml!
+});
+
+test('isInventoryForeignKeyError and formatInventoryDeleteErrorMessage detect stock_opname_details FK violations cleanly', () => {
+  const rawPgError =
+    'update or delete on table "inventory_items" violates foreign key constraint "stock_opname_details_inventory_item_id_fkey" on table "stock_opname_details"';
+  assert.equal(isInventoryForeignKeyError(rawPgError), true);
+  assert.equal(isInventoryForeignKeyError('Some other error', '23503'), true);
+  assert.equal(isInventoryForeignKeyError('permission denied', '42501'), false);
+
+  const formatted = formatInventoryDeleteErrorMessage(rawPgError, '23503');
+  assert.match(formatted, /Stock Opname/i);
+  assert.match(formatted, /Supabase SQL Editor/i);
+  assert.equal(
+    formatInventoryDeleteErrorMessage('network timeout', '500'),
+    'network timeout'
+  );
 });
 
 

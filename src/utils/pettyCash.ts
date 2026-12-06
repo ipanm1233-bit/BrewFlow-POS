@@ -1,5 +1,7 @@
 import type {
+  ExpenseCategoryId,
   PettyCashCategoryId,
+  PettyCashFinanceApprovalStatus,
   PettyCashTransaction,
   PettyCashWeeklyBudget,
   UserRole,
@@ -80,6 +82,105 @@ export function getPettyCashCategory(id?: PettyCashCategoryId): PettyCashCategor
 
 export function getPettyCashCategoryLabel(id?: PettyCashCategoryId): string {
   return getPettyCashCategory(id).label;
+}
+
+export function resolvePettyCashApprovalStatus(
+  tx: Pick<PettyCashTransaction, 'finance_approval_status'>
+): PettyCashFinanceApprovalStatus {
+  if (
+    tx.finance_approval_status === 'pending' ||
+    tx.finance_approval_status === 'confirmed' ||
+    tx.finance_approval_status === 'rejected'
+  ) {
+    return tx.finance_approval_status;
+  }
+  return 'confirmed';
+}
+
+export function getInitialPettyCashApprovalStatus(role: UserRole): PettyCashFinanceApprovalStatus {
+  return role === 'owner' ? 'confirmed' : 'pending';
+}
+
+export function mapPettyCashCategoryToExpenseCategory(
+  category: PettyCashCategoryId
+): ExpenseCategoryId {
+  switch (category) {
+    case 'es_batu_air':
+    case 'bahan_darurat':
+      return 'pembelian_bahan_baku';
+    case 'kebersihan_operasional':
+      return 'gas_kebersihan';
+    case 'utilitas_darurat':
+      return 'listrik_air_internet';
+    case 'atk_perlengkapan':
+      return 'kemasan_perlengkapan';
+    case 'transport_parkir_kurir':
+    case 'lainnya':
+    default:
+      return 'biaya_lain_lain';
+  }
+}
+
+export interface PettyCashApprovalSummary {
+  pendingCount: number;
+  pendingExpenseCount: number;
+  pendingTopUpCount: number;
+  pendingExpenseTotal: number;
+  pendingTopUpTotal: number;
+  confirmedCount: number;
+  confirmedExpenseTotal: number;
+  confirmedTopUpTotal: number;
+  rejectedCount: number;
+}
+
+export function summarizePettyCashApprovals(
+  transactions: PettyCashTransaction[]
+): PettyCashApprovalSummary {
+  let pendingCount = 0;
+  let pendingExpenseCount = 0;
+  let pendingTopUpCount = 0;
+  let pendingExpenseTotal = 0;
+  let pendingTopUpTotal = 0;
+  let confirmedCount = 0;
+  let confirmedExpenseTotal = 0;
+  let confirmedTopUpTotal = 0;
+  let rejectedCount = 0;
+
+  for (const tx of transactions) {
+    const status = resolvePettyCashApprovalStatus(tx);
+    const amt = Math.max(0, Math.round(Number(tx.amount) || 0));
+    if (status === 'pending') {
+      pendingCount += 1;
+      if (tx.entry_type === 'topup') {
+        pendingTopUpCount += 1;
+        pendingTopUpTotal += amt;
+      } else {
+        pendingExpenseCount += 1;
+        pendingExpenseTotal += amt;
+      }
+    } else if (status === 'confirmed') {
+      confirmedCount += 1;
+      if (tx.entry_type === 'topup') {
+        confirmedTopUpTotal += amt;
+      } else {
+        confirmedExpenseTotal += amt;
+      }
+    } else {
+      rejectedCount += 1;
+    }
+  }
+
+  return {
+    pendingCount,
+    pendingExpenseCount,
+    pendingTopUpCount,
+    pendingExpenseTotal,
+    pendingTopUpTotal,
+    confirmedCount,
+    confirmedExpenseTotal,
+    confirmedTopUpTotal,
+    rejectedCount,
+  };
 }
 
 /**
@@ -287,6 +388,7 @@ export function calculateWeeklyPettyCashReport(params: {
   const cashierMap = new Map<string, PettyCashCashierSummary>();
 
   for (const tx of weekTransactions) {
+    if (resolvePettyCashApprovalStatus(tx) === 'rejected') continue;
     const amt = Math.max(0, Math.round(Number(tx.amount) || 0));
     const ymd = extractTransactionYmd(tx.transaction_date);
     const dayBucket = dailyMap.get(ymd);
@@ -518,6 +620,7 @@ export function calculateMonthlyPettyCashSummary(params: {
     let sliceExpenseCount = 0;
 
     for (const tx of sliceTxs) {
+      if (resolvePettyCashApprovalStatus(tx) === 'rejected') continue;
       const amt = Math.max(0, Math.round(Number(tx.amount) || 0));
       if (tx.entry_type === 'topup') {
         sliceTopUp += amt;

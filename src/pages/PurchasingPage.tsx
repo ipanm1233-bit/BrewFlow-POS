@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
+  Banknote,
   BellRing,
   Building2,
   CalendarClock,
@@ -31,12 +32,14 @@ import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ExcelImportModal } from '../components/common/ExcelImportModal';
 import { ModalPortal } from '../components/common/ModalPortal';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { OwnerMonthlyReportModal } from '../components/dashboard/OwnerMonthlyReportModal';
 import { FinanceActivityLogSection } from '../components/finance/FinanceActivityLogSection';
 import { FinanceDashboardSection } from '../components/finance/FinanceDashboardSection';
 import { EditPurchaseModal } from '../components/finance/FinanceEditModals';
 import { FinanceIncomeSection } from '../components/finance/FinanceIncomeSection';
+import { FinancePettyCashConfirmationSection } from '../components/finance/FinancePettyCashConfirmationSection';
 import { PurchaseUnitConversionModal } from '../components/finance/PurchaseUnitConversionModal';
 import { TempoSettlementModal } from '../components/finance/TempoSettlementModal';
 import { useAuth } from '../context/AuthContext';
@@ -108,6 +111,7 @@ import {
   scanPurchasesForUnitConversion,
 } from '../utils/purchaseUnitConversion';
 import { SearchableSelect } from '../components/common/SearchableSelect';
+import { summarizePettyCashApprovals } from '../utils/pettyCash';
 
 const OTHER_INVENTORY_VALUE = '__other__';
 
@@ -172,6 +176,8 @@ export function PurchasingPage() {
     employees,
     financeIncomes,
     financeActivityLogs,
+    pettyCashTransactions,
+    confirmPettyCashTransaction,
     employeeAllowances,
     vendors,
     restockRequests,
@@ -217,8 +223,12 @@ export function PurchasingPage() {
     [user]
   );
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'income' | 'purchasing' | 'activity'>(
-    'dashboard'
+  const [activeTab, setActiveTab] = useState<
+    'dashboard' | 'income' | 'purchasing' | 'petty_cash' | 'activity'
+  >('dashboard');
+  const pettyCashApprovalSummary = useMemo(
+    () => summarizePettyCashApprovals(pettyCashTransactions),
+    [pettyCashTransactions]
   );
   const [financePeriodPreset, setFinancePeriodPreset] = useState<FinancePeriodPreset>('month');
   const [financeCustomMonth, setFinanceCustomMonth] = useState<string>(() => {
@@ -1068,6 +1078,7 @@ export function PurchasingPage() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          <ModuleRefreshButton />
           {(user?.role === 'owner' || user?.role === 'manager') && (
             <button
               type="button"
@@ -1213,6 +1224,27 @@ export function PurchasingPage() {
           </div>
         )}
 
+      {isOwner && pettyCashApprovalSummary.pendingCount > 0 && activeTab !== 'petty_cash' && (
+        <div
+          data-testid="finance-pending-petty-cash-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-4 py-3"
+        >
+          <p className="min-w-0 flex-1 text-xs font-semibold text-[#92400E]">
+            {pettyCashApprovalSummary.pendingCount} pencatatan Petty Cash dari Kasir / Barista
+            menunggu konfirmasi Owner.
+          </p>
+          <button
+            type="button"
+            data-testid="finance-open-pending-petty-cash-btn"
+            onClick={() => setActiveTab('petty_cash')}
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#D97706] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#B45309] whitespace-nowrap"
+          >
+            <Banknote className="h-3.5 w-3.5" />
+            <span>Konfirmasi Sekarang</span>
+          </button>
+        </div>
+      )}
+
       {/* Finance Hub Navigation Tabs */}
       <div
         role="tablist"
@@ -1277,6 +1309,35 @@ export function PurchasingPage() {
             </span>
           )}
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'petty_cash'}
+          data-testid="finance-tab-petty-cash"
+          onClick={() => setActiveTab('petty_cash')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+            activeTab === 'petty_cash'
+              ? 'bg-[#109A58] text-white shadow-xs'
+              : 'text-[#6B7280] hover:bg-[#F4F6F5] hover:text-[#1A2E26]'
+          }`}
+        >
+          <Banknote className="h-4 w-4" />
+          <span>Konfirmasi Petty Cash</span>
+          {pettyCashApprovalSummary.pendingCount > 0 && (
+            <span
+              data-testid="finance-tab-petty-cash-badge"
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
+                activeTab === 'petty_cash'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-[#FEF3C7] text-[#B45309]'
+              }`}
+            >
+              {pettyCashApprovalSummary.pendingCount}
+            </span>
+          )}
+        </button>
+
         <button
           type="button"
           role="tab"
@@ -1349,6 +1410,20 @@ export function PurchasingPage() {
           onAddIncome={addFinanceIncome}
           onUpdateIncome={updateFinanceIncome}
           onDeleteIncome={deleteFinanceIncome}
+        />
+      )}
+
+      {activeTab === 'petty_cash' && (
+        <FinancePettyCashConfirmationSection
+          transactions={pettyCashTransactions}
+          isOwner={isOwner}
+          actor={auditActor}
+          liveSupabaseEnabled={liveSupabaseEnabled}
+          onConfirmDecision={confirmPettyCashTransaction}
+          onFeedback={(msg) => {
+            setSavedMsg(msg);
+            window.setTimeout(() => setSavedMsg(null), 7000);
+          }}
         />
       )}
 

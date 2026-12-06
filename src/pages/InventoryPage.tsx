@@ -15,6 +15,7 @@ import {
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ModalPortal } from '../components/common/ModalPortal';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { InventoryItemModal } from '../components/inventory/InventoryItemModal';
 import { useAuth } from '../context/AuthContext';
@@ -222,18 +223,30 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deletingItem) return;
+    if (!deletingItem || confirmBusy) return;
     const itemName = deletingItem.name;
-    const { affectedMenuCount } = await deleteInventoryItem(
-      deletingItem.id,
-      liveSupabaseEnabled
-    );
-    setDeletingItem(null);
-    showFeedback(
-      affectedMenuCount > 0
-        ? `Item "${itemName}" dihapus & dilepas dari ${affectedMenuCount} resep menu.`
-        : `Item "${itemName}" berhasil dihapus dari inventori.`
-    );
+    setConfirmBusy(true);
+    try {
+      const { ok, affectedMenuCount, error } = await deleteInventoryItem(
+        deletingItem.id,
+        liveSupabaseEnabled
+      );
+      setDeletingItem(null);
+      if (!ok) {
+        showFeedback(
+          `Gagal menghapus "${itemName}": ${error || 'Tidak dapat menghapus dari database.'}`,
+          'error'
+        );
+        return;
+      }
+      showFeedback(
+        affectedMenuCount > 0
+          ? `Item "${itemName}" dihapus & dilepas dari ${affectedMenuCount} resep menu.`
+          : `Item "${itemName}" berhasil dihapus dari inventori.`
+      );
+    } finally {
+      setConfirmBusy(false);
+    }
   };
 
   const handleOpenConditionModal = (asset: InventoryItem) => {
@@ -282,6 +295,7 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <ModuleRefreshButton />
           <PeriodicExcelExport
             moduleTitle="Inventori"
             description="Tarik master stok, valuasi aset/bahan, serta riwayat mutasi pembelian & opname per periode."
@@ -861,6 +875,7 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
         }
         confirmLabel="Ya, Hapus Item"
         cancelLabel="Batal"
+        isBusy={confirmBusy}
         onCancel={() => setDeletingItem(null)}
         onConfirm={handleConfirmDelete}
       />
@@ -886,13 +901,19 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
           if (!pendingItemEdit) return;
           setConfirmBusy(true);
           try {
-            await updateInventoryItem(pendingItemEdit.id, {
+            const res = await updateInventoryItem(pendingItemEdit.id, {
               ...pendingItemEdit.data,
               enableSupabaseSync: liveSupabaseEnabled,
             });
-            showFeedback(
-              `Item "${pendingItemEdit.data.name}" diperbarui. Kalkulasi HPP & daftar pembelian otomatis menyesuaikan.`
-            );
+            if (!res.ok) {
+              showFeedback(
+                `Perubahan lokal tersimpan, tetapi gagal sinkron ke database: ${res.error || 'Coba ulangi.'}`
+              );
+            } else {
+              showFeedback(
+                `Item "${pendingItemEdit.data.name}" diperbarui. Kalkulasi HPP & daftar pembelian otomatis menyesuaikan.`
+              );
+            }
             setPendingItemEdit(null);
           } finally {
             setConfirmBusy(false);

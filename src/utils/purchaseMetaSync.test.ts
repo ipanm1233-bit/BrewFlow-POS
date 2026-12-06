@@ -270,3 +270,109 @@ test('encodePurchaseNotesPreservingConversions and hydratePurchaseRowFromDb pres
   assert.equal(hydrated.items[0].skip_inventory_sync, true);
   assert.equal(hydrated.items[1].skip_inventory_sync, undefined);
 });
+
+test('hydratePurchaseRowFromDb keeps detached deleted-inventory lines skipped even when PostgreSQL reorders purchase_items rows', () => {
+  const encodedNotes = encodePurchaseNotesPreservingConversions({
+    notes: 'Belanja mingguan',
+    items: [
+      {
+        id: 'pi-deleted-syrup',
+        inventory_item_id: null,
+        item_name: 'Sirup Hazelnut Lama',
+        unit: 'ml',
+        quantity: 1000,
+        unit_price: 45,
+        skip_inventory_sync: true,
+      },
+      {
+        id: 'pi-other-milk',
+        inventory_item_id: null,
+        item_name: 'Susu Fresh Milk',
+        unit: 'ml',
+        quantity: 2000,
+        unit_price: 22,
+      },
+    ],
+  });
+
+  // Simulate PostgreSQL MVCC returning rows in reversed order after ON DELETE SET NULL
+  const hydrated = hydratePurchaseRowFromDb(
+    {
+      id: 'po-reordered',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Supplier Kopi',
+      invoice_number: 'INV-REORD-1',
+      total_cost: 89000,
+      payment_method: 'transfer',
+      payment_status: 'paid',
+      notes: encodedNotes,
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-12-01T05:00:00.000Z',
+    },
+    [
+      {
+        id: 'pi-other-milk',
+        inventory_item_id: null,
+        item_name: 'Susu Fresh Milk',
+        unit: 'ml',
+        quantity: 2000,
+        unit_price: 22,
+      },
+      {
+        id: 'pi-deleted-syrup',
+        inventory_item_id: null,
+        item_name: 'Sirup Hazelnut Lama',
+        unit: 'ml',
+        quantity: 1000,
+        unit_price: 45,
+      },
+    ]
+  );
+
+  assert.equal(hydrated.items[0].item_name, 'Susu Fresh Milk');
+  assert.equal(hydrated.items[0].skip_inventory_sync, undefined);
+  assert.equal(hydrated.items[1].item_name, 'Sirup Hazelnut Lama');
+  assert.equal(hydrated.items[1].skip_inventory_sync, true);
+});
+
+test('mergePurchaseWithLocalMeta keeps Supabase-detached skip_inventory_sync lines even when localStorage cache has stale inventory_item_id', () => {
+  const fromDb = {
+    id: 'po-cross-device',
+    expense_category: 'pembelian_bahan_baku' as const,
+    supplier_name: 'Supplier Kopi',
+    invoice_number: 'INV-XD-1',
+    total_cost: 45000,
+    payment_method: 'transfer' as const,
+    payment_status: 'paid' as const,
+    purchased_by_name: 'Owner',
+    purchase_date: '2026-12-01T05:00:00.000Z',
+    items: [
+      {
+        id: 'pi-syrup-1',
+        inventory_item_id: null,
+        item_name: 'Sirup Hazelnut',
+        unit: 'ml',
+        quantity: 1000,
+        unit_price: 45,
+        skip_inventory_sync: true,
+      },
+    ],
+  };
+
+  const merged = mergePurchaseWithLocalMeta(fromDb, {
+    items: [
+      {
+        id: 'pi-syrup-1',
+        inventory_item_id: 'old-deleted-inv-uuid',
+        item_name: 'Sirup Hazelnut',
+        unit: 'ml',
+        quantity: 1000,
+        unit_price: 45,
+      },
+    ],
+  });
+
+  assert.equal(merged.items[0].inventory_item_id, null);
+  assert.equal(merged.items[0].skip_inventory_sync, true);
+});
+

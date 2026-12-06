@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { DataTablePagination } from '../components/common/DataTablePagination';
 import { ModalPortal } from '../components/common/ModalPortal';
+import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { MembershipProgramPanel } from '../components/membership/MembershipProgramPanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
@@ -182,6 +183,7 @@ export function CustomersPage({ searchQuery }: CustomersPageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <ModuleRefreshButton />
           {isOwnerPromoManager && (
             <div
               role="tablist"

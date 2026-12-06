@@ -33,8 +33,65 @@ const PEER_TO_PEER_TYPES: ReadonlySet<AppNotification['type']> = new Set([
 ]);
 
 /**
+ * Identifies passive status-summary notifications synthesized client-side from current
+ * inventory or opname schedules (`notif-stock-*`, `notif-opname-*`).
+ */
+export function isAutoSynthesizedNotificationId(id: string): boolean {
+  return id.startsWith('notif-stock-') || id.startsWith('notif-opname-');
+}
+
+/**
+ * Determines whether an inventory item should appear in the low-stock warning list.
+ * - Assets never trigger consumable low-stock alerts.
+ * - Operational supplies only alert when a positive `min_stock_threshold` is configured.
+ * - Raw materials & packaging alert when depleted (`<= 0`) or at/below a positive threshold.
+ */
+export function isInventoryLowStock(item: {
+  category_type: string;
+  current_stock: number;
+  min_stock_threshold: number;
+}): boolean {
+  if (item.category_type === 'asset') return false;
+  const stock = Number(item.current_stock) || 0;
+  const threshold = Number(item.min_stock_threshold) || 0;
+  if (item.category_type === 'operational') {
+    return threshold > 0 && stock <= threshold;
+  }
+  return stock <= 0 || (threshold > 0 && stock <= threshold);
+}
+
+/**
+ * Detects ONLY ingredients that newly crossed into low-stock (from `> threshold` to `<= threshold`)
+ * or newly became completely depleted (from `> 0` to `<= 0`) on the latest checkout,
+ * preventing repeated "Stok Bahan Habis" spam on every subsequent transaction.
+ */
+export function detectNewlyLowStockItems<
+  T extends {
+    id: string;
+    category_type: string;
+    current_stock: number;
+    min_stock_threshold: number;
+  },
+>(prevInventory: T[], nextInventory: T[], touchedIds: ReadonlySet<string>): T[] {
+  const prevById = new Map(prevInventory.map((item) => [item.id, item]));
+  return nextInventory.filter((nextItem) => {
+    if (!touchedIds.has(nextItem.id)) return false;
+    if (!isInventoryLowStock(nextItem)) return false;
+    const prevItem = prevById.get(nextItem.id);
+    if (!prevItem) return true;
+    const prevStock = Number(prevItem.current_stock) || 0;
+    const nextStock = Number(nextItem.current_stock) || 0;
+    const wasAlreadyLow = isInventoryLowStock(prevItem);
+    const newlyDepleted = prevStock > 0 && nextStock <= 0;
+    return !wasAlreadyLow || newlyDepleted;
+  });
+}
+
+/**
  * Decides whether a newly arrived notification should ring/pop a device notification
  * for the currently logged-in user on THIS device.
+ * - Never alerts for passive auto-synthesized status summaries (`notif-stock-*`, `notif-opname-*`)
+ *   so page refreshes and Supabase hydration never repeatedly pop "Stok Habis" toasts.
  * - Never alerts for already-read or already-seen notifications.
  * - Never self-alerts the device that originated the notification (`locallyDispatchedIds`).
  * - Never self-alerts the same sender (`senderRole` + `senderName`) on peer-to-peer events
@@ -50,6 +107,7 @@ export function shouldAlertDeviceForNotification(params: {
   locallyDispatchedIds?: ReadonlySet<string>;
 }): boolean {
   const { notification, activeUserRole, activeUserName, seenIds, locallyDispatchedIds } = params;
+  if (isAutoSynthesizedNotificationId(notification.id)) return false;
   if (!notification.unread) return false;
   if (seenIds.has(notification.id)) return false;
   if (locallyDispatchedIds?.has(notification.id)) return false;

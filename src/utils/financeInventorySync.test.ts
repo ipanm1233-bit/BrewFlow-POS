@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { InventoryItem, PurchaseRecord } from '../types';
 import {
+  detachDeletedInventoryFromPurchases,
   findUnlinkedInventoryPurchaseLines,
   reconcilePurchasesToInventory,
 } from './financeInventorySync';
@@ -248,3 +249,93 @@ test('Input Bebas (skip_inventory_sync) lines under stock-linked categories are 
   assert.equal(result.nextInventory.length, 0);
   assert.equal(result.linkedLinesCount, 0);
 });
+
+test('detachDeletedInventoryFromPurchases marks deleted item purchase history skip_inventory_sync so reload never resurrects it', () => {
+  const deletedItem: InventoryItem = {
+    id: 'inv-deleted-zero',
+    name: 'Sirup Hazelnut',
+    sku: 'RM-HZ-01',
+    category_type: 'raw_material',
+    unit: 'ml',
+    current_stock: 0,
+    min_stock_threshold: 250,
+    last_purchase_price: 45,
+    updated_at: '2026-12-01T10:00:00.000Z',
+  };
+  const keptMilk: InventoryItem = {
+    id: 'inv-milk-kept',
+    name: 'Susu Fresh Milk',
+    sku: 'RM-MILK-01',
+    category_type: 'raw_material',
+    unit: 'ml',
+    current_stock: 4000,
+    min_stock_threshold: 500,
+    last_purchase_price: 22,
+    updated_at: '2026-12-01T10:00:00.000Z',
+  };
+
+  const purchases: PurchaseRecord[] = [
+    makePurchase({
+      id: 'po-hist-1',
+      expense_category: 'pembelian_bahan_baku',
+      purchase_date: '2026-11-20T08:00:00.000Z',
+      items: [
+        {
+          id: 'pi-hz-linked',
+          inventory_item_id: deletedItem.id,
+          item_name: 'Sirup Hazelnut',
+          unit: 'ml',
+          quantity: 1000,
+          unit_price: 45,
+        },
+        {
+          id: 'pi-milk-linked',
+          inventory_item_id: keptMilk.id,
+          item_name: 'Susu Fresh Milk',
+          unit: 'ml',
+          quantity: 2000,
+          unit_price: 22,
+        },
+      ],
+    }),
+    makePurchase({
+      id: 'po-hist-2',
+      expense_category: 'pembelian_bahan_baku',
+      purchase_date: '2026-11-10T08:00:00.000Z',
+      items: [
+        {
+          id: 'pi-hz-already-orphaned',
+          inventory_item_id: null,
+          item_name: 'Sirup Hazelnut',
+          unit: 'ml',
+          quantity: 500,
+          unit_price: 44,
+        },
+      ],
+    }),
+  ];
+
+  const remainingInventory = [keptMilk];
+  const { nextPurchases, modifiedPurchases } = detachDeletedInventoryFromPurchases(
+    purchases,
+    deletedItem,
+    new Set(remainingInventory.map((i) => i.id))
+  );
+
+  assert.equal(modifiedPurchases.length, 2);
+  assert.equal(nextPurchases[0].items[0].inventory_item_id, null);
+  assert.equal(nextPurchases[0].items[0].skip_inventory_sync, true);
+  assert.equal(nextPurchases[0].items[1].inventory_item_id, keptMilk.id);
+  assert.equal(nextPurchases[0].items[1].skip_inventory_sync, undefined);
+  assert.equal(nextPurchases[1].items[0].skip_inventory_sync, true);
+
+  // After reload, auto-sync sees 0 unlinked lines and NEVER resurrects Sirup Hazelnut
+  const summaryAfterDelete = findUnlinkedInventoryPurchaseLines(nextPurchases, remainingInventory);
+  assert.equal(summaryAfterDelete.unlinkedLinesCount, 0);
+
+  const reconciledAfterReload = reconcilePurchasesToInventory(nextPurchases, remainingInventory);
+  assert.equal(reconciledAfterReload.createdItems.length, 0);
+  assert.equal(reconciledAfterReload.nextInventory.length, 1);
+  assert.equal(reconciledAfterReload.nextInventory[0].id, keptMilk.id);
+});
+

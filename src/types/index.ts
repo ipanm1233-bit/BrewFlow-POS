@@ -704,6 +704,8 @@ export type PettyCashCategoryId =
 
 export type PettyCashEntryType = 'expense' | 'topup';
 
+export type PettyCashFinanceApprovalStatus = 'pending' | 'confirmed' | 'rejected';
+
 export interface PettyCashTransaction {
   id: string;
   reference_number: string;
@@ -718,6 +720,11 @@ export interface PettyCashTransaction {
   recorded_by_role: UserRole;
   receipt_note?: string;
   notes?: string;
+  finance_approval_status?: PettyCashFinanceApprovalStatus;
+  finance_confirmed_by_name?: string;
+  finance_confirmed_at?: string;
+  finance_confirmation_note?: string;
+  linked_finance_record_id?: string;
 }
 
 export interface PettyCashWeeklyBudget {

@@ -328,3 +328,61 @@ export function reconcilePurchasesToInventory(
     touchedPurchasesCount: touchedPurchaseIds.size,
   };
 }
+
+/**
+ * Detaches all historical purchase line items referencing a deleted inventory item
+ * (including lines whose `inventory_item_id` was already set to NULL by a prior DB delete)
+ * and marks them `skip_inventory_sync: true` so reloading the app or running
+ * `reconcilePurchasesToInventory` NEVER resurrects the deleted inventory item.
+ */
+export function detachDeletedInventoryFromPurchases(
+  purchases: PurchaseRecord[],
+  deletedItem: Pick<InventoryItem, 'id' | 'name'>,
+  remainingInventoryIds: Set<string>
+): {
+  nextPurchases: PurchaseRecord[];
+  modifiedPurchases: PurchaseRecord[];
+} {
+  const deletedLowerName = deletedItem.name.trim().toLowerCase();
+  const modifiedPurchases: PurchaseRecord[] = [];
+
+  const nextPurchases = purchases.map((purchase) => {
+    let changed = false;
+    const nextItems = purchase.items.map((line) => {
+      const pointsToDeletedId = line.inventory_item_id === deletedItem.id;
+      const isOrphanWithSameName =
+        deletedLowerName.length > 0 &&
+        (!line.inventory_item_id || !remainingInventoryIds.has(line.inventory_item_id)) &&
+        line.item_name.trim().toLowerCase() === deletedLowerName;
+
+      if (!pointsToDeletedId && !isOrphanWithSameName) {
+        return line;
+      }
+
+      if (!line.inventory_item_id && line.skip_inventory_sync) {
+        return line;
+      }
+
+      changed = true;
+      return {
+        ...line,
+        inventory_item_id: null,
+        skip_inventory_sync: true,
+      };
+    });
+
+    if (!changed) return purchase;
+    const updatedPurchase: PurchaseRecord = {
+      ...purchase,
+      items: nextItems,
+    };
+    modifiedPurchases.push(updatedPurchase);
+    return updatedPurchase;
+  });
+
+  return {
+    nextPurchases,
+    modifiedPurchases,
+  };
+}
+

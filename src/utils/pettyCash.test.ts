@@ -5,10 +5,14 @@ import {
   calculateMonthlyPettyCashSummary,
   calculateWeeklyPettyCashReport,
   generatePettyCashRefNumber,
+  getInitialPettyCashApprovalStatus,
   getMondayOfWeek,
   getMonthWeekSlices,
   getWeekBounds,
+  mapPettyCashCategoryToExpenseCategory,
+  resolvePettyCashApprovalStatus,
   shiftWeekStart,
+  summarizePettyCashApprovals,
 } from './pettyCash';
 import type { PettyCashTransaction, PettyCashWeeklyBudget } from '../types';
 
@@ -223,4 +227,78 @@ test('generatePettyCashRefNumber increments daily sequence cleanly', () => {
     },
   ];
   assert.equal(generatePettyCashRefNumber(existing, date), 'PC-20261201-003');
+});
+
+test('petty cash finance confirmation workflow sets non-owner inputs pending, maps categories, and excludes rejected rows', () => {
+  assert.equal(getInitialPettyCashApprovalStatus('cashier'), 'pending');
+  assert.equal(getInitialPettyCashApprovalStatus('head_barista'), 'pending');
+  assert.equal(getInitialPettyCashApprovalStatus('manager'), 'pending');
+  assert.equal(getInitialPettyCashApprovalStatus('owner'), 'confirmed');
+
+  assert.equal(mapPettyCashCategoryToExpenseCategory('es_batu_air'), 'pembelian_bahan_baku');
+  assert.equal(mapPettyCashCategoryToExpenseCategory('utilitas_darurat'), 'listrik_air_internet');
+  assert.equal(mapPettyCashCategoryToExpenseCategory('kebersihan_operasional'), 'gas_kebersihan');
+  assert.equal(mapPettyCashCategoryToExpenseCategory('atk_perlengkapan'), 'kemasan_perlengkapan');
+
+  const txs: PettyCashTransaction[] = [
+    {
+      id: 'tx-1',
+      reference_number: 'PC-20261204-001',
+      entry_type: 'expense',
+      category: 'es_batu_air',
+      title: 'Es Batu',
+      amount: 40_000,
+      transaction_date: '2026-12-04T09:00:00.000Z',
+      recorded_by_id: 'bar-1',
+      recorded_by_name: 'Siti Barista',
+      recorded_by_role: 'cashier',
+      finance_approval_status: 'pending',
+    },
+    {
+      id: 'tx-2',
+      reference_number: 'PC-20261204-002',
+      entry_type: 'topup',
+      category: 'lainnya',
+      title: 'Tambah Saldo Kas Kecil',
+      amount: 200_000,
+      transaction_date: '2026-12-04T10:00:00.000Z',
+      recorded_by_id: 'hb-1',
+      recorded_by_name: 'Budi Head Barista',
+      recorded_by_role: 'head_barista',
+      finance_approval_status: 'pending',
+    },
+    {
+      id: 'tx-3',
+      reference_number: 'PC-20261204-003',
+      entry_type: 'expense',
+      category: 'lainnya',
+      title: 'Input Salah Nominal',
+      amount: 999_000,
+      transaction_date: '2026-12-04T11:00:00.000Z',
+      recorded_by_id: 'bar-1',
+      recorded_by_name: 'Siti Barista',
+      recorded_by_role: 'cashier',
+      finance_approval_status: 'rejected',
+    },
+  ];
+
+  assert.equal(resolvePettyCashApprovalStatus(txs[0]), 'pending');
+  assert.equal(resolvePettyCashApprovalStatus({ finance_approval_status: undefined }), 'confirmed');
+
+  const summary = summarizePettyCashApprovals(txs);
+  assert.equal(summary.pendingCount, 2);
+  assert.equal(summary.pendingExpenseTotal, 40_000);
+  assert.equal(summary.pendingTopUpTotal, 200_000);
+  assert.equal(summary.rejectedCount, 1);
+
+  const report = calculateWeeklyPettyCashReport({
+    weekStart: '2026-11-30',
+    transactions: txs,
+    weeklyBudgets: [],
+    defaultWeeklyBudget: 500_000,
+  });
+  // Rejected 999_000 must NOT inflate expense total
+  assert.equal(report.totalExpense, 40_000);
+  assert.equal(report.totalTopUp, 200_000);
+  assert.equal(report.remainingBalance, 660_000);
 });
