@@ -9,6 +9,7 @@ import {
 } from '../../utils/bundleMenu';
 import { formatPercent, formatRupiah } from '../../utils/format';
 import { compressImageFileToDataUrl } from '../../utils/imageCompression';
+import { haveMenuRecipesChanged } from '../../services/operationsService';
 import { inferCategoryVisualTone, resolveMenuCategoryId } from '../../utils/menuCategoryMatcher';
 import { calculateMenuHpp } from '../../utils/posCalculations';
 import { ProductVisual } from '../common/ProductVisual';
@@ -166,7 +167,7 @@ export function MenuFormModal({
   if (!isOpen) return null;
 
   const selectedIngredientMeta = consumableInventory.find((i) => i.id === ingredientId);
-  const requiresHppBeforePrice = showHppWorkflow && consumableInventory.length > 0;
+  const requiresHppBeforePrice = !editingMenu && showHppWorkflow && consumableInventory.length > 0;
   const isPriceStepUnlocked = !requiresHppBeforePrice || hppSummary.totalHpp > 0;
 
   const syncRecipesFromBundle = (nextBundleItems: MenuBundleItem[]) => {
@@ -331,6 +332,12 @@ export function MenuFormModal({
       ? categoryId
       : defaultCategoryId;
 
+    const shouldSubmitRecipes =
+      !editingMenu
+        ? showHppWorkflow || isBundle
+        : (showHppWorkflow || isBundle) &&
+          haveMenuRecipesChanged(editingMenu.recipes, draftRecipes);
+
     setSubmitting(true);
     await onSubmit(
       {
@@ -346,7 +353,7 @@ export function MenuFormModal({
         is_available: isAvailable,
         is_bundle: isBundle,
         bundle_items: isBundle ? bundleItems : [],
-        ...(showHppWorkflow || isBundle ? { recipes: draftRecipes } : {}),
+        ...(shouldSubmitRecipes ? { recipes: draftRecipes } : {}),
       },
       editingMenu?.id ?? null
     );
@@ -509,8 +516,8 @@ export function MenuFormModal({
                     <input
                       id="menu-price"
                       type="number"
-                      min={500}
-                      step={500}
+                      min={1}
+                      step={1}
                       value={sellingPrice}
                       onChange={(e) => setSellingPrice(e.target.value)}
                       placeholder="32000"
@@ -898,8 +905,8 @@ export function MenuFormModal({
                     <input
                       id="menu-price"
                       type="number"
-                      min={500}
-                      step={500}
+                      min={1}
+                      step={1}
                       disabled={!isPriceStepUnlocked}
                       value={sellingPrice}
                       onChange={(e) => setSellingPrice(e.target.value)}

@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Calculator,
   CheckCircle2,
   Database,
@@ -7,6 +8,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   UtensilsCrossed,
@@ -29,7 +31,10 @@ import { formatPercent, formatRupiah } from '../utils/format';
 import { resolveMenuCategoryId } from '../utils/menuCategoryMatcher';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
 import { calculateMenuHpp } from '../utils/posCalculations';
-import { countMissingClientCatalog80s } from '../data/clientCatalog80s';
+import {
+  countMenusWithMissingCatalog80sRecipes,
+  countMissingClientCatalog80s,
+} from '../data/clientCatalog80s';
 import { SearchableSelect } from '../components/common/SearchableSelect';
 
 interface MenuHPPPageProps {
@@ -49,6 +54,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     deleteMenuItem,
     toggleMenuAvailability,
     updateMenuRecipes,
+    restoreMissingCatalog80sRecipes,
     importClientCatalog80s,
   } = useStore();
   const liveSupabaseEnabled = authMode === 'supabase';
@@ -72,7 +78,14 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   } | null>(null);
   const [confirmMenuBusy, setConfirmMenuBusy] = useState(false);
   const [syncingCatalog80s, setSyncingCatalog80s] = useState(false);
-  const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [restoringHppRecipes, setRestoringHppRecipes] = useState(false);
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    message: string;
+    tone: 'success' | 'error';
+  } | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+  const recipeQtyDebounceRef = useRef<Record<string, number>>({});
+  const [draftRecipeQtys, setDraftRecipeQtys] = useState<Record<string, string>>({});
 
   const missingCatalogCounts = useMemo(
     () => countMissingClientCatalog80s(inventory, menus),
@@ -80,6 +93,10 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   );
   const hasMissingCatalog80s =
     missingCatalogCounts.missingMenusCount > 0 || missingCatalogCounts.missingInventoryCount > 0;
+  const missingHppRecipes = useMemo(
+    () => countMenusWithMissingCatalog80sRecipes(menus, inventory),
+    [menus, inventory]
+  );
 
   const consumableInventory = useMemo(
     () =>
@@ -151,21 +168,40 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   useEffect(() => {
     if (selectedMenu) {
       setHppSellingPriceInput(String(selectedMenu.selling_price));
+      const nextDrafts: Record<string, string> = {};
+      for (const r of selectedMenu.recipes) {
+        nextDrafts[r.id] = String(r.quantity_needed);
+      }
+      setDraftRecipeQtys(nextDrafts);
     }
-  }, [selectedMenu?.id, selectedMenu?.selling_price]);
+  }, [selectedMenu?.id, selectedMenu?.selling_price, selectedMenu?.recipes]);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
+      Object.values(recipeQtyDebounceRef.current).forEach((timerId) =>
+        window.clearTimeout(timerId)
+      );
+    };
+  }, []);
 
   const selectedHpp = useMemo(() => {
     if (!selectedMenu || !isOwnerHppAuthorized) return null;
     return calculateMenuHpp(selectedMenu.selling_price, selectedMenu.recipes, inventory);
   }, [selectedMenu, isOwnerHppAuthorized, inventory]);
 
+  const showFeedback = (msg: string, tone: 'success' | 'error' = 'success') => {
+    if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
+    setFeedbackBanner({ message: msg, tone });
+    feedbackTimerRef.current = window.setTimeout(
+      () => setFeedbackBanner(null),
+      tone === 'error' ? 10000 : 5000
+    );
+  };
+
   const handleApplyHppSellingPrice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedMenu || !isOwnerHppAuthorized) return;
-    if (!selectedHpp || selectedHpp.totalHpp <= 0) {
-      setRecipeError('Isi komposisi resep HPP terlebih dahulu sebelum menetapkan harga jual.');
-      return;
-    }
     const nextPrice = Number(hppSellingPriceInput);
     if (!nextPrice || nextPrice <= 0) {
       setRecipeError('Harga jual harus berupa angka lebih dari 0.');
@@ -178,7 +214,9 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     });
     setSavingTabPrice(false);
     if (!res.ok) {
-      setRecipeError(res.error || 'Gagal menyimpan harga jual ke database.');
+      const errMsg = res.error || 'Gagal menyimpan harga jual ke database.';
+      setRecipeError(errMsg);
+      showFeedback(`Harga jual gagal disimpan: ${errMsg}`, 'error');
       return;
     }
     setRecipeError(null);
@@ -187,9 +225,28 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     );
   };
 
-  const showFeedback = (msg: string) => {
-    setFeedbackBanner(msg);
-    window.setTimeout(() => setFeedbackBanner(null), 5000);
+  const handleRestoreMissingHppRecipes = async () => {
+    if (!isOwnerHppAuthorized || restoringHppRecipes) return;
+    setRestoringHppRecipes(true);
+    try {
+      const res = await restoreMissingCatalog80sRecipes(liveSupabaseEnabled);
+      if (res.supabaseError && res.restoredMenusCount === 0) {
+        showFeedback(`Gagal memulihkan resep HPP: ${res.supabaseError}`, 'error');
+      } else if (res.supabaseError) {
+        showFeedback(
+          `Resep HPP dipulihkan untuk ${res.restoredMenusCount} menu (harga jual tidak diubah), namun sebagian gagal sinkron: ${res.supabaseError}`,
+          'error'
+        );
+      } else if (res.restoredMenusCount > 0) {
+        showFeedback(
+          `Berhasil memulihkan resep & perhitungan HPP untuk ${res.restoredMenusCount} menu tanpa mengubah harga jual menu Anda.`
+        );
+      } else {
+        showFeedback('Semua menu katalog 80\'s sudah memiliki resep HPP.');
+      }
+    } finally {
+      setRestoringHppRecipes(false);
+    }
   };
 
   const handleImportCatalog80s = async () => {
@@ -199,7 +256,8 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
       const res = await importClientCatalog80s(liveSupabaseEnabled);
       if (res.supabaseError) {
         showFeedback(
-          `Katalog 80's dimuat lokal (+${res.addedMenusCount} menu, +${res.addedInventoryCount} bahan), sebagian sinkron Supabase perlu dicek: ${res.supabaseError}`
+          `Katalog 80's dimuat lokal (+${res.addedMenusCount} menu, +${res.addedInventoryCount} bahan), sebagian sinkron Supabase perlu dicek: ${res.supabaseError}`,
+          'error'
         );
       } else {
         showFeedback(
@@ -256,29 +314,73 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
           },
         ];
 
-    await updateMenuRecipes(selectedMenu.id, updatedRecipes, liveSupabaseEnabled);
+    const res = await updateMenuRecipes(selectedMenu.id, updatedRecipes, liveSupabaseEnabled);
+    if (!res.ok) {
+      const errMsg = res.error || 'Gagal menyimpan komposisi resep HPP ke database.';
+      setRecipeError(errMsg);
+      showFeedback(`Resep HPP gagal disimpan: ${errMsg}`, 'error');
+      return;
+    }
     setNewIngredientQty('');
     setRecipeError(null);
     showFeedback(`Komposisi resep "${selectedMenu.name}" & kalkulasi HPP diperbarui.`);
   };
 
-  const handleUpdateRecipeQty = async (recipeId: string, nextQtyRaw: string) => {
-    if (!selectedMenu || !isOwnerHppAuthorized) return;
+  const commitRecipeQtyUpdate = async (menuSnapshot: MenuItem, recipeId: string, nextQtyRaw: string) => {
     const qty = Number(nextQtyRaw);
     if (Number.isNaN(qty) || qty <= 0) return;
-    const updatedRecipes = selectedMenu.recipes.map((r) =>
+    const targetRec = menuSnapshot.recipes.find((r) => r.id === recipeId);
+    if (!targetRec || targetRec.quantity_needed === qty) return;
+    const updatedRecipes = menuSnapshot.recipes.map((r) =>
       r.id === recipeId ? { ...r, quantity_needed: qty } : r
     );
-    await updateMenuRecipes(selectedMenu.id, updatedRecipes, liveSupabaseEnabled);
+    const res = await updateMenuRecipes(menuSnapshot.id, updatedRecipes, liveSupabaseEnabled);
+    if (!res.ok) {
+      const errMsg = res.error || 'Gagal menyimpan takaran resep HPP ke database.';
+      setRecipeError(errMsg);
+      showFeedback(`Takaran resep HPP gagal disimpan: ${errMsg}`, 'error');
+    } else {
+      setRecipeError(null);
+    }
+  };
+
+  const handleUpdateRecipeQty = (recipeId: string, nextQtyRaw: string, immediate = false) => {
+    if (!selectedMenu || !isOwnerHppAuthorized) return;
+    setDraftRecipeQtys((prev) => ({ ...prev, [recipeId]: nextQtyRaw }));
+
+    const existingTimer = recipeQtyDebounceRef.current[recipeId];
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+      delete recipeQtyDebounceRef.current[recipeId];
+    }
+
+    const menuSnapshot = selectedMenu;
+    if (immediate) {
+      void commitRecipeQtyUpdate(menuSnapshot, recipeId, nextQtyRaw);
+      return;
+    }
+
+    recipeQtyDebounceRef.current[recipeId] = window.setTimeout(() => {
+      delete recipeQtyDebounceRef.current[recipeId];
+      void commitRecipeQtyUpdate(menuSnapshot, recipeId, nextQtyRaw);
+    }, 450);
   };
 
   const handleRemoveRecipeIngredient = async (recipeId: string) => {
     if (!selectedMenu || !isOwnerHppAuthorized) return;
-    await updateMenuRecipes(
+    const res = await updateMenuRecipes(
       selectedMenu.id,
       selectedMenu.recipes.filter((r) => r.id !== recipeId),
       liveSupabaseEnabled
     );
+    if (!res.ok) {
+      const errMsg = res.error || 'Gagal menghapus bahan dari resep HPP.';
+      setRecipeError(errMsg);
+      showFeedback(`Gagal memperbarui resep HPP: ${errMsg}`, 'error');
+    } else {
+      setRecipeError(null);
+      showFeedback(`Bahan dihapus dari resep "${selectedMenu.name}".`);
+    }
   };
 
   const selectedIngredientMeta = consumableInventory.find((i) => i.id === newIngredientId);
@@ -354,6 +456,24 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
             }
           />
 
+          {isOwnerHppAuthorized && missingHppRecipes.restorableMenuCount > 0 && (
+            <button
+              type="button"
+              data-testid="restore-hpp-recipes-btn"
+              disabled={restoringHppRecipes}
+              onClick={handleRestoreMissingHppRecipes}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full border border-[#D97706] bg-[#FEF3C7] px-4 text-xs font-semibold text-[#92400E] transition-colors hover:bg-[#FDE68A] disabled:opacity-60 whitespace-nowrap"
+              title="Hanya memulihkan resep HPP yang kosong tanpa mengubah harga jual menu"
+            >
+              <RotateCcw className={`h-3.5 w-3.5 ${restoringHppRecipes ? 'animate-spin' : ''}`} />
+              <span>
+                {restoringHppRecipes
+                  ? 'Memulihkan HPP...'
+                  : `Pulihkan Resep HPP (${missingHppRecipes.restorableMenuCount} Menu)`}
+              </span>
+            </button>
+          )}
+
           {effectiveTab === 'menus' && isOwnerHppAuthorized && hasMissingCatalog80s && (
             <button
               type="button"
@@ -391,18 +511,31 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
 
       {feedbackBanner && (
         <div
-          role="status"
-          className="flex items-center justify-between gap-3 rounded-xl border border-[#109A58]/30 bg-[#E6F5EE] px-4 py-3 text-xs font-semibold text-[#109A58]"
+          role={feedbackBanner.tone === 'error' ? 'alert' : 'status'}
+          data-testid={`menu-feedback-${feedbackBanner.tone}`}
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-semibold ${
+            feedbackBanner.tone === 'error'
+              ? 'border-[#EF4444]/35 bg-[#FEF2F2] text-[#B91C1C]'
+              : 'border-[#109A58]/30 bg-[#E6F5EE] text-[#109A58]'
+          }`}
         >
           <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            {feedbackBanner}
+            {feedbackBanner.tone === 'error' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            )}
+            {feedbackBanner.message}
           </span>
           <button
             type="button"
             onClick={() => setFeedbackBanner(null)}
             aria-label="Tutup notifikasi menu"
-            className="text-[#109A58] hover:text-[#0D8A4E]"
+            className={
+              feedbackBanner.tone === 'error'
+                ? 'text-[#B91C1C] hover:text-[#991B1B]'
+                : 'text-[#109A58] hover:text-[#0D8A4E]'
+            }
           >
             <X className="h-4 w-4" />
           </button>
@@ -949,10 +1082,13 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                                       type="number"
                                       min={0.1}
                                       step="any"
-                                      value={recipe.quantity_needed}
+                                      value={draftRecipeQtys[recipe.id] ?? String(recipe.quantity_needed)}
                                       aria-label={`Takaran ${inv.name} untuk ${selectedMenu.name}`}
                                       onChange={(e) =>
-                                        handleUpdateRecipeQty(recipe.id, e.target.value)
+                                        handleUpdateRecipeQty(recipe.id, e.target.value, false)
+                                      }
+                                      onBlur={(e) =>
+                                        handleUpdateRecipeQty(recipe.id, e.target.value, true)
                                       }
                                       className="h-7 w-20 rounded-lg border border-[#E5E7EB] px-2 text-right text-xs font-semibold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
                                     />
@@ -1060,17 +1196,12 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                       <input
                         id="hpp-tab-selling-price"
                         type="number"
-                        min={500}
-                        step={500}
-                        disabled={selectedHpp.totalHpp <= 0}
+                        min={1}
+                        step={1}
                         value={hppSellingPriceInput}
                         onChange={(e) => setHppSellingPriceInput(e.target.value)}
-                        placeholder={
-                          selectedHpp.totalHpp > 0
-                            ? 'Pilih saran di atas atau masukkan harga jual'
-                            : 'Tambahkan bahan HPP terlebih dahulu'
-                        }
-                        className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-sm font-bold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#F4F6F5] disabled:text-[#9CA3AF]"
+                        placeholder="Pilih saran di atas atau masukkan harga jual"
+                        className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] bg-white px-3 text-sm font-bold text-[#1A2E26] tabular-nums focus:border-[#109A58] focus:outline-none"
                       />
                     </div>
                     <button
@@ -1078,7 +1209,6 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                       data-testid="hpp-tab-apply-price"
                       disabled={
                         savingTabPrice ||
-                        selectedHpp.totalHpp <= 0 ||
                         Number(hppSellingPriceInput) <= 0 ||
                         Number(hppSellingPriceInput) === selectedMenu.selling_price
                       }
@@ -1155,7 +1285,8 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
             });
             if (!res.ok) {
               showFeedback(
-                `Perubahan lokal tersimpan, tetapi gagal sinkron ke database: ${res.error || 'Coba ulangi.'}`
+                `Gagal menyimpan perubahan menu ke database (data dikembalikan): ${res.error || 'Coba ulangi.'}`,
+                'error'
               );
             } else {
               showFeedback(`Menu "${pendingMenuEdit.data.name}" berhasil diperbarui.`);

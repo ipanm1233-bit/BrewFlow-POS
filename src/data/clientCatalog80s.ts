@@ -758,3 +758,121 @@ export function countMissingClientCatalog80s(
 
   return { missingInventoryCount, missingMenusCount };
 }
+
+function normalizeTokenSet(value: string): string {
+  const tokens = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort();
+  return tokens.join(' ');
+}
+
+export interface MissingCatalog80sRecipeBackfill {
+  menuId: string;
+  menuName: string;
+  recipes: MenuRecipeItem[];
+  unresolvedIngredientNames: string[];
+}
+
+/**
+ * Pure & strictly non-destructive HPP recipe restore helper:
+ * - ONLY inspects existing menus that currently have ZERO recipes (`menu.recipes.length === 0`).
+ * - NEVER modifies `selling_price`, `name`, `description`, `image_url`, or menus that already have recipes.
+ * - Resolves 80's catalog BOM recipes against the store's actual `existingInventory` (matching by SKU,
+ *   exact normalized name, or unambiguous word-set match like "Sambosa (Bahan)" <-> "Bahan Sambosa").
+ */
+export function buildMissingCatalog80sRecipesForExistingMenus(
+  existingMenus: MenuItem[],
+  existingInventory: InventoryItem[]
+): MissingCatalog80sRecipeBackfill[] {
+  const invBySku = new Map<string, InventoryItem>();
+  const invByName = new Map<string, InventoryItem>();
+  const invByTokens = new Map<string, InventoryItem[]>();
+
+  for (const inv of existingInventory) {
+    if (inv.sku) invBySku.set(normalizeKey(inv.sku), inv);
+    if (inv.name) {
+      invByName.set(normalizeKey(inv.name), inv);
+      const tokenKey = normalizeTokenSet(inv.name);
+      if (tokenKey) {
+        const list = invByTokens.get(tokenKey) ?? [];
+        list.push(inv);
+        invByTokens.set(tokenKey, list);
+      }
+    }
+  }
+
+  const templateInvById = new Map<string, InventoryItem>(
+    CLIENT_80S_INVENTORY.map((inv) => [inv.id, inv])
+  );
+  const templateMenuByName = new Map<string, MenuItem>(
+    CLIENT_80S_MENUS.map((m) => [normalizeKey(m.name), m])
+  );
+
+  const results: MissingCatalog80sRecipeBackfill[] = [];
+
+  for (const menu of existingMenus) {
+    // STRICT GUARD: never touch menus that already have HPP recipes!
+    if (Array.isArray(menu.recipes) && menu.recipes.length > 0) continue;
+
+    const templateMenu = templateMenuByName.get(normalizeKey(menu.name));
+    if (!templateMenu || templateMenu.recipes.length === 0) continue;
+
+    const resolvedRecipes: MenuRecipeItem[] = [];
+    const unresolvedIngredientNames: string[] = [];
+
+    for (let idx = 0; idx < templateMenu.recipes.length; idx += 1) {
+      const templateRec = templateMenu.recipes[idx];
+      const templateInv = templateInvById.get(templateRec.inventory_item_id);
+      if (!templateInv) continue;
+
+      let matchedInv =
+        invBySku.get(normalizeKey(templateInv.sku)) ??
+        invByName.get(normalizeKey(templateInv.name));
+
+      if (!matchedInv) {
+        const tokenCandidates = invByTokens.get(normalizeTokenSet(templateInv.name)) ?? [];
+        if (tokenCandidates.length === 1) {
+          matchedInv = tokenCandidates[0];
+        }
+      }
+
+      if (matchedInv) {
+        resolvedRecipes.push({
+          id: `restore-rec-${menu.id}-${idx + 1}`,
+          menu_id: menu.id,
+          inventory_item_id: matchedInv.id,
+          quantity_needed: templateRec.quantity_needed,
+        });
+      } else {
+        unresolvedIngredientNames.push(templateInv.name);
+      }
+    }
+
+    if (resolvedRecipes.length > 0) {
+      results.push({
+        menuId: menu.id,
+        menuName: menu.name,
+        recipes: resolvedRecipes,
+        unresolvedIngredientNames,
+      });
+    }
+  }
+
+  return results;
+}
+
+export function countMenusWithMissingCatalog80sRecipes(
+  existingMenus: MenuItem[],
+  existingInventory: InventoryItem[]
+): { restorableMenuCount: number; menuNames: string[] } {
+  const candidates = buildMissingCatalog80sRecipesForExistingMenus(existingMenus, existingInventory);
+  return {
+    restorableMenuCount: candidates.length,
+    menuNames: candidates.map((c) => c.menuName),
+  };
+}
+

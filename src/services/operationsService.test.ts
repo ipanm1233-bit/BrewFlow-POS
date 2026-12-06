@@ -2,14 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyPurchaseToInventory,
+  buildMenuSupabasePayloads,
   buildStoreSettingsSupabasePayload,
+  diffMenuRecipesForSync,
   formatInventoryDeleteErrorMessage,
   getInventoryStockStatus,
+  haveMenuRecipesChanged,
   isInventoryForeignKeyError,
   mergeInventoryWithNewItems,
   persistStockOpnameToSupabase,
   removeInventoryAndPruneRecipes,
 } from './operationsService';
+import {
+  buildMissingCatalog80sRecipesForExistingMenus,
+  countMenusWithMissingCatalog80sRecipes,
+} from '../data/clientCatalog80s';
 import { isUuid } from './supabaseHydrationService';
 import { getAppSessionToken, setAppSessionToken } from '../lib/supabase';
 import { calculateMenuHpp } from '../utils/posCalculations';
@@ -324,6 +331,160 @@ test('isInventoryForeignKeyError and formatInventoryDeleteErrorMessage detect st
     'network timeout'
   );
 });
+
+test('haveMenuRecipesChanged returns false for unchanged recipes regardless of order or local IDs', () => {
+  const prev = [
+    { id: 'r1', menu_id: 'm1', inventory_item_id: 'inv-a', quantity_needed: 20 },
+    { id: 'r2', menu_id: 'm1', inventory_item_id: 'inv-b', quantity_needed: 100 },
+  ];
+  const sameReordered = [
+    { id: 'draft-2', menu_id: 'm1', inventory_item_id: 'inv-b', quantity_needed: 100 },
+    { id: 'draft-1', menu_id: 'm1', inventory_item_id: 'inv-a', quantity_needed: 20 },
+  ];
+  assert.equal(haveMenuRecipesChanged(prev, sameReordered), false);
+
+  const qtyChanged = [
+    { id: 'r1', menu_id: 'm1', inventory_item_id: 'inv-a', quantity_needed: 25 },
+    { id: 'r2', menu_id: 'm1', inventory_item_id: 'inv-b', quantity_needed: 100 },
+  ];
+  assert.equal(haveMenuRecipesChanged(prev, qtyChanged), true);
+
+  const added = [
+    ...prev,
+    { id: 'r3', menu_id: 'm1', inventory_item_id: 'inv-c', quantity_needed: 1 },
+  ];
+  assert.equal(haveMenuRecipesChanged(prev, added), true);
+  assert.equal(haveMenuRecipesChanged(prev, [prev[0]]), true);
+});
+
+test('buildMenuSupabasePayloads preserves remote category_id when local category_id is non-UUID on UPDATE', () => {
+  const menuNonUuidCat: MenuItem = {
+    ...seedMenus[0],
+    category_id: 'cat-coffee',
+    selling_price: 31500,
+    image_url: 'data:image/jpeg;base64,abc',
+  };
+  const updatePayloads = buildMenuSupabasePayloads(menuNonUuidCat, false);
+  assert.equal('category_id' in updatePayloads.fullPayload, false);
+  assert.equal(updatePayloads.fullPayload.selling_price, 31500);
+  assert.equal(updatePayloads.withoutVisualTonePayload.image_url, 'data:image/jpeg;base64,abc');
+  assert.equal('visual_tone' in updatePayloads.withoutVisualTonePayload, false);
+  assert.equal('image_url' in updatePayloads.corePayload, false);
+
+  const insertPayloads = buildMenuSupabasePayloads(menuNonUuidCat, true);
+  assert.equal(insertPayloads.fullPayload.category_id, null);
+
+  const validCatUuid = '11111111-1111-4111-8111-111111111111';
+  const menuUuidCat: MenuItem = { ...menuNonUuidCat, category_id: validCatUuid };
+  assert.equal(buildMenuSupabasePayloads(menuUuidCat, false).fullPayload.category_id, validCatUuid);
+});
+
+test('diffMenuRecipesForSync computes non-destructive update/insert/delete diff without wiping unchanged rows', () => {
+  const menuId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const itemA = '11111111-1111-4111-8111-111111111111';
+  const itemB = '22222222-2222-4222-8222-222222222222';
+  const itemC = '33333333-3333-4333-8333-333333333333';
+  const itemD = '44444444-4444-4444-8444-444444444444';
+
+  const existingRows = [
+    { id: 'db-1', inventory_item_id: itemA, quantity_needed: 20 }, // unchanged
+    { id: 'db-2', inventory_item_id: itemB, quantity_needed: 100 }, // qty changes to 150
+    { id: 'db-2-dup', inventory_item_id: itemB, quantity_needed: 100 }, // duplicate row -> delete
+    { id: 'db-3', inventory_item_id: itemC, quantity_needed: 1 }, // removed -> delete
+  ];
+
+  const targetRecipes = [
+    { id: 'local-1', menu_id: menuId, inventory_item_id: itemA, quantity_needed: 20 },
+    { id: 'local-2', menu_id: menuId, inventory_item_id: itemB, quantity_needed: 150 },
+    { id: 'local-4', menu_id: menuId, inventory_item_id: itemD, quantity_needed: 2 }, // newly added
+  ];
+
+  const diff = diffMenuRecipesForSync(menuId, existingRows, targetRecipes);
+  assert.deepEqual(diff.toUpdate, [{ id: 'db-2', inventory_item_id: itemB, quantity_needed: 150 }]);
+  assert.deepEqual(diff.toInsert, [{ menu_id: menuId, inventory_item_id: itemD, quantity_needed: 2 }]);
+  assert.deepEqual(diff.toDeleteIds, ['db-2-dup', 'db-3']);
+});
+
+test('buildMissingCatalog80sRecipesForExistingMenus restores missing HPP recipes without altering edited prices or existing recipes', () => {
+  const invSambosaId = '11111111-1111-4111-8111-111111111111';
+  const invFrySeasoningId = '22222222-2222-4222-8222-222222222222';
+  const existingInventory: InventoryItem[] = [
+    {
+      id: invSambosaId,
+      name: 'Bahan Sambosa', // word-set matches "Sambosa (Bahan)" even if renamed!
+      sku: 'CUSTOM-SMB',
+      category_type: 'raw_material',
+      unit: 'porsi',
+      current_stock: 15,
+      min_stock_threshold: 5,
+      last_purchase_price: 8200,
+      updated_at: '2026-12-06T00:00:00Z',
+    },
+    {
+      id: invFrySeasoningId,
+      name: 'Packaging + Seasoning Gorengan',
+      sku: 'PK-80S-FRY',
+      category_type: 'packaging',
+      unit: 'pcs',
+      current_stock: 100,
+      min_stock_threshold: 20,
+      last_purchase_price: 1100,
+      updated_at: '2026-12-06T00:00:00Z',
+    },
+  ];
+
+  const existingMenus: MenuItem[] = [
+    {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      category_id: 'cat-snack',
+      name: 'Sambosa',
+      description: 'Custom edited sambosa',
+      selling_price: 19500, // User's custom edited price (default catalog is 15000)
+      is_available: true,
+      visual_tone: 'pastry',
+      recipes: [], // HPP recipes lost!
+    },
+    {
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      category_id: 'cat-snack',
+      name: 'Roti Bakar',
+      description: 'Already has custom recipe',
+      selling_price: 22000,
+      is_available: true,
+      visual_tone: 'pastry',
+      recipes: [
+        {
+          id: 'custom-rec-1',
+          menu_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          inventory_item_id: invFrySeasoningId,
+          quantity_needed: 3,
+        },
+      ],
+    },
+  ];
+
+  const count = countMenusWithMissingCatalog80sRecipes(existingMenus, existingInventory);
+  assert.equal(count.restorableMenuCount, 1);
+  assert.deepEqual(count.menuNames, ['Sambosa']);
+
+  const backfills = buildMissingCatalog80sRecipesForExistingMenus(existingMenus, existingInventory);
+  assert.equal(backfills.length, 1);
+  assert.equal(backfills[0].menuId, existingMenus[0].id);
+  assert.equal(backfills[0].recipes.length, 2);
+  assert.equal(backfills[0].recipes[0].inventory_item_id, invSambosaId);
+  assert.equal(backfills[0].recipes[1].inventory_item_id, invFrySeasoningId);
+
+  // Confirm HPP is restored cleanly while user's edited selling_price (19500) is untouched
+  const restoredHpp = calculateMenuHpp(
+    existingMenus[0].selling_price,
+    backfills[0].recipes,
+    existingInventory
+  );
+  assert.equal(existingMenus[0].selling_price, 19500);
+  assert.equal(restoredHpp.totalHpp, 8200 + 1100);
+  assert.equal(restoredHpp.grossProfit, 19500 - 9300);
+});
+
 
 
 

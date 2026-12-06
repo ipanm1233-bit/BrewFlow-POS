@@ -202,9 +202,52 @@ export async function upsertInventoryItemToSupabase(
       return { mode: 'supabase', synced: true, id: data?.id ? String(data.id) : undefined };
     }
 
-    const { error } = await supabase!.from('inventory_items').update(payload).eq('id', item.id);
+    const { data: updatedRows, error } = await supabase!
+      .from('inventory_items')
+      .update(payload)
+      .eq('id', item.id)
+      .select('id');
     if (error) return { mode: 'supabase', synced: false, error: error.message };
-    return { mode: 'supabase', synced: true, id: item.id };
+    if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+      return { mode: 'supabase', synced: true, id: String(updatedRows[0].id) };
+    }
+
+    // Fallback: match by SKU if the local UUID was stale
+    if (item.sku) {
+      const { data: updatedBySku, error: skuErr } = await supabase!
+        .from('inventory_items')
+        .update(payload)
+        .eq('sku', item.sku)
+        .select('id')
+        .maybeSingle();
+      if (skuErr && isMissingColumnError(skuErr.message)) {
+        return { mode: 'supabase', synced: false, error: skuErr.message };
+      }
+      if (!skuErr && updatedBySku?.id) {
+        return { mode: 'supabase', synced: true, id: String(updatedBySku.id) };
+      }
+    }
+
+    const { data: existingRow } = await supabase!
+      .from('inventory_items')
+      .select('id')
+      .eq('id', item.id)
+      .maybeSingle();
+
+    if (existingRow?.id) {
+      return {
+        mode: 'supabase',
+        synced: false,
+        error:
+          'Perubahan inventori ditolak oleh kebijakan akses database (RLS). Pastikan login sebagai Owner/Manager aktif dan kebijakan UPDATE tabel inventory_items sudah aktif di Supabase.',
+      };
+    }
+
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: 'Item inventori tidak ditemukan di database Supabase. Silakan muat ulang data lalu coba lagi.',
+    };
   };
 
   try {
@@ -865,7 +908,147 @@ export async function deletePurchaseFromSupabase(params: {
 }
 
 /**
- * Persists a menu creation or update to Supabase `menus`.
+ * Pure helper: checks whether two menu recipe lists differ in effective
+ * (inventory_item_id, quantity_needed) pairs so editing a menu's selling_price,
+ * name, or photo NEVER triggers unnecessary writes to `menu_recipes`.
+ */
+export function haveMenuRecipesChanged(
+  prevRecipes: MenuRecipeItem[] | undefined,
+  nextRecipes: MenuRecipeItem[] | undefined
+): boolean {
+  const normalize = (list: MenuRecipeItem[] | undefined): Map<string, number> => {
+    const map = new Map<string, number>();
+    if (!Array.isArray(list)) return map;
+    for (const r of list) {
+      const itemId = String(r.inventory_item_id ?? '').trim();
+      const qty = Math.round((Number(r.quantity_needed) || 0) * 10000) / 10000;
+      if (!itemId || qty <= 0) continue;
+      map.set(itemId, qty);
+    }
+    return map;
+  };
+
+  const prevMap = normalize(prevRecipes);
+  const nextMap = normalize(nextRecipes);
+  if (prevMap.size !== nextMap.size) return true;
+  for (const [itemId, qty] of prevMap.entries()) {
+    if (nextMap.get(itemId) !== qty) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure helper: builds progressive fallback payloads for `menus` writes.
+ * On UPDATE, omits `category_id` if the local value is not a valid UUID so we
+ * never wipe a valid remote `category_id` to `null` or violate NOT NULL constraints.
+ */
+export function buildMenuSupabasePayloads(
+  menu: MenuItem,
+  isInsert: boolean
+): {
+  fullPayload: Record<string, unknown>;
+  withoutVisualTonePayload: Record<string, unknown>;
+  corePayload: Record<string, unknown>;
+} {
+  const categoryFragment: Record<string, unknown> = isUuid(menu.category_id)
+    ? { category_id: menu.category_id }
+    : isInsert
+      ? { category_id: null }
+      : {};
+
+  const corePayload: Record<string, unknown> = {
+    ...categoryFragment,
+    name: menu.name,
+    selling_price: menu.selling_price,
+    is_available: menu.is_available,
+  };
+
+  const withoutVisualTonePayload: Record<string, unknown> = {
+    ...corePayload,
+    description: menu.description,
+    image_url: menu.image_url ?? null,
+  };
+
+  const fullPayload: Record<string, unknown> = {
+    ...withoutVisualTonePayload,
+    visual_tone: menu.visual_tone,
+  };
+
+  return { fullPayload, withoutVisualTonePayload, corePayload };
+}
+
+export interface ExistingMenuRecipeDbRow {
+  id: string;
+  inventory_item_id: string;
+  quantity_needed: number;
+}
+
+export interface MenuRecipeSyncDiff {
+  toUpdate: Array<{ id: string; inventory_item_id: string; quantity_needed: number }>;
+  toInsert: Array<{ menu_id: string; inventory_item_id: string; quantity_needed: number }>;
+  toDeleteIds: string[];
+}
+
+/**
+ * Pure helper: computes a non-destructive diff (UPDATE changed qty, INSERT added,
+ * DELETE only removed/duplicate rows) so `menu_recipes` is NEVER blindly wiped before insert.
+ */
+export function diffMenuRecipesForSync(
+  menuId: string,
+  existingRows: ExistingMenuRecipeDbRow[],
+  targetRecipes: MenuRecipeItem[]
+): MenuRecipeSyncDiff {
+  const targetByItem = new Map<string, number>();
+  for (const r of targetRecipes) {
+    const itemId = String(r.inventory_item_id ?? '').trim();
+    const qty = Number(r.quantity_needed) || 0;
+    if (!itemId || !isUuid(itemId) || qty <= 0) continue;
+    targetByItem.set(itemId, qty);
+  }
+
+  const keptExistingByItem = new Map<string, ExistingMenuRecipeDbRow>();
+  const toDeleteIds: string[] = [];
+
+  for (const row of existingRows) {
+    const itemId = String(row.inventory_item_id ?? '').trim();
+    if (!targetByItem.has(itemId) || keptExistingByItem.has(itemId)) {
+      toDeleteIds.push(String(row.id));
+    } else {
+      keptExistingByItem.set(itemId, row);
+    }
+  }
+
+  const toUpdate: MenuRecipeSyncDiff['toUpdate'] = [];
+  const toInsert: MenuRecipeSyncDiff['toInsert'] = [];
+
+  for (const [itemId, targetQty] of targetByItem.entries()) {
+    const existing = keptExistingByItem.get(itemId);
+    if (existing) {
+      const existingQty = Math.round((Number(existing.quantity_needed) || 0) * 10000) / 10000;
+      const normalizedTarget = Math.round(targetQty * 10000) / 10000;
+      if (existingQty !== normalizedTarget) {
+        toUpdate.push({
+          id: String(existing.id),
+          inventory_item_id: itemId,
+          quantity_needed: targetQty,
+        });
+      }
+    } else {
+      toInsert.push({
+        menu_id: menuId,
+        inventory_item_id: itemId,
+        quantity_needed: targetQty,
+      });
+    }
+  }
+
+  return { toUpdate, toInsert, toDeleteIds };
+}
+
+/**
+ * Persists a menu creation or update to Supabase `menus` with affected-row
+ * verification (catching silent 0-row RLS rejections) and progressive fallback
+ * if optional columns (`visual_tone`, `description`, `image_url`) are absent.
  */
 export async function upsertMenuItemToSupabase(
   menu: MenuItem,
@@ -877,29 +1060,117 @@ export async function upsertMenuItemToSupabase(
   }
 
   try {
-    const payload = {
-      category_id: isUuid(menu.category_id) ? menu.category_id : null,
-      name: menu.name,
-      description: menu.description,
-      image_url: menu.image_url ?? null,
-      selling_price: menu.selling_price,
-      is_available: menu.is_available,
-      visual_tone: menu.visual_tone,
-    };
+    let targetId = isUuid(menu.id) ? menu.id : null;
+    let effectiveIsInsert = isNew;
 
-    if (isNew || !isUuid(menu.id)) {
-      const { data, error } = await supabase
+    // On edit of a non-UUID local menu ID, locate the real remote menu row by name first
+    // so we update the existing menu instead of inserting a duplicate.
+    if (!isNew && !targetId) {
+      const { data: matchedByName } = await supabase
         .from('menus')
-        .insert(payload)
         .select('id')
-        .single();
-      if (error) return { mode: 'supabase', synced: false, error: error.message };
-      return { mode: 'supabase', synced: true, id: data?.id ? String(data.id) : undefined };
+        .ilike('name', menu.name.trim())
+        .limit(1)
+        .maybeSingle();
+      if (matchedByName?.id && isUuid(String(matchedByName.id))) {
+        targetId = String(matchedByName.id);
+      } else {
+        effectiveIsInsert = true;
+      }
     }
 
-    const { error } = await supabase.from('menus').update(payload).eq('id', menu.id);
-    if (error) return { mode: 'supabase', synced: false, error: error.message };
-    return { mode: 'supabase', synced: true, id: menu.id };
+    const { fullPayload, withoutVisualTonePayload, corePayload } = buildMenuSupabasePayloads(
+      menu,
+      effectiveIsInsert
+    );
+
+    const attemptWrite = async (payload: Record<string, unknown>): Promise<SupabaseSyncStatus> => {
+      if (effectiveIsInsert || !targetId) {
+        const { data, error } = await supabase!
+          .from('menus')
+          .insert(payload)
+          .select('id')
+          .single();
+        if (error) return { mode: 'supabase', synced: false, error: error.message };
+        if (!data?.id) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error: 'Menu gagal disimpan ke database (tidak ada baris yang dikembalikan).',
+          };
+        }
+        return { mode: 'supabase', synced: true, id: String(data.id) };
+      }
+
+      const { data: updatedRows, error } = await supabase!
+        .from('menus')
+        .update(payload)
+        .eq('id', targetId)
+        .select('id');
+
+      if (error) return { mode: 'supabase', synced: false, error: error.message };
+      if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+        return { mode: 'supabase', synced: true, id: String(updatedRows[0].id) };
+      }
+
+      // 0 rows affected: verify whether row exists (RLS block) or ID was stale
+      const { data: existingRow } = await supabase!
+        .from('menus')
+        .select('id')
+        .eq('id', targetId)
+        .maybeSingle();
+
+      if (existingRow?.id) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Perubahan harga/menu ditolak oleh kebijakan akses database (RLS). Pastikan akun login adalah Owner/Manager aktif dan kebijakan UPDATE tabel menus sudah dijalankan di Supabase.',
+        };
+      }
+
+      // Stale ID: try finding by exact name (case-insensitive)
+      const { data: matchedByName } = await supabase!
+        .from('menus')
+        .select('id')
+        .ilike('name', menu.name.trim())
+        .limit(1)
+        .maybeSingle();
+
+      if (matchedByName?.id) {
+        const { data: retryRows, error: retryErr } = await supabase!
+          .from('menus')
+          .update(payload)
+          .eq('id', String(matchedByName.id))
+          .select('id');
+        if (retryErr) return { mode: 'supabase', synced: false, error: retryErr.message };
+        if (Array.isArray(retryRows) && retryRows.length > 0) {
+          return { mode: 'supabase', synced: true, id: String(retryRows[0].id) };
+        }
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Perubahan harga/menu ditolak oleh kebijakan akses database (RLS) pada tabel menus.',
+        };
+      }
+
+      return {
+        mode: 'supabase',
+        synced: false,
+        error: 'Menu tidak ditemukan di database Supabase. Silakan muat ulang halaman lalu coba lagi.',
+      };
+    };
+
+    const primaryRes = await attemptWrite(fullPayload);
+    if (!primaryRes.synced && isMissingColumnError(primaryRes.error)) {
+      const secondaryRes = await attemptWrite(withoutVisualTonePayload);
+      if (!secondaryRes.synced && isMissingColumnError(secondaryRes.error)) {
+        return await attemptWrite(corePayload);
+      }
+      return secondaryRes;
+    }
+    return primaryRes;
   } catch (err) {
     return {
       mode: 'supabase',
@@ -933,8 +1204,13 @@ export async function deleteMenuItemFromSupabase(
   }
 }
 
+// Per-menu serialization queue so rapid recipe edits never race or wipe `menu_recipes`.
+const menuRecipeSyncQueues = new Map<string, Promise<SupabaseSyncStatus>>();
+
 /**
- * Replaces a menu's BOM recipes in Supabase `menu_recipes`.
+ * Safely synchronizes a menu's BOM recipes to Supabase `menu_recipes` using
+ * serialized non-destructive diff updates (UPDATE changed qty -> INSERT new -> DELETE only removed).
+ * Never executes a blind `DELETE ALL` before `INSERT`.
  */
 export async function syncMenuRecipesToSupabase(
   menuId: string,
@@ -945,37 +1221,111 @@ export async function syncMenuRecipesToSupabase(
     return { mode: 'local', synced: true };
   }
 
-  try {
-    const { error: deleteErr } = await supabase
-      .from('menu_recipes')
-      .delete()
-      .eq('menu_id', menuId);
-
-    if (deleteErr) {
-      return { mode: 'supabase', synced: false, error: deleteErr.message };
-    }
-
-    const validRecipes = recipes.filter((r) => isUuid(r.inventory_item_id));
-    if (validRecipes.length > 0) {
-      const { error: insertErr } = await supabase.from('menu_recipes').insert(
-        validRecipes.map((r) => ({
-          menu_id: menuId,
-          inventory_item_id: r.inventory_item_id,
-          quantity_needed: r.quantity_needed,
-        }))
+  const runSync = async (): Promise<SupabaseSyncStatus> => {
+    try {
+      const validRecipes = recipes.filter(
+        (r) => isUuid(r.inventory_item_id) && Number(r.quantity_needed) > 0
       );
-      if (insertErr) {
-        return { mode: 'supabase', synced: false, error: insertErr.message };
-      }
-    }
 
-    return { mode: 'supabase', synced: true };
-  } catch (err) {
-    return {
-      mode: 'supabase',
-      synced: false,
-      error: err instanceof Error ? err.message : 'Gagal menyimpan resep HPP ke Supabase.',
-    };
+      // Guard: never wipe existing DB recipes if caller passed non-UUID local ingredient IDs
+      if (recipes.length > 0 && validRecipes.length === 0) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error:
+            'Resep HPP tidak dapat disimpan karena ID bahan baku belum tersinkron dengan database. Muat ulang halaman lalu coba lagi.',
+        };
+      }
+
+      const { data: existingData, error: fetchErr } = await supabase!
+        .from('menu_recipes')
+        .select('id, inventory_item_id, quantity_needed')
+        .eq('menu_id', menuId);
+
+      if (fetchErr) {
+        return { mode: 'supabase', synced: false, error: fetchErr.message };
+      }
+
+      const existingRows: ExistingMenuRecipeDbRow[] = Array.isArray(existingData)
+        ? existingData.map((row) => ({
+            id: String(row.id),
+            inventory_item_id: String(row.inventory_item_id),
+            quantity_needed: Number(row.quantity_needed) || 0,
+          }))
+        : [];
+
+      const diff = diffMenuRecipesForSync(menuId, existingRows, validRecipes);
+
+      // 1. UPDATE changed quantities first (verifying affected row)
+      for (const upd of diff.toUpdate) {
+        const { data: updatedRows, error: updErr } = await supabase!
+          .from('menu_recipes')
+          .update({ quantity_needed: upd.quantity_needed })
+          .eq('id', upd.id)
+          .select('id');
+        if (updErr) {
+          return { mode: 'supabase', synced: false, error: updErr.message };
+        }
+        if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error:
+              'Perubahan takaran resep HPP ditolak database (periksa kebijakan RLS tabel menu_recipes).',
+          };
+        }
+      }
+
+      // 2. INSERT newly added ingredients (before deleting anything)
+      if (diff.toInsert.length > 0) {
+        const { data: insertedRows, error: insertErr } = await supabase!
+          .from('menu_recipes')
+          .insert(diff.toInsert)
+          .select('id');
+        if (insertErr) {
+          return { mode: 'supabase', synced: false, error: insertErr.message };
+        }
+        if (!Array.isArray(insertedRows) || insertedRows.length === 0) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error:
+              'Penambahan bahan resep HPP ditolak database (periksa kebijakan RLS tabel menu_recipes).',
+          };
+        }
+      }
+
+      // 3. DELETE only removed or duplicate ingredient rows LAST
+      if (diff.toDeleteIds.length > 0) {
+        const { error: deleteErr } = await supabase!
+          .from('menu_recipes')
+          .delete()
+          .in('id', diff.toDeleteIds);
+        if (deleteErr) {
+          return { mode: 'supabase', synced: false, error: deleteErr.message };
+        }
+      }
+
+      return { mode: 'supabase', synced: true };
+    } catch (err) {
+      return {
+        mode: 'supabase',
+        synced: false,
+        error: err instanceof Error ? err.message : 'Gagal menyimpan resep HPP ke Supabase.',
+      };
+    }
+  };
+
+  const previous = menuRecipeSyncQueues.get(menuId) ?? Promise.resolve({ mode: 'supabase', synced: true });
+  const next = previous.catch(() => ({ mode: 'supabase' as const, synced: true })).then(runSync);
+  menuRecipeSyncQueues.set(menuId, next);
+
+  try {
+    return await next;
+  } finally {
+    if (menuRecipeSyncQueues.get(menuId) === next) {
+      menuRecipeSyncQueues.delete(menuId);
+    }
   }
 }
 

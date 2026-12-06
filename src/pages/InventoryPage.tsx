@@ -907,7 +907,8 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
             });
             if (!res.ok) {
               showFeedback(
-                `Perubahan lokal tersimpan, tetapi gagal sinkron ke database: ${res.error || 'Coba ulangi.'}`
+                `Gagal menyimpan perubahan inventori ke database (data dikembalikan): ${res.error || 'Coba ulangi.'}`,
+                'error'
               );
             } else {
               showFeedback(

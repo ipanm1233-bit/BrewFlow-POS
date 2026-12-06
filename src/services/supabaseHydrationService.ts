@@ -70,6 +70,7 @@ export interface HydratedSupabaseData {
   categories?: Category[];
   inventory?: InventoryItem[];
   menus?: MenuItem[];
+  recipesHydrated?: boolean;
   customers?: Customer[];
   orders?: OrderRecord[];
   purchases?: PurchaseRecord[];
@@ -249,9 +250,9 @@ export async function hydrateAllTablesFromSupabase(
     shiftCalibrationRes,
   ] = await Promise.allSettled([
     supabase.from('categories').select('*').order('sort_order', { ascending: true }),
-    supabase.from('inventory_items').select('*').order('name', { ascending: true }),
-    supabase.from('menus').select('*').order('name', { ascending: true }),
-    supabase.from('menu_recipes').select('*'),
+    supabase.from('inventory_items').select('*').order('name', { ascending: true }).limit(2000),
+    supabase.from('menus').select('*').order('name', { ascending: true }).limit(1000),
+    supabase.from('menu_recipes').select('*').limit(5000),
     supabase.from('customers').select('*').order('created_at', { ascending: false }).limit(2000),
     supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(1000),
     supabase.from('order_items').select('*').limit(5000),
@@ -375,15 +376,21 @@ export async function hydrateAllTablesFromSupabase(
   }
 
   if (menuRes.status === 'fulfilled' && !menuRes.value.error && Array.isArray(menuRes.value.data)) {
-    const recipeList: MenuRecipeItem[] =
-      recipeRes.status === 'fulfilled' && !recipeRes.value.error && Array.isArray(recipeRes.value.data)
-        ? recipeRes.value.data.map((r) => ({
-            id: String(r.id),
-            menu_id: String(r.menu_id),
-            inventory_item_id: String(r.inventory_item_id),
-            quantity_needed: Number(r.quantity_needed) || 0,
-          }))
-        : [];
+    const rawRecipeRows =
+      recipeRes.status === 'fulfilled' &&
+      !recipeRes.value.error &&
+      Array.isArray(recipeRes.value.data)
+        ? recipeRes.value.data
+        : null;
+    result.recipesHydrated = rawRecipeRows !== null;
+    const recipeList: MenuRecipeItem[] = rawRecipeRows
+      ? rawRecipeRows.map((r) => ({
+          id: String(r.id),
+          menu_id: String(r.menu_id),
+          inventory_item_id: String(r.inventory_item_id),
+          quantity_needed: Number(r.quantity_needed) || 0,
+        }))
+      : [];
 
     const recipesByMenu = new Map<string, MenuRecipeItem[]>();
     for (const r of recipeList) {
