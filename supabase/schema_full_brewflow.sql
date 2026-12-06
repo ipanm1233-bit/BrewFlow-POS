@@ -2671,6 +2671,9 @@ DECLARE
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
     FOREACH rt_tbl IN ARRAY ARRAY[
+      'categories',
+      'menus',
+      'menu_recipes',
       'operational_notifications',
       'restock_requests',
       'cashier_shifts',

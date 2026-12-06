@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Calculator,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   Layers,
   Lock,
@@ -47,6 +49,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
     categories,
     menus,
     inventory,
+    inventoryCostAccessBlocked,
     orders,
     settings,
     addMenuItem,
@@ -79,6 +82,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   const [confirmMenuBusy, setConfirmMenuBusy] = useState(false);
   const [syncingCatalog80s, setSyncingCatalog80s] = useState(false);
   const [restoringHppRecipes, setRestoringHppRecipes] = useState(false);
+  const [expandedHppMenuId, setExpandedHppMenuId] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<{
     message: string;
     tone: 'success' | 'error';
@@ -542,6 +546,26 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
         </div>
       )}
 
+      {isOwnerHppAuthorized && inventoryCostAccessBlocked && (
+        <div
+          role="alert"
+          data-testid="hpp-inventory-rls-warning"
+          className="flex items-start gap-2.5 rounded-xl border border-[#D97706]/40 bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D97706]" />
+          <div>
+            <p className="font-semibold">
+              Harga beli bahan baku belum terbaca dari database (HPP terbaca Rp 0)
+            </p>
+            <p className="mt-0.5 leading-relaxed">
+              Kebijakan akses (RLS) pada tabel <code className="font-mono">inventory_items</code>{' '}
+              membatasi pembacaan harga beli. Pastikan login sebagai Owner aktif dan jalankan skrip
+              RLS Supabase terbaru, lalu klik tombol <strong>Refresh</strong> di atas.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* TAB 1: Menu Catalog Table */}
       {effectiveTab === 'menus' && (
         <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF]">
@@ -692,19 +716,35 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                       )}
                     </div>
 
-                    <div className="flex items-center justify-end gap-1.5">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
                       {isOwnerHppAuthorized && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedMenuId(menu.id);
-                            setActiveTab('hpp');
-                          }}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E5E7EB] px-2.5 text-[11px] font-semibold text-[#1A2E26]"
-                        >
-                          <Calculator className="h-3.5 w-3.5 text-[#109A58]" />
-                          <span>Resep HPP</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedHppMenuId((prev) => (prev === menu.id ? null : menu.id))
+                            }
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#109A58]/35 bg-[#E6F5EE]/60 px-2.5 text-[11px] font-semibold text-[#109A58]"
+                          >
+                            <span>Detail HPP ({menu.recipes.length})</span>
+                            {expandedHppMenuId === menu.id ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedMenuId(menu.id);
+                              setActiveTab('hpp');
+                            }}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E5E7EB] px-2.5 text-[11px] font-semibold text-[#1A2E26]"
+                          >
+                            <Calculator className="h-3.5 w-3.5 text-[#109A58]" />
+                            <span>Resep HPP</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -726,6 +766,63 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
+
+                    {isOwnerHppAuthorized && expandedHppMenuId === menu.id && hpp && (
+                      <div className="space-y-2 rounded-xl border border-[#109A58]/25 bg-[#F4FBF7] p-3 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#1A2E26]">
+                            Rincian Bahan HPP ({menu.recipes.length} bahan)
+                          </span>
+                          <span className="font-bold text-[#109A58] tabular-nums">
+                            Total: {formatRupiah(hpp.totalHpp)}
+                          </span>
+                        </div>
+                        {menu.recipes.length === 0 ? (
+                          <p className="text-[#6B7280]">
+                            Belum ada komposisi bahan baku untuk menu ini.
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-[#E5E7EB]/80 rounded-lg border border-[#E5E7EB] bg-white">
+                            {menu.recipes.map((rec) => {
+                              const inv = inventory.find((i) => i.id === rec.inventory_item_id);
+                              if (!inv) {
+                                return (
+                                  <div
+                                    key={rec.id}
+                                    className="flex items-center justify-between px-2.5 py-1.5 text-[#B45309]"
+                                  >
+                                    <span>Bahan tidak ditemukan di Inventori</span>
+                                    <span className="tabular-nums">{rec.quantity_needed}</span>
+                                  </div>
+                                );
+                              }
+                              const lineCost = Math.round(
+                                inv.last_purchase_price * rec.quantity_needed
+                              );
+                              return (
+                                <div
+                                  key={rec.id}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate font-medium text-[#1A2E26]">
+                                      {inv.name}
+                                    </p>
+                                    <p className="text-[10px] text-[#6B7280] tabular-nums">
+                                      {rec.quantity_needed} {inv.unit} ×{' '}
+                                      {formatRupiah(inv.last_purchase_price)}
+                                    </p>
+                                  </div>
+                                  <span className="shrink-0 font-semibold text-[#1A2E26] tabular-nums">
+                                    {formatRupiah(lineCost)}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -775,8 +872,10 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                         inventory
                       )
                     : null;
+                  const isHppExpanded = isOwnerHppAuthorized && expandedHppMenuId === menu.id;
                   return (
-                    <tr key={menu.id} className="hover:bg-[#F4F6F5]/50">
+                    <React.Fragment key={menu.id}>
+                    <tr className="hover:bg-[#F4F6F5]/50">
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-3">
                           <ProductVisual
@@ -827,7 +926,24 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                       {isOwnerHppAuthorized && hpp && (
                         <>
                           <td className="px-5 py-3 text-right text-xs font-medium text-[#6B7280] tabular-nums whitespace-nowrap">
-                            {formatRupiah(hpp.totalHpp)}
+                            <p className="font-semibold text-[#1A2E26]">
+                              {formatRupiah(hpp.totalHpp)}
+                            </p>
+                            <button
+                              type="button"
+                              data-testid={`toggle-hpp-detail-${menu.id}`}
+                              onClick={() =>
+                                setExpandedHppMenuId((prev) => (prev === menu.id ? null : menu.id))
+                              }
+                              className="mt-0.5 inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[#109A58] hover:underline"
+                            >
+                              <span>Detail HPP ({menu.recipes.length} bahan)</span>
+                              {isHppExpanded ? (
+                                <ChevronUp className="h-3 w-3" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" />
+                              )}
+                            </button>
                           </td>
                           <td className="px-5 py-3 text-right text-xs font-semibold tabular-nums whitespace-nowrap">
                             <span
@@ -898,6 +1014,140 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                         </div>
                       </td>
                     </tr>
+                    {isHppExpanded && hpp && (
+                      <tr
+                        data-testid={`hpp-detail-panel-${menu.id}`}
+                        className="bg-[#F4FBF7]/80"
+                      >
+                        <td colSpan={8} className="px-6 py-4">
+                          <div className="space-y-3 rounded-xl border border-[#109A58]/25 bg-white p-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-xs font-bold text-[#1A2E26]">
+                                  Detail Perhitungan HPP — {menu.name}
+                                </p>
+                                <p className="text-[11px] text-[#6B7280] tabular-nums">
+                                  Harga Jual {formatRupiah(menu.selling_price)} · Total HPP{' '}
+                                  {formatRupiah(hpp.totalHpp)} · Food Cost{' '}
+                                  {formatPercent(hpp.foodCostPercent)} · Margin{' '}
+                                  {formatPercent(hpp.marginPercent)} · Profit{' '}
+                                  {formatRupiah(hpp.grossProfit)}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {menu.recipes.length === 0 &&
+                                  missingHppRecipes.menuNames.includes(menu.name) && (
+                                    <button
+                                      type="button"
+                                      disabled={restoringHppRecipes}
+                                      onClick={handleRestoreMissingHppRecipes}
+                                      className="inline-flex h-8 items-center gap-1 rounded-full border border-[#D97706] bg-[#FEF3C7] px-3 text-[11px] font-semibold text-[#92400E] hover:bg-[#FDE68A]"
+                                    >
+                                      <RotateCcw className="h-3 w-3" />
+                                      <span>Pulihkan Resep HPP</span>
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedMenuId(menu.id);
+                                    setActiveTab('hpp');
+                                  }}
+                                  className="inline-flex h-8 items-center gap-1 rounded-full bg-[#109A58] px-3 text-[11px] font-semibold text-white hover:bg-[#0D8A4E]"
+                                >
+                                  <Calculator className="h-3 w-3" />
+                                  <span>Atur Resep &amp; HPP</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {menu.recipes.length === 0 ? (
+                              <div className="rounded-lg border border-dashed border-[#D1D5DB] bg-[#F9FAFB] px-4 py-3 text-center text-xs text-[#6B7280]">
+                                Belum ada komposisi bahan resep untuk menu ini. Klik{' '}
+                                <strong>Atur Resep &amp; HPP</strong> untuk menambahkan bahan baku
+                                atau gunakan tombol <strong>Pulihkan Resep HPP</strong> jika
+                                tersedia.
+                              </div>
+                            ) : (
+                              <div className="overflow-x-auto rounded-lg border border-[#E5E7EB]">
+                                <table className="w-full text-left text-xs">
+                                  <thead>
+                                    <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/70 text-[11px] text-[#6B7280]">
+                                      <th className="px-3 py-2">Bahan Baku / Kemasan</th>
+                                      <th className="px-3 py-2 text-right">Takaran / Porsi</th>
+                                      <th className="px-3 py-2 text-right">Harga Beli / Unit</th>
+                                      <th className="px-3 py-2 text-right">Subtotal HPP</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#E5E7EB]">
+                                    {menu.recipes.map((rec) => {
+                                      const inv = inventory.find(
+                                        (i) => i.id === rec.inventory_item_id
+                                      );
+                                      if (!inv) {
+                                        return (
+                                          <tr
+                                            key={rec.id}
+                                            className="bg-[#FFFBEB] text-[#92400E]"
+                                          >
+                                            <td className="px-3 py-2 font-medium">
+                                              Bahan tidak ditemukan di Inventori{' '}
+                                              <span className="font-mono text-[10px] opacity-75">
+                                                ({rec.inventory_item_id.slice(0, 8)}…)
+                                              </span>
+                                            </td>
+                                            <td className="px-3 py-2 text-right tabular-nums">
+                                              {rec.quantity_needed}
+                                            </td>
+                                            <td className="px-3 py-2 text-right">—</td>
+                                            <td className="px-3 py-2 text-right font-semibold">
+                                              Rp 0
+                                            </td>
+                                          </tr>
+                                        );
+                                      }
+                                      const lineCost = Math.round(
+                                        inv.last_purchase_price * rec.quantity_needed
+                                      );
+                                      return (
+                                        <tr key={rec.id}>
+                                          <td className="px-3 py-2 font-medium text-[#1A2E26]">
+                                            {inv.name}
+                                            <span className="ml-1.5 font-mono text-[10px] text-[#6B7280]">
+                                              ({inv.sku})
+                                            </span>
+                                          </td>
+                                          <td className="px-3 py-2 text-right text-[#1A2E26] tabular-nums">
+                                            {rec.quantity_needed} {inv.unit}
+                                          </td>
+                                          <td className="px-3 py-2 text-right text-[#6B7280] tabular-nums">
+                                            {formatRupiah(inv.last_purchase_price)} / {inv.unit}
+                                          </td>
+                                          <td className="px-3 py-2 text-right font-semibold text-[#1A2E26] tabular-nums">
+                                            {formatRupiah(lineCost)}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                  <tfoot>
+                                    <tr className="border-t border-[#E5E7EB] bg-[#F9FAFB] font-bold text-[#1A2E26]">
+                                      <td colSpan={3} className="px-3 py-2 text-right">
+                                        Total Modal HPP per Porsi
+                                      </td>
+                                      <td className="px-3 py-2 text-right text-[#109A58] tabular-nums">
+                                        {formatRupiah(hpp.totalHpp)}
+                                      </td>
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </React.Fragment>
                   );
                 })
                 )}
@@ -926,9 +1176,14 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
             description="Panel Resep & Kalkulasi HPP hanya dapat diakses oleh akun dengan role Owner."
             onNavigateBack={() => setActiveTab('menus')}
           />
+        ) : !selectedMenu || !selectedHpp ? (
+          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-8 text-center">
+            <p className="text-sm font-semibold text-[#1A2E26]">Belum ada menu untuk dihitung HPP</p>
+            <p className="mt-1 text-xs text-[#6B7280]">
+              Tambahkan menu terlebih dahulu di tab Daftar Menu atau klik tombol Refresh di atas.
+            </p>
+          </div>
         ) : (
-          selectedMenu &&
-          selectedHpp && (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               {/* Left Selector List */}
               <div className="rounded-2xl border border-[#E5E7EB] bg-[#FFFFFF] p-4 lg:col-span-4">
@@ -1056,7 +1311,20 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                         {selectedMenu.recipes.length === 0 ? (
                           <tr>
                             <td colSpan={5} className="py-6 text-center text-[#6B7280]">
-                              Belum ada bahan resep untuk menu ini. Tambahkan bahan baku di bawah.
+                              <p>
+                                Belum ada bahan resep untuk menu ini. Tambahkan bahan baku di bawah.
+                              </p>
+                              {missingHppRecipes.menuNames.includes(selectedMenu.name) && (
+                                <button
+                                  type="button"
+                                  disabled={restoringHppRecipes}
+                                  onClick={handleRestoreMissingHppRecipes}
+                                  className="mt-2.5 inline-flex h-8 items-center gap-1.5 rounded-full border border-[#D97706] bg-[#FEF3C7] px-3.5 text-xs font-semibold text-[#92400E] hover:bg-[#FDE68A]"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  <span>Pulihkan Resep HPP Menu Ini</span>
+                                </button>
+                              )}
                             </td>
                           </tr>
                         ) : (
@@ -1064,7 +1332,39 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                             const inv = inventory.find(
                               (i) => i.id === recipe.inventory_item_id
                             );
-                            if (!inv) return null;
+                            if (!inv) {
+                              return (
+                                <tr
+                                  key={recipe.id}
+                                  data-testid={`unmatched-recipe-${recipe.id}`}
+                                  className="bg-[#FFFBEB] text-[#92400E]"
+                                >
+                                  <td className="py-3 pr-3 font-medium">
+                                    Bahan tidak ditemukan di Inventori
+                                    <span className="ml-1.5 font-mono text-[10px] opacity-75">
+                                      ({recipe.inventory_item_id.slice(0, 8)}…)
+                                    </span>
+                                  </td>
+                                  <td className="px-2 py-3 text-right tabular-nums">
+                                    {recipe.quantity_needed}
+                                  </td>
+                                  <td className="px-2 py-3 text-right text-[#B45309]">—</td>
+                                  <td className="px-3 py-3 text-right font-semibold tabular-nums">
+                                    Rp 0
+                                  </td>
+                                  <td className="py-3 pl-2 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveRecipeIngredient(recipe.id)}
+                                      aria-label="Hapus bahan tidak ditemukan dari resep"
+                                      className="rounded-lg p-1 text-[#B45309] hover:bg-[#FEF2F2] hover:text-[#EF4444]"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            }
                             const lineCost = Math.round(
                               inv.last_purchase_price * recipe.quantity_needed
                             );
@@ -1220,7 +1520,6 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
                 </div>
               </div>
             </div>
-          )
         ))}
 
       {/* Add / Edit Menu Modal */}

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {
   CashierShiftRecord,
+  MenuItem,
   PettyCashTransaction,
   PettyCashWeeklyBudget,
   StoreSettings,
@@ -14,6 +15,7 @@ import {
   mergeIncomingCashierShifts,
   mergeIncomingPettyCashTransactions,
   mergeIncomingPettyCashWeeklyBudgets,
+  mergeRealtimeMenuRowIntoMenus,
 } from './supabaseHydrationService';
 
 const DEFAULT_SETTINGS: StoreSettings = {
@@ -224,3 +226,100 @@ test('petty cash mappers and merge helpers reconcile transactions and weekly bud
   assert.equal(mergedBudgets[0].opening_balance, 50000);
   assert.equal(mergedBudgets[0].set_by_name, 'Siti');
 });
+
+test('mergeRealtimeMenuRowIntoMenus updates selling_price/fields on UPDATE while preserving recipes and bundle metadata', () => {
+  const initialMenus: MenuItem[] = [
+    {
+      id: 'menu-1',
+      category_id: 'cat-1',
+      name: "Kopi Susu 80's",
+      description: 'Signature',
+      image_url: 'https://example.com/old.jpg',
+      selling_price: 28000,
+      is_available: true,
+      visual_tone: 'espresso',
+      recipes: [
+        { id: 'rec-1', menu_id: 'menu-1', inventory_item_id: 'inv-1', quantity_needed: 18 },
+        { id: 'rec-2', menu_id: 'menu-1', inventory_item_id: 'inv-2', quantity_needed: 120 },
+      ],
+      is_bundle: true,
+      bundle_items: [{ menu_id: 'menu-2', menu_name: 'Sambosa', quantity: 1 }],
+    },
+    {
+      id: 'menu-2',
+      category_id: 'cat-2',
+      name: 'Sambosa',
+      description: 'Snack',
+      selling_price: 20000,
+      is_available: true,
+      visual_tone: 'pastry',
+      recipes: [{ id: 'rec-3', menu_id: 'menu-2', inventory_item_id: 'inv-3', quantity_needed: 3 }],
+    },
+  ];
+
+  const updated = mergeRealtimeMenuRowIntoMenus(
+    initialMenus,
+    {
+      id: 'menu-1',
+      category_id: 'cat-1',
+      name: "Kopi Susu 80's Special",
+      selling_price: 33500,
+      is_available: false,
+      image_url: 'https://example.com/new.jpg',
+    },
+    'UPDATE'
+  );
+
+  assert.equal(updated.length, 2);
+  const kopi = updated.find((m) => m.id === 'menu-1');
+  assert.ok(kopi);
+  assert.equal(kopi.selling_price, 33500);
+  assert.equal(kopi.name, "Kopi Susu 80's Special");
+  assert.equal(kopi.is_available, false);
+  assert.equal(kopi.image_url, 'https://example.com/new.jpg');
+  // Strictly preserves BOM recipes and bundle metadata!
+  assert.deepEqual(kopi.recipes, initialMenus[0].recipes);
+  assert.equal(kopi.is_bundle, true);
+  assert.deepEqual(kopi.bundle_items, [{ menu_id: 'menu-2', menu_name: 'Sambosa', quantity: 1 }]);
+  // Does not touch other menus
+  assert.deepEqual(updated.find((m) => m.id === 'menu-2'), initialMenus[1]);
+});
+
+test('mergeRealtimeMenuRowIntoMenus handles INSERT (sorted), DELETE, and invalid rows cleanly', () => {
+  const initialMenus: MenuItem[] = [
+    {
+      id: 'menu-2',
+      category_id: 'cat-1',
+      name: 'Matcha Latte',
+      description: '',
+      selling_price: 30000,
+      is_available: true,
+      visual_tone: 'matcha',
+      recipes: [],
+    },
+  ];
+
+  const afterInsert = mergeRealtimeMenuRowIntoMenus(
+    initialMenus,
+    {
+      id: 'menu-1',
+      category_id: 'cat-1',
+      name: 'Americano',
+      selling_price: 22000,
+      is_available: true,
+    },
+    'INSERT'
+  );
+  assert.equal(afterInsert.length, 2);
+  assert.equal(afterInsert[0].name, 'Americano');
+  assert.equal(afterInsert[0].selling_price, 22000);
+  assert.equal(afterInsert[1].name, 'Matcha Latte');
+
+  const afterDelete = mergeRealtimeMenuRowIntoMenus(afterInsert, { id: 'menu-2' }, 'DELETE');
+  assert.equal(afterDelete.length, 1);
+  assert.equal(afterDelete[0].id, 'menu-1');
+
+  const afterInvalid = mergeRealtimeMenuRowIntoMenus(afterDelete, null, 'UPDATE');
+  assert.strictEqual(afterInvalid, afterDelete);
+});
+

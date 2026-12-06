@@ -803,7 +803,33 @@ export function MenuFormModal({
                       <tbody className="divide-y divide-[#E5E7EB]">
                         {draftRecipes.map((recipe) => {
                           const inv = inventoryById.get(recipe.inventory_item_id);
-                          if (!inv) return null;
+                          if (!inv) {
+                            return (
+                              <tr key={recipe.id} className="bg-[#FFFBEB] text-[#92400E]">
+                                <td className="px-3 py-2 font-medium">
+                                  Bahan tidak ditemukan di Inventori{' '}
+                                  <span className="font-mono text-[10px] opacity-75">
+                                    ({recipe.inventory_item_id.slice(0, 8)}…)
+                                  </span>
+                                </td>
+                                <td className="px-2 py-2 text-right tabular-nums">
+                                  {recipe.quantity_needed}
+                                </td>
+                                <td className="px-2 py-2 text-right">—</td>
+                                <td className="px-3 py-2 text-right font-semibold">Rp 0</td>
+                                <td className="px-2 py-2 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveDraftIngredient(recipe.id)}
+                                    aria-label="Hapus bahan tidak ditemukan dari kalkulasi HPP"
+                                    className="rounded-lg p-1 text-[#B45309] hover:bg-[#FEF2F2] hover:text-[#EF4444]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          }
                           const lineCost = Math.round(
                             inv.last_purchase_price * recipe.quantity_needed
                           );

@@ -69,6 +69,7 @@ export function isUuid(value: string | null | undefined): boolean {
 export interface HydratedSupabaseData {
   categories?: Category[];
   inventory?: InventoryItem[];
+  inventoryCostAccessBlocked?: boolean;
   menus?: MenuItem[];
   recipesHydrated?: boolean;
   customers?: Customer[];
@@ -340,6 +341,7 @@ export async function hydrateAllTablesFromSupabase(
       updated_at: String(row.updated_at || new Date().toISOString()),
     }));
     result.inventory = mappedInv;
+    result.inventoryCostAccessBlocked = false;
     inventoryMap = new Map(mappedInv.map((item) => [item.id, item]));
   } else {
     // Fallback for Cashier role blocked by strict RLS on `inventory_items` (no cost/HPP exposed)
@@ -360,6 +362,7 @@ export async function hydrateAllTablesFromSupabase(
           updated_at: String(row.updated_at || new Date().toISOString()),
         }));
         result.inventory = mappedInv;
+        result.inventoryCostAccessBlocked = safeStockRows.length > 0;
         inventoryMap = new Map(mappedInv.map((item) => [item.id, item]));
       } else if (
         invRes.status === 'fulfilled' &&
@@ -367,10 +370,12 @@ export async function hydrateAllTablesFromSupabase(
         Array.isArray(invRes.value.data)
       ) {
         result.inventory = [];
+        result.inventoryCostAccessBlocked = false;
       }
     } catch {
       if (invRes.status === 'fulfilled' && !invRes.value.error && Array.isArray(invRes.value.data)) {
         result.inventory = [];
+        result.inventoryCostAccessBlocked = false;
       }
     }
   }
@@ -1317,8 +1322,57 @@ export function isOperationalSyncTableAvailable(): boolean {
 }
 
 /**
+/**
+ * Pure helper: merges a Supabase Realtime `postgres_changes` event for `public.menus`
+ * into the active local menu list while strictly preserving each menu's existing BOM `recipes`
+ * and bundle metadata.
+ */
+export function mergeRealtimeMenuRowIntoMenus(
+  prevMenus: MenuItem[],
+  row: Record<string, unknown> | null | undefined,
+  eventType: string
+): MenuItem[] {
+  if (!row || !row.id) return prevMenus;
+  const menuId = String(row.id);
+
+  if (eventType === 'DELETE') {
+    return prevMenus.filter((m) => m.id !== menuId);
+  }
+
+  const existing = prevMenus.find((m) => m.id === menuId);
+  const mapped: MenuItem = {
+    id: menuId,
+    category_id: String(row.category_id ?? existing?.category_id ?? ''),
+    name: String(row.name ?? existing?.name ?? ''),
+    description: String(row.description ?? existing?.description ?? ''),
+    image_url:
+      'image_url' in row
+        ? row.image_url
+          ? String(row.image_url)
+          : undefined
+        : existing?.image_url,
+    selling_price:
+      row.selling_price !== undefined && row.selling_price !== null
+        ? Number(row.selling_price) || 0
+        : existing?.selling_price ?? 0,
+    is_available:
+      row.is_available !== undefined ? row.is_available !== false : existing?.is_available ?? true,
+    visual_tone:
+      (row.visual_tone as MenuItem['visual_tone']) || existing?.visual_tone || 'espresso',
+    recipes: existing?.recipes ?? [],
+    is_bundle: existing?.is_bundle,
+    bundle_items: existing?.bundle_items,
+  };
+
+  if (existing) {
+    return prevMenus.map((m) => (m.id === menuId ? mapped : m));
+  }
+  return [...prevMenus, mapped].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
  * Lightweight cross-device polling fetch for operational notifications, restock requests,
- * cashier shifts, and petty cash records.
+ * cashier shifts, petty cash records, AND live menu catalog/prices + HPP recipes.
  * Works alongside Supabase Realtime so Kasir <-> Owner devices stay synchronized even if
  * WebSocket Realtime drops or is not yet enabled on the Supabase publication.
  */
@@ -1328,17 +1382,11 @@ export async function fetchLatestOperationalSyncFromSupabase(): Promise<{
   cashierShifts?: CashierShiftRecord[];
   pettyCashTransactions?: PettyCashTransaction[];
   pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
+  categories?: Category[];
+  menus?: MenuItem[];
+  recipesHydrated?: boolean;
 } | null> {
   if (!isSupabaseConfigured || !supabase) return null;
-  if (
-    opsNotificationsTableUnavailable &&
-    restockTableUnavailable &&
-    cashierShiftsTableUnavailable &&
-    pettyCashTxTableUnavailable &&
-    pettyCashBudgetsTableUnavailable
-  ) {
-    return null;
-  }
 
   const out: {
     notifications?: AppNotification[];
@@ -1346,9 +1394,67 @@ export async function fetchLatestOperationalSyncFromSupabase(): Promise<{
     cashierShifts?: CashierShiftRecord[];
     pettyCashTransactions?: PettyCashTransaction[];
     pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
+    categories?: Category[];
+    menus?: MenuItem[];
+    recipesHydrated?: boolean;
   } = {};
 
   const tasks: Array<Promise<void>> = [];
+
+  // Always keep live menu catalog (prices, availability, photos) & HPP recipes synced across devices
+  tasks.push(
+    (async () => {
+      const [catRes, menuRes, recipeRes] = await Promise.allSettled([
+        supabase.from('categories').select('*').order('sort_order', { ascending: true }),
+        supabase.from('menus').select('*').order('name', { ascending: true }).limit(1000),
+        supabase.from('menu_recipes').select('*').limit(5000),
+      ]);
+
+      if (catRes.status === 'fulfilled' && !catRes.value.error && Array.isArray(catRes.value.data)) {
+        out.categories = catRes.value.data.map((row) => ({
+          id: String(row.id),
+          name: String(row.name),
+          icon_name: (row.icon_name as Category['icon_name']) || 'coffee',
+          sort_order: Number(row.sort_order) || 0,
+        }));
+      }
+
+      if (menuRes.status === 'fulfilled' && !menuRes.value.error && Array.isArray(menuRes.value.data)) {
+        const rawRecipeRows =
+          recipeRes.status === 'fulfilled' &&
+          !recipeRes.value.error &&
+          Array.isArray(recipeRes.value.data)
+            ? recipeRes.value.data
+            : null;
+        out.recipesHydrated = rawRecipeRows !== null;
+        const recipesByMenu = new Map<string, MenuRecipeItem[]>();
+        if (rawRecipeRows) {
+          for (const r of rawRecipeRows) {
+            const mId = String(r.menu_id);
+            const list = recipesByMenu.get(mId) ?? [];
+            list.push({
+              id: String(r.id),
+              menu_id: mId,
+              inventory_item_id: String(r.inventory_item_id),
+              quantity_needed: Number(r.quantity_needed) || 0,
+            });
+            recipesByMenu.set(mId, list);
+          }
+        }
+        out.menus = menuRes.value.data.map((row) => ({
+          id: String(row.id),
+          category_id: String(row.category_id || ''),
+          name: String(row.name),
+          description: String(row.description || ''),
+          image_url: row.image_url ? String(row.image_url) : undefined,
+          selling_price: Number(row.selling_price) || 0,
+          is_available: row.is_available !== false,
+          visual_tone: (row.visual_tone as MenuItem['visual_tone']) || 'espresso',
+          recipes: recipesByMenu.get(String(row.id)) ?? [],
+        }));
+      }
+    })()
+  );
 
   if (!opsNotificationsTableUnavailable) {
     tasks.push(

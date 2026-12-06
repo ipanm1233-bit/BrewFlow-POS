@@ -184,6 +184,30 @@ export function POSPage({ searchQuery }: POSPageProps) {
     });
   }, [menus, selectedCategory, categories, searchQuery]);
 
+  // Keep open non-draft cart items aligned with the latest menu prices pushed by Owner
+  useEffect(() => {
+    if (activeDraftId) return;
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      const menuById = new Map(menus.map((m) => [m.id, m]));
+      let changed = false;
+      const next = prev.map((item) => {
+        const latest = menuById.get(item.menu.id);
+        if (!latest) return item;
+        if (
+          latest.selling_price !== item.menu.selling_price ||
+          latest.name !== item.menu.name ||
+          latest.image_url !== item.menu.image_url
+        ) {
+          changed = true;
+          return { ...item, menu: latest };
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+  }, [menus, activeDraftId]);
+
   const savedDrafts = useMemo(
     () => orders.filter((order) => order.status === 'draft'),
     [orders]

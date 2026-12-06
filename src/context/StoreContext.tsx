@@ -261,7 +261,6 @@ import {
   insertPettyCashTransactionToSupabase,
   insertRestockRequestToSupabase,
   insertWhatsAppLogToSupabase,
-  isOperationalSyncTableAvailable,
   isUuid,
   mapCashierShiftRow,
   mapOperationalNotificationRow,
@@ -272,6 +271,7 @@ import {
   mergeIncomingCashierShifts,
   mergeIncomingPettyCashTransactions,
   mergeIncomingPettyCashWeeklyBudgets,
+  mergeRealtimeMenuRowIntoMenus,
   persistMemberRedemptionToSupabase,
   persistMembershipProgramToSupabase,
   recordShiftCalibrationInSupabase,
@@ -492,6 +492,7 @@ interface StoreContextValue {
   ) => Promise<{ ok: boolean; error?: string }>;
   toggleVoucherActive: (voucherId: string) => void;
   deleteVoucher: (voucherId: string) => void;
+  inventoryCostAccessBlocked: boolean;
   refreshAllFromSupabase: () => Promise<void>;
   refreshOpnameWatcher: (enableSupabaseSync?: boolean) => Promise<void>;
   sendWhatsAppMessage: (input: SendWhatsAppActionInput) => Promise<WhatsAppLogEntry>;
@@ -1353,6 +1354,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
   const [menus, setMenus] = useState<MenuItem[]>(() => applyBundleMetaToMenus(INITIAL_MENUS));
   const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
+  const [inventoryCostAccessBlocked, setInventoryCostAccessBlocked] = useState<boolean>(false);
   const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
   const [cashierShifts, setCashierShifts] = useState<CashierShiftRecord[]>(loadInitialCashierShifts);
   const [shiftModalMode, setShiftModalMode] = useState<'start' | 'end' | 'history' | null>(null);
@@ -1638,7 +1640,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
 
     const runCrossDevicePoll = async () => {
-      if (cancelled || !supabase || !isOperationalSyncTableAvailable()) return;
+      if (cancelled || !supabase) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const {
@@ -1649,6 +1651,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const latest = await fetchLatestOperationalSyncFromSupabase();
         if (cancelled || !latest) return;
 
+        if (latest.categories && latest.categories.length > 0) {
+          setCategories(ensureAllCategoryTab(latest.categories));
+        }
+        if (latest.menus) {
+          const nextMenus = applyBundleMetaToMenus(latest.menus);
+          if (latest.recipesHydrated === false) {
+            setMenus((prev) => {
+              const prevRecipesByMenuId = new Map(prev.map((m) => [m.id, m.recipes]));
+              return nextMenus.map((m) => ({
+                ...m,
+                recipes: prevRecipesByMenuId.get(m.id) ?? m.recipes,
+              }));
+            });
+          } else {
+            setMenus(nextMenus);
+          }
+        }
         if (latest.notifications !== undefined) {
           setCustomNotifications((prev) => {
             const { merged } = reconcileRemoteOperationalNotifications(
@@ -1817,6 +1836,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 persistPettyCashBudgets(merged);
                 return merged;
               });
+            }
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'menus' },
+            (payload) => {
+              const row = (
+                payload.eventType === 'DELETE' ? payload.old : payload.new
+              ) as Record<string, unknown> | null;
+              if (!row || !row.id) return;
+              setMenus((prev) =>
+                applyBundleMetaToMenus(
+                  mergeRealtimeMenuRowIntoMenus(prev, row, payload.eventType)
+                )
+              );
+            }
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'menu_recipes' },
+            () => {
+              void runCrossDevicePoll();
             }
           )
           .subscribe();
@@ -6076,7 +6117,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (hydrated.categories && hydrated.categories.length > 0) {
           setCategories(ensureAllCategoryTab(hydrated.categories));
         }
-        if (hydrated.inventory) setInventory(hydrated.inventory);
+        if (hydrated.inventory) {
+          setInventory(hydrated.inventory);
+          setInventoryCostAccessBlocked(Boolean(hydrated.inventoryCostAccessBlocked));
+        }
         if (hydrated.menus) {
           const nextMenus = applyBundleMetaToMenus(hydrated.menus);
           if (hydrated.recipesHydrated === false) {
@@ -7603,6 +7647,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       updateVoucher,
       toggleVoucherActive,
       deleteVoucher,
+      inventoryCostAccessBlocked,
       refreshAllFromSupabase,
       refreshOpnameWatcher,
       sendWhatsAppMessage,
@@ -7739,6 +7784,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       updateVoucher,
       toggleVoucherActive,
       deleteVoucher,
+      inventoryCostAccessBlocked,
       refreshAllFromSupabase,
       refreshOpnameWatcher,
       sendWhatsAppMessage,
