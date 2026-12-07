@@ -19,6 +19,9 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
 6. Jalankan **`supabase/fix_pos_rpc_and_employee_rls.sql`** (idempoten). File ini memperbaiki `get_pos_stock_levels()` (enum `category_type` → `text`) dan policy baca `employees`.
    - Wajib agar kasir tetap bisa membaca stok tanpa akses HPP/harga beli. Tanpa ini, RPC stok gagal dengan `42804` dan daftar stok kasir kosong.
    - Policy `employees` yang lama melakukan query langsung ke `app_sessions`, sehingga muncul `permission denied for table app_sessions`.
+7. Jalankan **`supabase/add_performance_indexes.sql`** (idempoten). File ini menambahkan index untuk polling & laporan.
+   - Mengurangi risiko `DbConnectionTimeout` / HTTP 544 saat beberapa perangkat memakai POS bersamaan.
+   - Setelah dijalankan, hard refresh semua perangkat.
 
 ## 2. Setup Google OAuth & Checklist Keamanan Auth Supabase
 
