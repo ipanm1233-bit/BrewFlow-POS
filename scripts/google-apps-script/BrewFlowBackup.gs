@@ -25,12 +25,25 @@
 
 var P = PropertiesService.getScriptProperties();
 
+/**
+ * Supabase Project URL harus berupa:
+ *   https://<project-ref>.supabase.co
+ * Bukan dashboard URL, bukan URL /rest/v1, bukan pooler.
+ */
+function normalizeSupabaseUrl_(raw) {
+  var value = String(raw || '').trim().replace(/^["']|["']$/g, '');
+  value = value.replace(/\/+$/, '');
+  value = value.replace(/\/rest\/v1$/i, '');
+  value = value.replace(/\/auth\/v1$/i, '');
+  return value.replace(/\/+$/, '');
+}
+
 var CONFIG = {
-  url: (P.getProperty('SUPABASE_URL') || '').replace(/\/+$/, ''),
-  key: P.getProperty('SUPABASE_ANON_KEY') || '',
-  username: P.getProperty('BACKUP_USERNAME') || '',
-  password: P.getProperty('BACKUP_PASSWORD') || '',
-  folderId: P.getProperty('BACKUP_FOLDER_ID') || '',
+  url: normalizeSupabaseUrl_(P.getProperty('SUPABASE_URL')),
+  key: (P.getProperty('SUPABASE_ANON_KEY') || '').trim(),
+  username: (P.getProperty('BACKUP_USERNAME') || '').trim(),
+  password: (P.getProperty('BACKUP_PASSWORD') || '').trim(),
+  folderId: (P.getProperty('BACKUP_FOLDER_ID') || '').trim(),
   retentionDays: Number(P.getProperty('RETENTION_DAYS') || 30),
   pageSize: 1000,
   maxRows: 200000,
@@ -109,6 +122,12 @@ function assertConfig_() {
   if (!CONFIG.password) missing.push('BACKUP_PASSWORD');
   if (missing.length) {
     throw new Error('Lengkapi Script Properties: ' + missing.join(', '));
+  }
+  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(CONFIG.url)) {
+    throw new Error(
+      'SUPABASE_URL tidak valid: ' + CONFIG.url +
+      '\nGunakan format https://<project-ref>.supabase.co tanpa /rest/v1, tanpa tanda kutip, dan tanpa spasi.'
+    );
   }
 }
 
