@@ -142,6 +142,66 @@ Cara ini tidak otomatis dan mudah terlupa. Apps Script lebih disarankan.
 
 ---
 
+## Troubleshooting
+
+### `Login HTTP 404: PGRST125 Invalid path specified in request URL`
+
+Penyebab hampir selalu `SUPABASE_URL` salah. Nilai yang benar **hanya**:
+
+```
+https://<project-ref>.supabase.co
+```
+
+Contoh benar:
+
+```
+https://zqyzsaxmirnmfdnkeebo.supabase.co
+```
+
+Yang **salah**:
+
+```
+https://zqyzsaxmirnmfdnkeebo.supabase.co/rest/v1
+https://supabase.com/dashboard/project/zqyzsaxmirnmfdnkeebo
+https://zqyzsaxmirnmfdnkeebo.supabase.co/
+"https://zqyzsaxmirnmfdnkeebo.supabase.co"
+```
+
+Perbaiki di **Script Properties → SUPABASE_URL**, simpan, lalu jalankan `setup` lagi.
+Script versi terbaru sudah otomatis membuang spasi, tanda kutip, trailing slash,
+dan `/rest/v1` yang tidak sengaja ikut tersalin.
+
+### `Login gagal: Username atau kata sandi tidak sesuai`
+
+- Pastikan akun backup aktif.
+- Coba login akun tersebut lewat aplikasi BrewFlow.
+- Jika salah 5 kali, akun terkunci 15 menit.
+
+### `permission denied` pada tabel tertentu
+
+Akun backup belum punya role yang cukup. Gunakan role Owner, atau hapus tabel
+tersebut dari daftar `TABLES`.
+
+### `column ... does not exist` saat backup
+
+Versi lama script memakai kolom `id`/`created_at` yang tidak ada di beberapa tabel:
+
+- `daily_order_counters` → kolom kuncinya `order_date`
+- `employee_allowance_quotas` → kolom kuncinya `employee_id`
+- `login_audit_logs` → kolom waktunya `logged_in_at`
+
+Copy ulang **`scripts/google-apps-script/BrewFlowBackup.gs` versi terbaru**,
+lalu jalankan `backupAll` lagi. Tidak perlu mengubah database.
+
+### `employees: permission denied for table app_sessions`
+
+Ini bug policy lama. Script versi terbaru membaca karyawan lewat RPC
+`get_all_employees_for_owner` (bukan SELECT langsung), jadi backup tetap jalan.
+Untuk memperbaiki policy-nya secara permanen, jalankan
+`supabase/fix_pos_rpc_and_employee_rls.sql` (PR #5).
+
+---
+
 ## Catatan keamanan
 
 - Script memakai **anon key + login username/password**; tidak memakai service role.
