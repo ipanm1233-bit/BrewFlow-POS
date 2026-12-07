@@ -2992,3 +2992,24 @@ CREATE TRIGGER trg_prevent_non_draft_order_delete
   BEFORE DELETE ON public.orders
   FOR EACH ROW
   EXECUTE FUNCTION public.prevent_non_draft_order_delete();
+
+-- =============================================================================
+-- 16. INDEX PERFORMA POLLING & LAPORAN
+-- =============================================================================
+-- Tanpa index, polling 30 detik dari beberapa perangkat dapat memicu full scan
+-- pada orders/order_items/notifications. Index ini menjaga query tetap ringan
+-- di Supabase Free dan mengurangi risiko connection timeout.
+CREATE INDEX IF NOT EXISTS menus_category_id_idx ON public.menus (category_id);
+CREATE INDEX IF NOT EXISTS menus_name_idx ON public.menus (name);
+CREATE INDEX IF NOT EXISTS menu_recipes_menu_id_idx ON public.menu_recipes (menu_id);
+CREATE INDEX IF NOT EXISTS menu_recipes_inventory_item_id_idx ON public.menu_recipes (inventory_item_id);
+CREATE INDEX IF NOT EXISTS orders_created_at_idx ON public.orders (created_at DESC);
+CREATE INDEX IF NOT EXISTS order_items_order_id_idx ON public.order_items (order_id);
+CREATE INDEX IF NOT EXISTS order_items_menu_id_idx ON public.order_items (menu_id);
+CREATE INDEX IF NOT EXISTS operational_notifications_created_at_idx ON public.operational_notifications (created_at DESC);
+CREATE INDEX IF NOT EXISTS restock_requests_created_at_idx ON public.restock_requests (created_at DESC);
+CREATE INDEX IF NOT EXISTS customers_created_at_idx ON public.customers (created_at DESC);
+CREATE INDEX IF NOT EXISTS purchases_purchase_date_idx ON public.purchases (purchase_date DESC);
+CREATE INDEX IF NOT EXISTS stock_opname_logs_completed_at_idx ON public.stock_opname_logs (completed_at DESC);
+CREATE INDEX IF NOT EXISTS stock_opname_details_opname_log_id_idx ON public.stock_opname_details (opname_log_id);
+CREATE INDEX IF NOT EXISTS login_audit_logs_logged_in_at_idx ON public.login_audit_logs (logged_in_at DESC);

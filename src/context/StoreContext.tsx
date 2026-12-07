@@ -1686,14 +1686,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     window.addEventListener('storage', handleStorage);
 
-    // Cross-device real-time sync via Supabase Realtime + 15s polling fallback
+    // Cross-device real-time sync via Supabase Realtime + 30s polling fallback
     let realtimeChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
     let pollTimer: number | null = null;
     let cancelled = false;
+    let pollInFlight = false;
+    let pollFailureCount = 0;
+    let pollBackoffUntil = 0;
+    const POLL_INTERVAL_MS = 30_000;
+    const POLL_MAX_BACKOFF_MS = 5 * 60_000;
 
     const runCrossDevicePoll = async () => {
-      if (cancelled || !supabase) return;
+      if (cancelled || !supabase || pollInFlight) return;
+      if (Date.now() < pollBackoffUntil) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      pollInFlight = true;
       try {
         const {
           data: { session },
@@ -1787,8 +1794,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             return merged;
           });
         }
+        pollFailureCount = 0;
+        pollBackoffUntil = 0;
       } catch {
-        // Ignore transient network polling errors
+        // Back off instead of retrying every 30s while Supabase is overloaded.
+        pollFailureCount = Math.min(pollFailureCount + 1, 5);
+        pollBackoffUntil =
+          Date.now() + Math.min(POLL_INTERVAL_MS * 2 ** pollFailureCount, POLL_MAX_BACKOFF_MS);
+      } finally {
+        pollInFlight = false;
       }
     };
     
@@ -1936,9 +1950,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       pollTimer = window.setInterval(() => {
         void runCrossDevicePoll();
-      }, 15_000);
+      }, POLL_INTERVAL_MS);
 
-      // Pull the latest catalog immediately on mount instead of waiting 15s.
+      // Pull the latest catalog immediately on mount instead of waiting 30s.
       void runCrossDevicePoll();
     }
 

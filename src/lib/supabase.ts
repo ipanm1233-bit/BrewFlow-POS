@@ -74,6 +74,59 @@ const sessionAwareFetch: typeof fetch = (input, init) => {
 };
 
 /**
+ * Limits concurrent GET/HEAD requests from one browser tab.
+ *
+ * Login and hydration fire many reads at once. On Supabase Free, a spike from
+ * several devices can exhaust the Postgres/PostgREST pool and cause
+ * `DbConnectionTimeout` / HTTP 544 for every user. Writes (POST/PATCH/DELETE)
+ * deliberately bypass the queue so checkout and menu edits are never delayed.
+ */
+const MAX_CONCURRENT_READS = 4;
+let activeReads = 0;
+const readWaiters: Array<() => void> = [];
+
+function acquireReadSlot(): Promise<void> {
+  if (activeReads < MAX_CONCURRENT_READS) {
+    activeReads += 1;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    readWaiters.push(() => {
+      activeReads += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseReadSlot(): void {
+  activeReads = Math.max(0, activeReads - 1);
+  const next = readWaiters.shift();
+  if (next) next();
+}
+
+function resolveRequestMethod(input: RequestInfo | URL, init?: RequestInit): string {
+  if (init?.method) return init.method.toUpperCase();
+  if (typeof Request !== 'undefined' && input instanceof Request) {
+    return input.method.toUpperCase();
+  }
+  return 'GET';
+}
+
+const limitedFetch: typeof fetch = async (input, init) => {
+  const method = resolveRequestMethod(input, init);
+  if (method !== 'GET' && method !== 'HEAD') {
+    return sessionAwareFetch(input, init);
+  }
+
+  await acquireReadSlot();
+  try {
+    return await sessionAwareFetch(input, init);
+  } finally {
+    releaseReadSlot();
+  }
+};
+
+/**
  * Explicit safe column projection for `public.employees`.
  * Never includes `password_hash` (restricted by PostgreSQL column-level GRANTs to prevent 42501 errors).
  */
@@ -89,7 +142,7 @@ export const supabase = isSupabaseConfigured
         flowType: 'pkce',
       },
       global: {
-        fetch: sessionAwareFetch,
+        fetch: limitedFetch,
       },
     })
   : null;
