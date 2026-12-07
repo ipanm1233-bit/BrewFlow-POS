@@ -62,7 +62,7 @@ var TABLES = [
   { name: 'inventory_items', select: 'id,name,sku,category_type,expense_category,unit,current_stock,min_stock_threshold,last_purchase_price,asset_condition,updated_at', order: 'name.asc' },
   { name: 'orders', select: '*', order: 'created_at.asc' },
   { name: 'order_items', select: '*', order: 'id.asc' },
-  { name: 'daily_order_counters', select: '*', order: 'id.asc' },
+  { name: 'daily_order_counters', select: '*', order: 'order_date.asc' },
   { name: 'customers', select: '*', order: 'created_at.asc' },
   { name: 'vouchers', select: '*', order: 'created_at.asc' },
   { name: 'member_redemption_logs', select: '*', order: 'redeemed_at.asc' },
@@ -79,14 +79,12 @@ var TABLES = [
   { name: 'stock_opname_details', select: '*', order: 'id.asc' },
   { name: 'operational_notifications', select: '*', order: 'created_at.asc' },
   { name: 'whatsapp_logs', select: '*', order: 'sent_at.asc' },
-  { name: 'employee_allowance_quotas', select: '*', order: 'id.asc' },
+  { name: 'employee_allowance_quotas', select: '*', order: 'employee_id.asc' },
   { name: 'employee_allowance_logs', select: '*', order: 'consumed_at.asc' },
   { name: 'shift_calibrations', select: '*', order: 'created_at.asc' },
   { name: 'store_videos', select: '*', order: 'sort_order.asc' },
-  { name: 'employees',
-    select: 'id,full_name,email,username,role,phone_number,is_active,shift,position,employment_status,monthly_salary,join_date,emergency_contact,notes,created_at',
-    order: 'created_at.asc' },
-  { name: 'login_audit_logs', select: '*', order: 'created_at.asc' },
+  { name: 'employees', rpc: 'get_all_employees_for_owner', rpcKey: 'employees' },
+  { name: 'login_audit_logs', select: '*', order: 'logged_in_at.asc' },
   { name: 'store_settings',
     select: 'id,shop_name,address,phone,customer_service_contact,tax_enabled,tax_percent,tax_label,' +
       'receipt_paper_width,receipt_header_text,receipt_footer_text,receipt_show_logo,' +
@@ -210,6 +208,32 @@ function fetchTable_(token, table, select, order) {
   }
 
   return rows;
+}
+
+function fetchRpcRows_(token, rpcName, key) {
+  var response = UrlFetchApp.fetch(CONFIG.url + '/rest/v1/rpc/' + rpcName, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      apikey: CONFIG.key,
+      Authorization: 'Bearer ' + CONFIG.key,
+      'x-client-info': 'brewflow-backup; bf-sess=' + token
+    },
+    payload: '{}',
+    muteHttpExceptions: true
+  });
+
+  var code = response.getResponseCode();
+  var body = response.getContentText();
+  if (code !== 200) {
+    throw new Error(rpcName + ' HTTP ' + code + ': ' + body.slice(0, 300));
+  }
+
+  var data = JSON.parse(body);
+  if (!data || data.ok !== true) {
+    throw new Error(rpcName + ': ' + (data && data.error ? data.error : 'gagal membaca data'));
+  }
+  return data[key] || [];
 }
 
 function normalizeCell_(value) {
@@ -338,7 +362,9 @@ function backupAll() {
 
   TABLES.forEach(function (table) {
     try {
-      var rows = fetchTable_(token, table.name, table.select, table.order);
+      var rows = table.rpc
+        ? fetchRpcRows_(token, table.rpc, table.rpcKey)
+        : fetchTable_(token, table.name, table.select, table.order);
       var count = writeTable_(spreadsheet, table.name, rows);
       totalRows += count;
       info.push([table.name, count]);
