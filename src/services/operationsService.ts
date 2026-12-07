@@ -1064,6 +1064,23 @@ export function verifyPersistedMenuPrice(
 }
 
 /**
+ * Pure helper: verifies the menu photo URL was actually persisted. Catches
+ * outdated schemas (missing `image_url` column) and silent column fallbacks
+ * that previously made uploaded photos disappear after a reload.
+ */
+export function verifyPersistedMenuImage(
+  row: Record<string, unknown> | null | undefined,
+  expectedImageUrl: string | undefined | null
+): boolean {
+  const expected = (expectedImageUrl ?? '').trim();
+  if (!expected) return true; // No photo expected: nothing to verify
+  if (!row) return false;
+  if (!('image_url' in row)) return false;
+  const actual = typeof row.image_url === 'string' ? row.image_url.trim() : '';
+  return actual === expected;
+}
+
+/**
  * Persists a menu creation or update to Supabase `menus` with affected-row +
  * persisted-price verification (catching silent 0-row RLS rejections), optional
  * `update_menu_item_atomic` RPC fallback, and progressive fallback if optional
@@ -1117,12 +1134,26 @@ export async function upsertMenuItemToSupabase(
       savedId: string
     ): Promise<SupabaseSyncStatus> => {
       try {
-        const { data: readBack, error: readErr } = await supabase!
-          .from('menus')
-          .select('id, selling_price')
-          .eq('id', savedId)
-          .maybeSingle();
+        const { data: readBack, error: readErr } = menu.image_url
+          ? await supabase!
+              .from('menus')
+              .select('id, selling_price, image_url')
+              .eq('id', savedId)
+              .maybeSingle()
+          : await supabase!
+              .from('menus')
+              .select('id, selling_price')
+              .eq('id', savedId)
+              .maybeSingle();
         if (readErr) {
+          if (menu.image_url && isMissingColumnError(readErr.message)) {
+            return {
+              mode: 'supabase',
+              synced: false,
+              error:
+                'Kolom image_url belum ada di tabel menus, sehingga foto menu tidak tersimpan. Jalankan supabase/schema_full_brewflow.sql (ALTER TABLE menus ADD COLUMN IF NOT EXISTS image_url text) lalu unggah ulang foto.',
+            };
+          }
           return {
             mode: 'supabase',
             synced: false,
@@ -1144,6 +1175,19 @@ export async function upsertMenuItemToSupabase(
             error: `Verifikasi ulang database gagal: harga di tabel menus masih ${Number(
               (readBack as Record<string, unknown>).selling_price
             )} (bukan ${menu.selling_price}). Periksa trigger/RLS tabel menus di Supabase.`,
+          };
+        }
+        if (
+          !verifyPersistedMenuImage(
+            readBack as Record<string, unknown>,
+            menu.image_url
+          )
+        ) {
+          return {
+            mode: 'supabase',
+            synced: false,
+            error:
+              'Foto menu gagal tersimpan permanen (kolom image_url kosong atau berbeda setelah baca ulang). Pastikan bucket menu-images sudah dibuat dan kolom image_url ada di tabel menus.',
           };
         }
       } catch (readEx) {

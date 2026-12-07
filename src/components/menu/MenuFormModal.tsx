@@ -8,7 +8,10 @@ import {
   formatBundleItemsSummary,
 } from '../../utils/bundleMenu';
 import { formatPercent, formatRupiah } from '../../utils/format';
-import { compressImageFileToDataUrl } from '../../utils/imageCompression';
+import {
+  uploadMenuImage,
+  type MenuImageUploadProgress,
+} from '../../services/menuImageService';
 import { haveMenuRecipesChanged } from '../../services/operationsService';
 import { inferCategoryVisualTone, resolveMenuCategoryId } from '../../utils/menuCategoryMatcher';
 import { calculateMenuHpp } from '../../utils/posCalculations';
@@ -70,6 +73,8 @@ export function MenuFormModal({
   const [recipeInlineError, setRecipeInlineError] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageProgress, setImageProgress] = useState<MenuImageUploadProgress | null>(null);
+  const [imageWarning, setImageWarning] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const consumableInventory = useMemo(
@@ -124,6 +129,8 @@ export function MenuFormModal({
       setBundleItems([]);
       setDraftRecipes([]);
     }
+    setImageProgress(null);
+    setImageWarning(null);
     setSelectedBundleMenuId(availableConstituentMenus[0]?.id ?? '');
     setSelectedBundleQty('1');
     setIngredientId(consumableInventory[0]?.id ?? '');
@@ -243,20 +250,23 @@ export function MenuFormModal({
     if (!file) return;
 
     setUploadingImage(true);
+    setImageWarning(null);
+    setErrorMsg(null);
+    setImageProgress({ stage: 'validating', percent: 2, message: 'Menyiapkan foto…' });
     try {
-      const compressedDataUrl = await compressImageFileToDataUrl(file, {
-        maxWidth: 640,
-        maxHeight: 640,
-        quality: 0.82,
+      const result = await uploadMenuImage(file, {
+        menuId: editingMenu?.id ?? null,
+        onProgress: setImageProgress,
       });
-      setImageUrl(compressedDataUrl);
-      setErrorMsg(null);
+      setImageUrl(result.url);
+      if (result.warning) setImageWarning(result.warning);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
           : 'Gagal memproses gambar. Gunakan file JPG/PNG/WEBP.'
       );
+      setImageProgress(null);
     } finally {
       setUploadingImage(false);
     }
@@ -305,6 +315,10 @@ export function MenuFormModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (uploadingImage) {
+      setErrorMsg('Tunggu proses unggah foto selesai sebelum menyimpan menu.');
+      return;
+    }
     const priceNum = Number(sellingPrice);
     if (!name.trim()) {
       setErrorMsg('Nama menu wajib diisi.');
@@ -340,26 +354,33 @@ export function MenuFormModal({
           haveMenuRecipesChanged(editingMenu.recipes, draftRecipes);
 
     setSubmitting(true);
-    await onSubmit(
-      {
-        name,
-        category_id: effectiveCategoryId,
-        selling_price: priceNum,
-        description: description.trim() || defaultDesc,
-        visual_tone:
-          editingMenu?.visual_tone ??
-          CATEGORY_DEFAULT_TONES[effectiveCategoryId] ??
-          inferCategoryVisualTone(effectiveCategoryId, categories),
-        image_url: imageUrl,
-        is_available: isAvailable,
-        is_bundle: isBundle,
-        bundle_items: isBundle ? bundleItems : [],
-        ...(shouldSubmitRecipes ? { recipes: draftRecipes } : {}),
-      },
-      editingMenu?.id ?? null
-    );
-    setSubmitting(false);
-    onClose();
+    try {
+      await onSubmit(
+        {
+          name,
+          category_id: effectiveCategoryId,
+          selling_price: priceNum,
+          description: description.trim() || defaultDesc,
+          visual_tone:
+            editingMenu?.visual_tone ??
+            CATEGORY_DEFAULT_TONES[effectiveCategoryId] ??
+            inferCategoryVisualTone(effectiveCategoryId, categories),
+          image_url: imageUrl,
+          is_available: isAvailable,
+          is_bundle: isBundle,
+          bundle_items: isBundle ? bundleItems : [],
+          ...(shouldSubmitRecipes ? { recipes: draftRecipes } : {}),
+        },
+        editingMenu?.id ?? null
+      );
+      setSubmitting(false);
+      onClose();
+    } catch (err) {
+      setSubmitting(false);
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal menyimpan menu. Silakan coba lagi.'
+      );
+    }
   };
 
   return (
@@ -426,7 +447,7 @@ export function MenuFormModal({
                 <div className="min-w-0 flex-1 space-y-2">
                   <p className="text-xs font-semibold text-[#1A2E26]">Foto Produk Menu</p>
                   <p className="text-[11px] text-[#6B7280]">
-                    Format JPG/PNG/WEBP, maks. 10 MB (otomatis dikompresi).
+                    Format JPG/PNG/WEBP, maks. 12 MB (otomatis dikompresi &amp; disimpan ke cloud).
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
@@ -446,17 +467,19 @@ export function MenuFormModal({
                       <ImagePlus className="h-3.5 w-3.5" />
                       <span>
                         {uploadingImage
-                          ? 'Memproses foto...'
+                          ? `Memproses foto… ${imageProgress?.percent ?? 0}%`
                           : imageUrl
                             ? 'Ganti Gambar'
                             : 'Upload Gambar'}
                       </span>
                     </button>
-                    {imageUrl && (
+                    {imageUrl && !uploadingImage && (
                       <button
                         type="button"
                         onClick={() => {
                           setImageUrl(undefined);
+                          setImageWarning(null);
+                          setImageProgress(null);
                           if (fileInputRef.current) fileInputRef.current.value = '';
                         }}
                         className="inline-flex items-center gap-1 rounded-full border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#6B7280] hover:text-[#EF4444]"
@@ -466,6 +489,22 @@ export function MenuFormModal({
                       </button>
                     )}
                   </div>
+                  {imageProgress && (
+                    <div className="space-y-1" role="status" aria-live="polite">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E5E7EB]">
+                        <div
+                          className={`h-full rounded-full transition-all duration-200 ${
+                            imageProgress.stage === 'done' ? 'bg-[#109A58]' : 'bg-[#109A58]/80'
+                          }`}
+                          style={{ width: `${imageProgress.percent}%` }}
+                        />
+                      </div>
+                      <p className="text-[11px] text-[#6B7280]">{imageProgress.message}</p>
+                    </div>
+                  )}
+                  {imageWarning && (
+                    <p className="text-[11px] leading-relaxed text-[#B45309]">{imageWarning}</p>
+                  )}
                 </div>
               </div>
 

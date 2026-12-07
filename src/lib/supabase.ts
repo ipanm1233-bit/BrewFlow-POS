@@ -42,16 +42,34 @@ export function getAppSessionToken(): string | null {
   return activeAppSessionToken;
 }
 
-const sessionAwareFetch: typeof fetch = (input, init) => {
-  const headers = new Headers(
-    init?.headers ?? (input instanceof Request ? input.headers : undefined)
-  );
+/**
+ * Returns the public Supabase connection config used by browser clients.
+ * Values are public (anon key), so they are safe to expose to UI helpers such as
+ * the Storage uploader that needs to build its own request headers.
+ */
+export function getSupabaseClientConfig(): { url: string; anonKey: string } | null {
+  return isSupabaseConfigured ? { url: supabaseUrl, anonKey: supabaseAnonKey } : null;
+}
+
+/**
+ * Appends the username-session token (`bf-sess=<64 hex>`) to `x-client-info`.
+ * Shared by the global fetch wrapper and direct XHR uploads (Storage progress).
+ */
+export function withAppSessionHeader(inputHeaders?: HeadersInit): Headers {
+  const headers = new Headers(inputHeaders);
   if (activeAppSessionToken) {
     const currentClientInfo = headers.get('x-client-info') || 'supabase-js-web';
     if (!currentClientInfo.includes('bf-sess=')) {
       headers.set('x-client-info', `${currentClientInfo}; bf-sess=${activeAppSessionToken}`);
     }
   }
+  return headers;
+}
+
+const sessionAwareFetch: typeof fetch = (input, init) => {
+  const headers = withAppSessionHeader(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined)
+  );
   return fetch(input, { ...init, headers, cache: 'no-store' });
 };
 

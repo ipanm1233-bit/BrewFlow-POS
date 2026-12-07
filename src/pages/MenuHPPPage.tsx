@@ -63,7 +63,7 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
   } = useStore();
 
   // Aktif untuk sesi login Supabase OAuth maupun Username/Password (non-local demo)
-  const liveSupabaseEnabled = Boolean(isSupabaseConfigured && supabase && authMode !== 'local');
+  const liveSupabaseEnabled = Boolean(isSupabaseConfigured && supabase && authMode === 'supabase');
 
   // Strict double-check: HPP module is strictly restricted to role === 'owner'
   const isOwnerHppAuthorized = user?.role === 'owner' && canSeeHPP;
