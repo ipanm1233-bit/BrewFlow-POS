@@ -1381,12 +1381,12 @@ BEGIN
     i.id,
     i.name,
     i.sku,
-    i.category_type,
-    i.expense_category,
+    i.category_type::text,
+    i.expense_category::text,
     i.unit,
     i.current_stock,
     i.min_stock_threshold,
-    i.asset_condition,
+    i.asset_condition::text,
     i.updated_at
   FROM public.inventory_items i
   ORDER BY i.name ASC;

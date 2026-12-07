@@ -16,6 +16,9 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
 5. Jalankan **`supabase/fix_menu_delete_rls.sql`** (idempoten). File ini memperbaiki FK `order_items.menu_id` menjadi `ON DELETE SET NULL`, memastikan policy DELETE `menus` untuk Owner/Manager, dan menyediakan RPC `delete_menu_atomic`.
    - Tanpa langkah ini, menghapus menu bisa gagal dengan error `order_items_menu_id_fkey`, atau "sukses" di UI tetapi 0 baris terhapus di database, lalu menu muncul lagi setelah polling/hydration.
    - Riwayat order tetap utuh: `order_items` menyimpan snapshot `menu_name`, `unit_price`, `unit_hpp`, dan `subtotal`.
+6. Jalankan **`supabase/fix_pos_rpc_and_employee_rls.sql`** (idempoten). File ini memperbaiki `get_pos_stock_levels()` (enum `category_type` → `text`) dan policy baca `employees`.
+   - Wajib agar kasir tetap bisa membaca stok tanpa akses HPP/harga beli. Tanpa ini, RPC stok gagal dengan `42804` dan daftar stok kasir kosong.
+   - Policy `employees` yang lama melakukan query langsung ke `app_sessions`, sehingga muncul `permission denied for table app_sessions`.
 
 ## 2. Setup Google OAuth & Checklist Keamanan Auth Supabase
 
