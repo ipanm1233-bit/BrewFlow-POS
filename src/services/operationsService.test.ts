@@ -12,6 +12,7 @@ import {
   mergeInventoryWithNewItems,
   persistStockOpnameToSupabase,
   removeInventoryAndPruneRecipes,
+  shouldOmitMenuImageFromDb,
   verifyPersistedMenuImage,
   verifyPersistedMenuPrice,
 } from './operationsService';
@@ -381,6 +382,46 @@ test('buildMenuSupabasePayloads preserves remote category_id when local category
   assert.equal(buildMenuSupabasePayloads(menuUuidCat, false).fullPayload.category_id, validCatUuid);
 });
 
+test('buildMenuSupabasePayloads never writes multi-megabyte base64 photos to menus.image_url', () => {
+  const hugeInline = `data:image/jpeg;base64,${'A'.repeat(3_000_000)}`;
+  const menuWithHugePhoto: MenuItem = {
+    ...seedMenus[0],
+    selling_price: 27000,
+    image_url: hugeInline,
+  };
+
+  // The price/name update must still be sent, but the oversized photo is omitted
+  // so it can never bloat the table again (polling/realtime would break again).
+  const payloads = buildMenuSupabasePayloads(menuWithHugePhoto, false);
+  assert.equal(payloads.fullPayload.selling_price, 27000);
+  assert.equal('image_url' in payloads.fullPayload, false);
+  assert.equal('image_url' in payloads.withoutVisualTonePayload, false);
+
+  // Short cloud URLs and small inline fallbacks are still written normally.
+  const cloudUrl = 'https://abc.supabase.co/storage/v1/object/public/menu-images/m1/a.jpg';
+  assert.equal(
+    buildMenuSupabasePayloads({ ...menuWithHugePhoto, image_url: cloudUrl }, false).fullPayload
+      .image_url,
+    cloudUrl
+  );
+  assert.equal(
+    buildMenuSupabasePayloads(
+      { ...menuWithHugePhoto, image_url: 'data:image/jpeg;base64,abc' },
+      false
+    ).fullPayload.image_url,
+    'data:image/jpeg;base64,abc'
+  );
+});
+
+test('shouldOmitMenuImageFromDb only drops oversized inline data URLs', () => {
+  const hugeInline = `data:image/jpeg;base64,${'A'.repeat(70_000)}`;
+  assert.equal(shouldOmitMenuImageFromDb(hugeInline), true);
+  assert.equal(shouldOmitMenuImageFromDb('data:image/jpeg;base64,abc'), false);
+  assert.equal(shouldOmitMenuImageFromDb('https://x/a.jpg'), false);
+  assert.equal(shouldOmitMenuImageFromDb(undefined), false);
+  assert.equal(shouldOmitMenuImageFromDb(null), false);
+});
+
 test('diffMenuRecipesForSync computes non-destructive update/insert/delete diff without wiping unchanged rows', () => {
   const menuId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const itemA = '11111111-1111-4111-8111-111111111111';
@@ -508,4 +549,9 @@ test('verifyPersistedMenuImage catches photos dropped by the legacy schema fallb
   // No photo expected: nothing to verify
   assert.equal(verifyPersistedMenuImage({ id: 'm1' }, undefined), true);
   assert.equal(verifyPersistedMenuImage({ id: 'm1' }, ''), true);
+  // Oversized inline fallback photos are local-only by design, so a menu save
+  // must not fail just because the DB row has no image_url.
+  const localOnly = `data:image/jpeg;base64,${'A'.repeat(70_000)}`;
+  assert.equal(verifyPersistedMenuImage({ id: 'm1', image_url: null }, localOnly), true);
+  assert.equal(verifyPersistedMenuImage(null, localOnly), true);
 });

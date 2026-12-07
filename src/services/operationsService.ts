@@ -938,6 +938,24 @@ export function haveMenuRecipesChanged(
 }
 
 /**
+ * `menus.image_url` must stay small. Legacy rows stored multi-megabyte base64
+ * photos, which made `select('*')` hit Postgres' statement timeout (HTTP 500
+ * 57014) and made Realtime drop `menus` UPDATE events. Both failures stop price
+ * changes from reaching other devices.
+ */
+export const MAX_DB_INLINE_IMAGE_CHARS = 64_000;
+
+/**
+ * Pure helper: true when an inline base64 photo is too large to be stored in
+ * `menus.image_url`. Such photos stay on the local device only (the UI already
+ * warns the user) so they can never bloat the catalog or break cross-device sync.
+ */
+export function shouldOmitMenuImageFromDb(imageUrl: string | undefined | null): boolean {
+  if (typeof imageUrl !== 'string') return false;
+  return imageUrl.startsWith('data:') && imageUrl.length > MAX_DB_INLINE_IMAGE_CHARS;
+}
+
+/**
  * Pure helper: builds progressive fallback payloads for `menus` writes.
  * On UPDATE, omits `category_id` if the local value is not a valid UUID so we
  * never wipe a valid remote `category_id` to `null` or violate NOT NULL constraints.
@@ -963,10 +981,17 @@ export function buildMenuSupabasePayloads(
     is_available: menu.is_available,
   };
 
+  // Never write a multi-megabyte base64 photo to the database. Keeping the
+  // column untouched is safer than writing `null`, so an already-stored cloud
+  // URL is not erased when the local device holds a local-only fallback photo.
+  const imageFragment: Record<string, unknown> = shouldOmitMenuImageFromDb(menu.image_url)
+    ? {}
+    : { image_url: menu.image_url ?? null };
+
   const withoutVisualTonePayload: Record<string, unknown> = {
     ...corePayload,
     description: menu.description,
-    image_url: menu.image_url ?? null,
+    ...imageFragment,
   };
 
   const fullPayload: Record<string, unknown> = {
@@ -1074,6 +1099,9 @@ export function verifyPersistedMenuImage(
 ): boolean {
   const expected = (expectedImageUrl ?? '').trim();
   if (!expected) return true; // No photo expected: nothing to verify
+  // Oversized inline photos are intentionally local-only (never written to the
+  // database), so there is nothing to verify and the menu save must not fail.
+  if (shouldOmitMenuImageFromDb(expected)) return true;
   if (!row) return false;
   if (!('image_url' in row)) return false;
   const actual = typeof row.image_url === 'string' ? row.image_url.trim() : '';
