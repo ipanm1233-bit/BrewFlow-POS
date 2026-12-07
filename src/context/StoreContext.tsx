@@ -254,6 +254,7 @@ import {
   deleteVendorFromSupabase,
   deleteVoucherFromSupabase,
   fetchLatestOperationalSyncFromSupabase,
+  fetchMenuCatalogFromSupabase,
   hydrateAllTablesFromSupabase,
   incrementVoucherUsageInSupabase,
   insertEmployeeAllowanceLogToSupabase,
@@ -1092,14 +1093,24 @@ function loadInitialMenus(): MenuItem[] {
 }
 
 function persistMenusToStorage(list: MenuItem[]): void {
+  const MAX_LOCAL_CACHE_CHARS = 900_000;
+  const stripInlineImages = (items: MenuItem[]): MenuItem[] =>
+    items.map((m) =>
+      m.image_url?.startsWith('data:') ? { ...m, image_url: undefined } : m
+    );
+
   try {
-    window.localStorage.setItem(MENUS_STORAGE_KEY, JSON.stringify(list));
+    let payload = JSON.stringify(list);
+    // Inline base64 photos bloat localStorage and cause quota failures that make
+    // the POS show stale data after reload. Cloud URLs are short, so only legacy
+    // data: URLs need to be dropped from the local cache.
+    if (payload.length > MAX_LOCAL_CACHE_CHARS) {
+      payload = JSON.stringify(stripInlineImages(list));
+    }
+    window.localStorage.setItem(MENUS_STORAGE_KEY, payload);
   } catch {
     try {
-      const compact = list.map((m) =>
-        m.image_url?.startsWith('data:') ? { ...m, image_url: undefined } : m
-      );
-      window.localStorage.setItem(MENUS_STORAGE_KEY, JSON.stringify(compact));
+      window.localStorage.setItem(MENUS_STORAGE_KEY, JSON.stringify(stripInlineImages(list)));
     } catch {
       // Ignore storage quota errors
     }
@@ -1686,10 +1697,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const {
           data: { session },
         } = await supabase.auth.getSession();
-        if (!session && !getAppSessionToken()) return;
+        const hasSession = Boolean(session || getAppSessionToken());
 
         const pollStartedAt = Date.now();
-        const latest = await fetchLatestOperationalSyncFromSupabase();
+        // Without a session only the public catalog is readable. Keep prices &
+        // photos flowing instead of aborting the whole poll (which left stale
+        // menu prices on cashier devices indefinitely).
+        const latest = hasSession
+          ? await fetchLatestOperationalSyncFromSupabase()
+          : await fetchMenuCatalogFromSupabase();
         if (cancelled || !latest) return;
 
         if (latest.categories && latest.categories.length > 0) {
@@ -1894,11 +1910,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 payload.eventType === 'DELETE' ? payload.old : payload.new
               ) as Record<string, unknown> | null;
               if (!row || !row.id) return;
-              setMenus((prev) =>
-                applyBundleMetaToMenus(
+              setMenus((prev) => {
+                const next = applyBundleMetaToMenus(
                   mergeRealtimeMenuRowIntoMenus(prev, row, payload.eventType)
-                )
-              );
+                );
+                // Keep the local cache in sync so a hard reload shows the latest
+                // price/photo until the next hydration completes.
+                persistMenusToStorage(next);
+                return next;
+              });
             }
           )
           .on(
@@ -1916,6 +1936,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       pollTimer = window.setInterval(() => {
         void runCrossDevicePoll();
       }, 15_000);
+
+      // Pull the latest catalog immediately on mount instead of waiting 15s.
+      void runCrossDevicePoll();
     }
 
     const handleVisibilityOrFocus = () => {
@@ -3574,6 +3597,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         lastMenuWriteCompletedAtRef.current = Date.now();
         return persisted;
+      }
+      if (enableSync) {
+        // Cloud save was requested but failed (RLS, missing column, photo not persisted).
+        // Roll back the optimistic local row so the UI never claims success for a menu
+        // that would disappear on reload.
+        saveBundleMetaEntry(created.id, false, undefined);
+        setMenus((prev) => {
+          const next = prev.filter((m) => m.id !== created.id);
+          persistMenusToStorage(next);
+          return next;
+        });
+        lastMenuWriteCompletedAtRef.current = Date.now();
+        throw new Error(
+          sync.error ||
+            'Gagal menyimpan menu baru ke database Supabase. Periksa koneksi, RLS, dan kolom tabel menus.'
+        );
       }
       lastMenuWriteCompletedAtRef.current = Date.now();
       return created;
@@ -6237,7 +6276,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const {
         data: { session },
       } = await supabase.auth.getSession();
-      if (!session && !getAppSessionToken()) return;
+      if (!session && !getAppSessionToken()) {
+        // No authenticated session: still hydrate the public catalog so menu
+        // prices/photos are never frozen to a stale local snapshot.
+        const catalog = await fetchMenuCatalogFromSupabase();
+        if (catalog?.categories && catalog.categories.length > 0) {
+          setCategories(ensureAllCategoryTab(catalog.categories));
+        }
+        if (catalog?.menus && inFlightMenuWritesRef.current === 0) {
+          const nextMenus = applyBundleMetaToMenus(catalog.menus);
+          if (catalog.recipesHydrated === false) {
+            setMenus((prev) => {
+              const prevRecipesByMenuId = new Map(prev.map((m) => [m.id, m.recipes]));
+              const mergedMenus = nextMenus.map((m) => ({
+                ...m,
+                recipes: prevRecipesByMenuId.get(m.id) ?? m.recipes,
+              }));
+              persistMenusToStorage(mergedMenus);
+              return mergedMenus;
+            });
+          } else {
+            persistMenusToStorage(nextMenus);
+            setMenus(nextMenus);
+          }
+        }
+        return;
+      }
 
       const [hydrated, empRpcRes] = await Promise.all([
         hydrateAllTablesFromSupabase(INITIAL_SETTINGS),

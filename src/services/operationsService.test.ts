@@ -12,6 +12,7 @@ import {
   mergeInventoryWithNewItems,
   persistStockOpnameToSupabase,
   removeInventoryAndPruneRecipes,
+  verifyPersistedMenuImage,
   verifyPersistedMenuPrice,
 } from './operationsService';
 import {
@@ -494,4 +495,17 @@ test('verifyPersistedMenuPrice catches mismatched or silent stale selling_price 
   assert.equal(verifyPersistedMenuPrice({ id: 'm1' }, 33500), true);
   assert.equal(verifyPersistedMenuPrice(null, 33500), false);
   assert.equal(verifyPersistedMenuPrice({}, 33500), false);
+});
+
+test('verifyPersistedMenuImage catches photos dropped by the legacy schema fallback', () => {
+  const url = 'https://abc.supabase.co/storage/v1/object/public/menu-images/m1/a.jpg';
+  assert.equal(verifyPersistedMenuImage({ id: 'm1', image_url: url }, url), true);
+  assert.equal(verifyPersistedMenuImage({ id: 'm1', image_url: ` ${url} ` }, url), true);
+  // Missing column / silent fallback that saved the menu without the photo
+  assert.equal(verifyPersistedMenuImage({ id: 'm1' }, url), false);
+  assert.equal(verifyPersistedMenuImage({ id: 'm1', image_url: null }, url), false);
+  assert.equal(verifyPersistedMenuImage({ id: 'm1', image_url: 'https://x/old.jpg' }, url), false);
+  // No photo expected: nothing to verify
+  assert.equal(verifyPersistedMenuImage({ id: 'm1' }, undefined), true);
+  assert.equal(verifyPersistedMenuImage({ id: 'm1' }, ''), true);
 });

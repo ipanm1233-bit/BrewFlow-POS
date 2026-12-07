@@ -1371,12 +1371,11 @@ export function mergeRealtimeMenuRowIntoMenus(
 }
 
 /**
- * Lightweight cross-device polling fetch for operational notifications, restock requests,
- * cashier shifts, petty cash records, AND live menu catalog/prices + HPP recipes.
- * Works alongside Supabase Realtime so Kasir <-> Owner devices stay synchronized even if
- * WebSocket Realtime drops or is not yet enabled on the Supabase publication.
+ * Snapshot returned by the cross-device poll. All fields are optional so a
+ * catalog-only fetch (anonymous/public read) and the full operational fetch
+ * share the same shape.
  */
-export async function fetchLatestOperationalSyncFromSupabase(): Promise<{
+export interface OperationalSyncSnapshot {
   notifications?: AppNotification[];
   restockRequests?: RestockRequestRecord[];
   cashierShifts?: CashierShiftRecord[];
@@ -1385,19 +1384,84 @@ export async function fetchLatestOperationalSyncFromSupabase(): Promise<{
   categories?: Category[];
   menus?: MenuItem[];
   recipesHydrated?: boolean;
-} | null> {
+}
+
+/**
+ * Fetches ONLY the public catalog (menus + categories + recipe availability).
+ * Used when no Supabase JWT / username session is present, so cashier devices
+ * still receive price, availability, and photo updates instead of the poll
+ * aborting silently. `menus`/`categories` must be publicly readable (see
+ * supabase/menu_images_storage.sql).
+ */
+export async function fetchMenuCatalogFromSupabase(): Promise<OperationalSyncSnapshot | null> {
   if (!isSupabaseConfigured || !supabase) return null;
 
-  const out: {
-    notifications?: AppNotification[];
-    restockRequests?: RestockRequestRecord[];
-    cashierShifts?: CashierShiftRecord[];
-    pettyCashTransactions?: PettyCashTransaction[];
-    pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
-    categories?: Category[];
-    menus?: MenuItem[];
-    recipesHydrated?: boolean;
-  } = {};
+  const out: OperationalSyncSnapshot = {};
+  const [catRes, menuRes, recipeRes] = await Promise.allSettled([
+    supabase.from('categories').select('*').order('sort_order', { ascending: true }),
+    supabase.from('menus').select('*').order('name', { ascending: true }).limit(1000),
+    supabase.from('menu_recipes').select('*').limit(5000),
+  ]);
+
+  if (catRes.status === 'fulfilled' && !catRes.value.error && Array.isArray(catRes.value.data)) {
+    out.categories = catRes.value.data.map((row) => ({
+      id: String(row.id),
+      name: String(row.name),
+      icon_name: (row.icon_name as Category['icon_name']) || 'coffee',
+      sort_order: Number(row.sort_order) || 0,
+    }));
+  }
+
+  if (menuRes.status === 'fulfilled' && !menuRes.value.error && Array.isArray(menuRes.value.data)) {
+    const rawRecipeRows =
+      recipeRes.status === 'fulfilled' &&
+      !recipeRes.value.error &&
+      Array.isArray(recipeRes.value.data)
+        ? recipeRes.value.data
+        : null;
+    // Treat empty/denied recipe reads as "not hydrated" so the caller keeps the
+    // recipes it already has instead of wiping HPP data on anonymous sessions.
+    out.recipesHydrated = Boolean(rawRecipeRows && rawRecipeRows.length > 0);
+    const recipesByMenu = new Map<string, MenuRecipeItem[]>();
+    if (rawRecipeRows) {
+      for (const r of rawRecipeRows) {
+        const mId = String(r.menu_id);
+        const list = recipesByMenu.get(mId) ?? [];
+        list.push({
+          id: String(r.id),
+          menu_id: mId,
+          inventory_item_id: String(r.inventory_item_id),
+          quantity_needed: Number(r.quantity_needed) || 0,
+        });
+        recipesByMenu.set(mId, list);
+      }
+    }
+    out.menus = menuRes.value.data.map((row) => ({
+      id: String(row.id),
+      category_id: String(row.category_id || ''),
+      name: String(row.name),
+      description: String(row.description || ''),
+      image_url: row.image_url ? String(row.image_url) : undefined,
+      selling_price: Number(row.selling_price) || 0,
+      is_available: row.is_available !== false,
+      visual_tone: (row.visual_tone as MenuItem['visual_tone']) || 'espresso',
+      recipes: recipesByMenu.get(String(row.id)) ?? [],
+    }));
+  }
+
+  return out;
+}
+
+/**
+ * Lightweight cross-device polling fetch for operational notifications, restock requests,
+ * cashier shifts, petty cash records, AND live menu catalog/prices + HPP recipes.
+ * Works alongside Supabase Realtime so Kasir <-> Owner devices stay synchronized even if
+ * WebSocket Realtime drops or is not yet enabled on the Supabase publication.
+ */
+export async function fetchLatestOperationalSyncFromSupabase(): Promise<OperationalSyncSnapshot | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+
+  const out: OperationalSyncSnapshot = {};
 
   const tasks: Array<Promise<void>> = [];
 
