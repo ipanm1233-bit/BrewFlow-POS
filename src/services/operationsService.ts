@@ -1415,19 +1415,93 @@ export async function upsertMenuItemToSupabase(
 
 /**
  * Deletes a menu from Supabase `menus`.
+ *
+ * A plain `.delete()` can silently affect 0 rows when RLS blocks it, which made
+ * deleted menus reappear on the next poll. This helper:
+ *   - resolves non-UUID local seed ids by menu name,
+ *   - verifies that a row was really deleted,
+ *   - falls back to the `delete_menu_atomic` RPC (SECURITY DEFINER) which
+ *     returns an explicit error instead of pretending success.
  */
 export async function deleteMenuItemFromSupabase(
   menuId: string,
-  enableSupabaseSync = false
+  enableSupabaseSync = false,
+  menuName?: string
 ): Promise<SupabaseSyncStatus> {
-  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase || !isUuid(menuId)) {
+  if (!enableSupabaseSync || !isSupabaseConfigured || !supabase) {
     return { mode: 'local', synced: true };
   }
 
   try {
-    const { error } = await supabase.from('menus').delete().eq('id', menuId);
-    if (error) return { mode: 'supabase', synced: false, error: error.message };
-    return { mode: 'supabase', synced: true };
+    let targetId = isUuid(menuId) ? menuId : null;
+
+    // Demo/seed menus use ids like `menu-80s-espresso`. Deleting them used to
+    // be local-only, so the next poll re-added the Supabase row.
+    if (!targetId && menuName?.trim()) {
+      const { data: matched, error: matchError } = await supabase
+        .from('menus')
+        .select('id')
+        .ilike('name', menuName.trim())
+        .limit(1)
+        .maybeSingle();
+      if (matchError) {
+        return { mode: 'supabase', synced: false, error: matchError.message };
+      }
+      if (matched?.id && isUuid(String(matched.id))) {
+        targetId = String(matched.id);
+      }
+    }
+
+    // Nothing in the cloud: this is a purely local menu, deletion is complete.
+    if (!targetId) {
+      return { mode: 'local', synced: true };
+    }
+
+    const { data: deletedRows, error } = await supabase
+      .from('menus')
+      .delete()
+      .eq('id', targetId)
+      .select('id');
+    if (error) {
+      return { mode: 'supabase', synced: false, error: error.message };
+    }
+    if (Array.isArray(deletedRows) && deletedRows.length > 0) {
+      return { mode: 'supabase', synced: true };
+    }
+
+    // 0 rows affected: either RLS blocked the delete, or the row was already
+    // gone. Check once, then use the atomic RPC for a deterministic result.
+    const { data: stillThere } = await supabase
+      .from('menus')
+      .select('id')
+      .eq('id', targetId)
+      .maybeSingle();
+    if (!stillThere) {
+      return { mode: 'supabase', synced: true };
+    }
+
+    const { data: rpcData, error: rpcError } = await supabase.rpc('delete_menu_atomic', {
+      p_id: targetId,
+    });
+    if (rpcError) {
+      return {
+        mode: 'supabase',
+        synced: false,
+        error: `Database menolak hapus menu (${rpcError.message}). Jalankan supabase/fix_menu_delete_rls.sql lalu coba lagi.`,
+      };
+    }
+
+    const result = (rpcData ?? {}) as { ok?: boolean; error?: string };
+    if (result.ok) {
+      return { mode: 'supabase', synced: true };
+    }
+    return {
+      mode: 'supabase',
+      synced: false,
+      error:
+        result.error ||
+        'Menu tidak terhapus di database. Periksa policy RLS tabel menus (lihat supabase/fix_menu_delete_rls.sql).',
+    };
   } catch (err) {
     return {
       mode: 'supabase',
