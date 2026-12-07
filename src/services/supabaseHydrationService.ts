@@ -209,6 +209,79 @@ export function mapStoreSettingsRow(
 }
 
 /**
+ * Reads `menus` without ever downloading legacy multi-megabyte base64 photos.
+ *
+ * Why: old rows stored base64 photos directly in `menus.image_url`. A plain
+ * `select('*')` then returned tens of megabytes, hit Postgres' statement timeout
+ * (HTTP 500 / SQLSTATE 57014) and the 15-second poll failed silently, so price
+ * changes never reached other devices. Realtime also drops UPDATE payloads that
+ * are too large for the same reason.
+ *
+ * The catalog columns are fetched first (small), then cloud photo URLs are
+ * fetched in a second cheap query. `data:` photos are skipped on purpose; they
+ * stay local-only and the owner is expected to re-upload them to Storage.
+ */
+async function fetchMenuRowsWithSafePhotos(): Promise<{
+  data: Array<Record<string, unknown> & { image_url?: string | null }> | null;
+  error: { code?: string; message?: string } | null;
+}> {
+  if (!supabase) return { data: null, error: { message: 'Supabase belum dikonfigurasi' } };
+
+  const baseColumns = 'id, category_id, name, description, selling_price, is_available';
+
+  let menuRows: Array<Record<string, unknown>> | null = null;
+  let menuError: { code?: string; message?: string } | null = null;
+
+  const withToneRes = await supabase
+    .from('menus')
+    .select(`${baseColumns}, visual_tone`)
+    .order('name', { ascending: true })
+    .limit(1000);
+
+  menuRows = Array.isArray(withToneRes.data) ? withToneRes.data : null;
+  menuError = withToneRes.error;
+
+  // Older schemas may not have `visual_tone` yet; keep the catalog readable.
+  if (menuError && isMissingColumnError(menuError)) {
+    const withoutToneRes = await supabase
+      .from('menus')
+      .select(baseColumns)
+      .order('name', { ascending: true })
+      .limit(1000);
+    menuRows = Array.isArray(withoutToneRes.data) ? withoutToneRes.data : null;
+    menuError = withoutToneRes.error;
+  }
+  if (menuError) {
+    return { data: null, error: menuError };
+  }
+
+  const rows = menuRows ?? [];
+
+  // Cloud URLs are short. Excluding `data:` keeps the request tiny even while
+  // legacy base64 photos are still present in the table.
+  const photoById = new Map<string, string>();
+  const photoRes = await supabase
+    .from('menus')
+    .select('id, image_url')
+    .not('image_url', 'like', 'data:%')
+    .limit(1000);
+  if (!photoRes.error && Array.isArray(photoRes.data)) {
+    for (const row of photoRes.data) {
+      const url = typeof row.image_url === 'string' ? row.image_url.trim() : '';
+      if (url) photoById.set(String(row.id), url);
+    }
+  }
+
+  return {
+    data: rows.map((row) => ({
+      ...row,
+      image_url: photoById.get(String(row.id)) ?? null,
+    })),
+    error: null,
+  };
+}
+
+/**
  * Hydrates all operational BrewFlow POS tables from Supabase in parallel.
  * - Returns `[]` for tables whose query succeeded with 0 rows (prevents demo seed data leakage!).
  * - Falls back to safe RPCs (`get_pos_stock_levels`, `get_pos_store_settings`) for Cashier role
@@ -252,7 +325,7 @@ export async function hydrateAllTablesFromSupabase(
   ] = await Promise.allSettled([
     supabase.from('categories').select('*').order('sort_order', { ascending: true }),
     supabase.from('inventory_items').select('*').order('name', { ascending: true }).limit(2000),
-    supabase.from('menus').select('*').order('name', { ascending: true }).limit(1000),
+    fetchMenuRowsWithSafePhotos(),
     supabase.from('menu_recipes').select('*').limit(5000),
     supabase.from('customers').select('*').order('created_at', { ascending: false }).limit(2000),
     supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(1000),
@@ -1340,17 +1413,30 @@ export function mergeRealtimeMenuRowIntoMenus(
   }
 
   const existing = prevMenus.find((m) => m.id === menuId);
+
+  // Legacy rows can carry multi-megabyte base64 photos. Never let such a blob
+  // overwrite a good cloud URL (or bloat localStorage) if a Realtime event
+  // still makes it through before the database is cleaned up.
+  const MAX_REALTIME_INLINE_IMAGE_CHARS = 64_000;
+  const rawImageUrl =
+    'image_url' in row
+      ? row.image_url
+        ? String(row.image_url)
+        : undefined
+      : existing?.image_url;
+  const safeImageUrl =
+    rawImageUrl &&
+    rawImageUrl.startsWith('data:') &&
+    rawImageUrl.length > MAX_REALTIME_INLINE_IMAGE_CHARS
+      ? existing?.image_url
+      : rawImageUrl;
+
   const mapped: MenuItem = {
     id: menuId,
     category_id: String(row.category_id ?? existing?.category_id ?? ''),
     name: String(row.name ?? existing?.name ?? ''),
     description: String(row.description ?? existing?.description ?? ''),
-    image_url:
-      'image_url' in row
-        ? row.image_url
-          ? String(row.image_url)
-          : undefined
-        : existing?.image_url,
+    image_url: safeImageUrl,
     selling_price:
       row.selling_price !== undefined && row.selling_price !== null
         ? Number(row.selling_price) || 0
@@ -1399,7 +1485,7 @@ export async function fetchMenuCatalogFromSupabase(): Promise<OperationalSyncSna
   const out: OperationalSyncSnapshot = {};
   const [catRes, menuRes, recipeRes] = await Promise.allSettled([
     supabase.from('categories').select('*').order('sort_order', { ascending: true }),
-    supabase.from('menus').select('*').order('name', { ascending: true }).limit(1000),
+    fetchMenuRowsWithSafePhotos(),
     supabase.from('menu_recipes').select('*').limit(5000),
   ]);
 
@@ -1470,7 +1556,7 @@ export async function fetchLatestOperationalSyncFromSupabase(): Promise<Operatio
     (async () => {
       const [catRes, menuRes, recipeRes] = await Promise.allSettled([
         supabase.from('categories').select('*').order('sort_order', { ascending: true }),
-        supabase.from('menus').select('*').order('name', { ascending: true }).limit(1000),
+        fetchMenuRowsWithSafePhotos(),
         supabase.from('menu_recipes').select('*').limit(5000),
       ]);
 

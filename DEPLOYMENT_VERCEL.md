@@ -10,6 +10,9 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
    - Mencakup tabel karyawan (`employees`, `app_sessions`, `login_audit_logs`, `login_rate_limits`), katalog & transaksi (`categories`, `menus`, `menu_recipes`, `inventory_items`, `orders`, `order_items`, `daily_order_counters`, `customers`, `vouchers`, `purchases`, `purchase_items`, `stock_opname_*`, `store_settings`), tabel operasional multi-device (`vendors`, `restock_requests`, `operational_notifications`, `whatsapp_logs`, `cashier_shifts`, `petty_cash_transactions`, `petty_cash_weekly_budgets`), seluruh fungsi RPC atomik (`checkout_order_atomic`, `cancel_order_atomic`, `next_order_number`, `revoke_all_employee_sessions`, `get_pos_stock_levels`, `get_pos_store_settings`), publikasi Realtime, serta kebijakan RLS ketat per peran (Owner / Manager / Kasir).
 3. Jalankan juga **`supabase/menu_images_storage.sql`** (idempoten). File ini membuat bucket publik `menu-images`, kebijakan Storage untuk Owner/Manager, dan kebijakan baca publik untuk `menus`/`categories` agar Realtime harga & foto sampai ke perangkat kasir.
    - Tanpa langkah ini, foto menu tetap bisa diunggah tetapi jatuh ke mode data lokal (muncul peringatan kuning di form menu) sehingga tidak tampil di perangkat lain.
+4. Jalankan **`supabase/fix_legacy_menu_images.sql`** (idempoten). File ini membersihkan foto base64 lama yang tersimpan di `menus.image_url`.
+   - **Wajib jika harga tidak tersinkron antar perangkat.** Base64 berukuran 3–4 MB per menu membuat `select * from menus` melewati statement timeout Postgres (HTTP 500 kode `57014`), sehingga polling katalog 15 detik selalu gagal dan event Realtime `menus` ikut terlalu besar.
+   - Setelah dijalankan, unggah ulang foto menu yang terdampak lewat form menu (foto akan masuk ke Storage dan hanya URL pendek yang disimpan).
 
 ## 2. Setup Google OAuth & Checklist Keamanan Auth Supabase
 
