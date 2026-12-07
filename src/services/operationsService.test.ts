@@ -6,9 +6,11 @@ import {
   buildStoreSettingsSupabasePayload,
   diffMenuRecipesForSync,
   formatInventoryDeleteErrorMessage,
+  formatMenuDeleteErrorMessage,
   getInventoryStockStatus,
   haveMenuRecipesChanged,
   isInventoryForeignKeyError,
+  isMenuForeignKeyError,
   mergeInventoryWithNewItems,
   persistStockOpnameToSupabase,
   removeInventoryAndPruneRecipes,
@@ -333,6 +335,20 @@ test('isInventoryForeignKeyError and formatInventoryDeleteErrorMessage detect st
     formatInventoryDeleteErrorMessage('network timeout', '500'),
     'network timeout'
   );
+});
+
+test('isMenuForeignKeyError and formatMenuDeleteErrorMessage explain order_items FK violations', () => {
+  const rawPgError =
+    'update or delete on table "menus" violates foreign key constraint "order_items_menu_id_fkey" on table "order_items"';
+  assert.equal(isMenuForeignKeyError(rawPgError), true);
+  assert.equal(isMenuForeignKeyError('Some other error', '23503'), true);
+  assert.equal(isMenuForeignKeyError('permission denied', '42501'), false);
+
+  const formatted = formatMenuDeleteErrorMessage(rawPgError, '23503');
+  assert.match(formatted, /riwayat transaksi/i);
+  assert.match(formatted, /fix_menu_delete_rls\.sql/i);
+  assert.equal(formatMenuDeleteErrorMessage('network timeout', '500'), 'network timeout');
+  assert.equal(formatMenuDeleteErrorMessage(undefined), 'Gagal menghapus menu di Supabase.');
 });
 
 test('haveMenuRecipesChanged returns false for unchanged recipes regardless of order or local IDs', () => {
