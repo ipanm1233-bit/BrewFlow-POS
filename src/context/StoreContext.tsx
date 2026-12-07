@@ -1081,11 +1081,12 @@ function applyBundleMetaToMenus(list: MenuItem[]): MenuItem[] {
 function loadInitialMenus(): MenuItem[] {
   try {
     const raw = window.localStorage.getItem(MENUS_STORAGE_KEY);
-    if (!raw) return applyBundleMetaToMenus(INITIAL_MENUS);
+    // No cache at all = brand-new install/demo. Seed the starter catalog.
+    if (raw === null) return applyBundleMetaToMenus(INITIAL_MENUS);
     const parsed = JSON.parse(raw) as MenuItem[];
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return applyBundleMetaToMenus(INITIAL_MENUS);
-    }
+    if (!Array.isArray(parsed)) return applyBundleMetaToMenus(INITIAL_MENUS);
+    // An explicitly empty list means the Owner deleted every menu on purpose.
+    // Do NOT restore the demo catalog in that case ("menu muncul lagi").
     return applyBundleMetaToMenus(parsed);
   } catch {
     return applyBundleMetaToMenus(INITIAL_MENUS);
@@ -3764,23 +3765,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteMenuItem = useCallback(
     async (menuId: string, enableSupabaseSync?: boolean): Promise<void> => {
+      const existing = menus.find((m) => m.id === menuId);
+      if (!existing) return;
+
       const enableSync =
         enableSupabaseSync ?? Boolean(isSupabaseConfigured && supabase);
       inFlightMenuWritesRef.current += 1;
       try {
+        // Delete in the database FIRST and verify it really happened. The old
+        // optimistic flow reported success even when RLS silently deleted 0
+        // rows, so the next poll restored the menu ("muncul lagi").
+        const result = await deleteMenuItemFromSupabase(menuId, enableSync, existing.name);
+        if (!result.synced) {
+          throw new Error(
+            result.error ||
+              `Gagal menghapus menu "${existing.name}" dari database. Menu tidak dihapus.`
+          );
+        }
+
         saveBundleMetaEntry(menuId, false, undefined);
         setMenus((prev) => {
           const next = prev.filter((m) => m.id !== menuId);
           persistMenusToStorage(next);
           return next;
         });
-        await deleteMenuItemFromSupabase(menuId, enableSync);
         lastMenuWriteCompletedAtRef.current = Date.now();
       } finally {
         inFlightMenuWritesRef.current = Math.max(0, inFlightMenuWritesRef.current - 1);
       }
     },
-    []
+    [menus]
   );
   
   const toggleMenuAvailability = useCallback(

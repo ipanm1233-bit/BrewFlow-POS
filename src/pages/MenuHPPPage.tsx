@@ -312,10 +312,17 @@ export function MenuHPPPage({ searchQuery }: MenuHPPPageProps) {
 
   const handleConfirmDeleteMenu = async () => {
     if (!deletingMenu) return;
-    const deletedName = deletingMenu.name;
-    await deleteMenuItem(deletingMenu.id, liveSupabaseEnabled);
+    const target = deletingMenu;
     setDeletingMenu(null);
-    showFeedback(`Menu "${deletedName}" dihapus dari katalog.`);
+    try {
+      await deleteMenuItem(target.id, liveSupabaseEnabled);
+      showFeedback(`Menu "${target.name}" dihapus dari katalog.`);
+    } catch (err) {
+      showFeedback(
+        err instanceof Error ? err.message : `Gagal menghapus menu "${target.name}".`,
+        'error'
+      );
+    }
   };
 
   const handleAddRecipeIngredient = async (e: React.FormEvent) => {

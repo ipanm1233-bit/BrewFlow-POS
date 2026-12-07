@@ -13,6 +13,8 @@ Aplikasi **BrewFlow POS** menggunakan **Supabase** (PostgreSQL, Row Level Securi
 4. Jalankan **`supabase/fix_legacy_menu_images.sql`** (idempoten). File ini membersihkan foto base64 lama yang tersimpan di `menus.image_url`.
    - **Wajib jika harga tidak tersinkron antar perangkat.** Base64 berukuran 3–4 MB per menu membuat `select * from menus` melewati statement timeout Postgres (HTTP 500 kode `57014`), sehingga polling katalog 15 detik selalu gagal dan event Realtime `menus` ikut terlalu besar.
    - Setelah dijalankan, unggah ulang foto menu yang terdampak lewat form menu (foto akan masuk ke Storage dan hanya URL pendek yang disimpan).
+5. Jalankan **`supabase/fix_menu_delete_rls.sql`** (idempoten). File ini memastikan policy DELETE `menus` untuk Owner/Manager dan menyediakan RPC `delete_menu_atomic`.
+   - Tanpa langkah ini, menghapus menu bisa "sukses" di UI tetapi 0 baris terhapus di database, lalu menu muncul lagi setelah polling/hydration.
 
 ## 2. Setup Google OAuth & Checklist Keamanan Auth Supabase
 
