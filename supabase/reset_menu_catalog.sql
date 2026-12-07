@@ -4,7 +4,8 @@
 --
 -- Menghapus SEMUA menu dan resep HPP, supaya Anda bisa menyusun menu dari nol.
 -- Yang TIDAK dihapus:
---   - riwayat order (order_items menyimpan menu_name/unit_price/hpp sendiri),
+--   - riwayat order (order_items menyimpan menu_name/unit_price/unit_hpp/subtotal
+--     sendiri; hanya kolom relasi menu_id yang dilepas),
 --   - inventory, purchase, customer, voucher, dan data operasional lain.
 --
 -- Setelah menjalankan ini:
@@ -16,8 +17,11 @@
 
 begin;
 
--- menu_recipes ikut terhapus otomatis lewat ON DELETE CASCADE,
--- tetapi dihapus eksplisit agar jelas dan aman untuk skema lama.
+-- Lepas relasi ke riwayat order lebih dulu. Ini wajib pada database lama yang
+-- FK-nya masih ON DELETE NO ACTION (error order_items_menu_id_fkey).
+-- Jalankan juga supabase/fix_menu_delete_rls.sql agar FK menjadi SET NULL.
+update public.order_items set menu_id = null where menu_id is not null;
+
 delete from public.menu_recipes;
 delete from public.menus;
 

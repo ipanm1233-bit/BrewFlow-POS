@@ -1413,12 +1413,45 @@ export async function upsertMenuItemToSupabase(
   }
 }
 
+export function isMenuForeignKeyError(message: string | null | undefined, code?: string): boolean {
+  if (code === '23503') return true;
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return lower.includes('foreign key constraint') || lower.includes('23503');
+}
+
+export function formatMenuDeleteErrorMessage(
+  message: string | null | undefined,
+  code?: string
+): string {
+  if (isMenuForeignKeyError(message, code)) {
+    return 'Menu ini sudah dipakai di riwayat transaksi sehingga relasi database menahannya. Jalankan supabase/fix_menu_delete_rls.sql di Supabase SQL Editor lalu hapus lagi. Riwayat order tetap aman.';
+  }
+  return message || 'Gagal menghapus menu di Supabase.';
+}
+
+/**
+ * Removes child rows that block deleting a menu.
+ *
+ * `order_items` keeps its own snapshot (menu_name, unit_price, unit_hpp,
+ * subtotal), so nulling `menu_id` preserves sales history. Recipes are deleted
+ * because they cascade anyway on a healthy schema.
+ */
+async function detachMenuReferencesInSupabase(targetId: string): Promise<void> {
+  if (!supabase || !isUuid(targetId)) return;
+  await Promise.allSettled([
+    supabase.from('order_items').update({ menu_id: null }).eq('menu_id', targetId),
+    supabase.from('menu_recipes').delete().eq('menu_id', targetId),
+  ]);
+}
+
 /**
  * Deletes a menu from Supabase `menus`.
  *
  * A plain `.delete()` can silently affect 0 rows when RLS blocks it, which made
  * deleted menus reappear on the next poll. This helper:
  *   - resolves non-UUID local seed ids by menu name,
+ *   - detaches order history references on FK errors and retries,
  *   - verifies that a row was really deleted,
  *   - falls back to the `delete_menu_atomic` RPC (SECURITY DEFINER) which
  *     returns an explicit error instead of pretending success.
@@ -1457,14 +1490,32 @@ export async function deleteMenuItemFromSupabase(
       return { mode: 'local', synced: true };
     }
 
-    const { data: deletedRows, error } = await supabase
-      .from('menus')
-      .delete()
-      .eq('id', targetId)
-      .select('id');
-    if (error) {
-      return { mode: 'supabase', synced: false, error: error.message };
+    const id = targetId;
+    const client = supabase;
+    const runDelete = async () =>
+      client.from('menus').delete().eq('id', id).select('id');
+
+    let deleteResult = await runDelete();
+
+    // Old databases still have `order_items.menu_id ... ON DELETE NO ACTION`.
+    // Detach the historical references once, then retry the delete.
+    if (deleteResult.error && isMenuForeignKeyError(deleteResult.error.message, deleteResult.error.code)) {
+      await detachMenuReferencesInSupabase(id);
+      deleteResult = await runDelete();
     }
+
+    if (deleteResult.error) {
+      return {
+        mode: 'supabase',
+        synced: false,
+        error: formatMenuDeleteErrorMessage(
+          deleteResult.error.message,
+          deleteResult.error.code
+        ),
+      };
+    }
+
+    const deletedRows = deleteResult.data;
     if (Array.isArray(deletedRows) && deletedRows.length > 0) {
       return { mode: 'supabase', synced: true };
     }
@@ -1474,14 +1525,14 @@ export async function deleteMenuItemFromSupabase(
     const { data: stillThere } = await supabase
       .from('menus')
       .select('id')
-      .eq('id', targetId)
+      .eq('id', id)
       .maybeSingle();
     if (!stillThere) {
       return { mode: 'supabase', synced: true };
     }
 
     const { data: rpcData, error: rpcError } = await supabase.rpc('delete_menu_atomic', {
-      p_id: targetId,
+      p_id: id,
     });
     if (rpcError) {
       return {
