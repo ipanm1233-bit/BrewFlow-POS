@@ -4,9 +4,11 @@ import type {
   CashReconciliationStatus,
   FinanceIncomeRecord,
   OrderRecord,
+  PettyCashTransaction,
   PurchaseRecord,
   ShiftFinancialSnapshot,
 } from '../types';
+import { resolvePurchasePaymentSource } from './expenseTempo';
 import { isOrderCancelled, isOrderRevenueEligible } from './financeAnalytics';
 import { formatRupiah } from './format';
 
@@ -70,13 +72,17 @@ export function computeShiftFinancialSnapshot(params: {
   orders: OrderRecord[];
   purchases: PurchaseRecord[];
   financeIncomes: FinanceIncomeRecord[];
+  pettyCashTransactions?: PettyCashTransaction[];
   closedAt?: string;
 }): ShiftFinancialSnapshot {
   const { shift, orders, purchases, financeIncomes } = params;
   const closedAtIso = params.closedAt ?? shift.ended_at ?? new Date().toISOString();
   const startMs = new Date(shift.started_at).getTime();
   const endMs = new Date(closedAtIso).getTime();
-  const dailyDateKey = getLocalDateKey(closedAtIso);
+  // Use the shift start date as the business date. A shift that closes after
+  // midnight should still report the day it belongs to (e.g. Shift Siang 7 Des
+  // that closes 01:00 on 8 Des must report 7 Des, not 8 Des with zeroes).
+  const dailyDateKey = getLocalDateKey(shift.started_at);
 
   let shiftOrderCount = 0;
   let shiftItemsSold = 0;
@@ -91,6 +97,9 @@ export function computeShiftFinancialSnapshot(params: {
   let shiftDebitSales = 0;
   let shiftDebitOrderCount = 0;
   let shiftCancelledCount = 0;
+
+  let shiftCashExpenses = 0;
+  let shiftCashNonSalesIncome = 0;
 
   let dailyOrderCount = 0;
   let dailyTotalSales = 0;
@@ -153,22 +162,59 @@ export function computeShiftFinancialSnapshot(params: {
 
   let dailyNonSalesIncome = 0;
   for (const inc of financeIncomes) {
+    const amount = Math.max(0, Math.round(Number(inc.amount) || 0));
     if (getLocalDateKey(inc.income_date) === dailyDateKey) {
-      dailyNonSalesIncome += Math.max(0, Math.round(Number(inc.amount) || 0));
+      dailyNonSalesIncome += amount;
+    }
+    const incomeMs = new Date(inc.income_date).getTime();
+    if (
+      !Number.isNaN(incomeMs) &&
+      incomeMs >= startMs &&
+      incomeMs <= endMs &&
+      inc.payment_method === 'cash'
+    ) {
+      shiftCashNonSalesIncome += amount;
     }
   }
 
   let dailyTotalExpenses = 0;
   let dailyCashExpenses = 0;
+  const drawerCashPurchaseRefs = new Set<string>();
   for (const po of purchases) {
+    const cost = Math.max(0, Math.round(Number(po.total_cost) || 0));
+    const effectiveMethod = po.settlement_payment_method ?? po.payment_method;
+    const isPaidCash = effectiveMethod === 'cash' && po.payment_status !== 'unpaid';
+    const isDrawerCash = isPaidCash && resolvePurchasePaymentSource(po) === 'kas_cafe';
+    const purchaseMs = new Date(po.purchase_date).getTime();
+    const inShiftWindow = !Number.isNaN(purchaseMs) && purchaseMs >= startMs && purchaseMs <= endMs;
+
     if (getLocalDateKey(po.purchase_date) === dailyDateKey) {
-      const cost = Math.max(0, Math.round(Number(po.total_cost) || 0));
       dailyTotalExpenses += cost;
-      const effectiveMethod = po.settlement_payment_method ?? po.payment_method;
-      if (effectiveMethod === 'cash' && po.payment_status !== 'unpaid') {
+      if (isPaidCash) {
         dailyCashExpenses += cost;
       }
     }
+
+    if (inShiftWindow && isDrawerCash) {
+      shiftCashExpenses += cost;
+      const ref = (po.invoice_number ?? '').trim().toLowerCase();
+      if (ref) drawerCashPurchaseRefs.add(ref);
+    }
+  }
+
+  // Model 1 (cash drawer payout): petty cash expenses are paid from the drawer,
+  // so they must reduce "Kas Seharusnya". Pending expenses are still real cash
+  // out, so include them; rejected expenses are assumed returned and excluded.
+  // Purchases created from the owner confirmation are already counted above,
+  // so skip petty cash rows that share the same reference number.
+  for (const tx of params.pettyCashTransactions ?? []) {
+    if (tx.entry_type !== 'expense') continue;
+    if (tx.finance_approval_status === 'rejected') continue;
+    const txMs = new Date(tx.transaction_date).getTime();
+    if (Number.isNaN(txMs) || txMs < startMs || txMs > endMs) continue;
+    const ref = (tx.reference_number ?? '').trim().toLowerCase();
+    if (ref && drawerCashPurchaseRefs.has(ref)) continue;
+    shiftCashExpenses += Math.max(0, Math.round(Number(tx.amount) || 0));
   }
 
   const dailyNetCashFlow = dailyTotalSales + dailyNonSalesIncome - dailyTotalExpenses;
@@ -182,6 +228,8 @@ export function computeShiftFinancialSnapshot(params: {
     shiftTotalSales,
     shiftCashSales,
     shiftCashOrderCount,
+    shiftCashExpenses,
+    shiftCashNonSalesIncome,
     shiftQrisSales,
     shiftQrisOrderCount,
     shiftDebitSales,
@@ -204,6 +252,8 @@ export interface CashReconciliationEvaluation {
   requiresCashCount: boolean;
   openingCash: number;
   systemCashSales: number;
+  cashIncome: number;
+  cashExpenses: number;
   expectedCashTotal: number;
   countedCashTotal: number | null;
   discrepancy: number | null;
@@ -217,11 +267,16 @@ export function evaluateCashReconciliation(params: {
   shiftCashSales: number;
   shiftCashOrderCount: number;
   countedCashInput: number | null;
+  shiftCashExpenses?: number;
+  shiftCashNonSalesIncome?: number;
 }): CashReconciliationEvaluation {
   const openingCash = Math.max(0, Math.round(Number(params.openingCash) || 0));
   const systemCashSales = Math.max(0, Math.round(Number(params.shiftCashSales) || 0));
-  const requiresCashCount = params.shiftCashOrderCount > 0 || systemCashSales > 0;
-  const expectedCashTotal = openingCash + systemCashSales;
+  const cashIncome = Math.max(0, Math.round(Number(params.shiftCashNonSalesIncome) || 0));
+  const cashExpenses = Math.max(0, Math.round(Number(params.shiftCashExpenses) || 0));
+  const requiresCashCount =
+    params.shiftCashOrderCount > 0 || systemCashSales > 0 || cashIncome > 0 || cashExpenses > 0;
+  const expectedCashTotal = openingCash + systemCashSales + cashIncome - cashExpenses;
 
   const hasCountedValue =
     params.countedCashInput !== null &&
@@ -234,13 +289,15 @@ export function evaluateCashReconciliation(params: {
       requiresCashCount: true,
       openingCash,
       systemCashSales,
+      cashIncome,
+      cashExpenses,
       expectedCashTotal,
       countedCashTotal: null,
       discrepancy: null,
       status: 'short',
       isValidToClose: false,
       validationError:
-        'Terdapat transaksi Tunai pada shift ini. Kasir wajib menghitung dan mengisi jumlah uang tunai fisik sebelum mengakhiri shift.',
+        'Terdapat transaksi atau pengeluaran Tunai pada shift ini. Kasir wajib menghitung dan mengisi jumlah uang tunai fisik sebelum mengakhiri shift.',
     };
   }
 
@@ -249,6 +306,8 @@ export function evaluateCashReconciliation(params: {
       requiresCashCount: false,
       openingCash,
       systemCashSales,
+      cashIncome,
+      cashExpenses,
       expectedCashTotal,
       countedCashTotal: null,
       discrepancy: null,
@@ -267,12 +326,65 @@ export function evaluateCashReconciliation(params: {
     requiresCashCount,
     openingCash,
     systemCashSales,
+    cashIncome,
+    cashExpenses,
     expectedCashTotal,
     countedCashTotal,
     discrepancy,
     status,
     isValidToClose: true,
     validationError: null,
+  };
+}
+
+/**
+ * Recalculates the cash reconciliation of an already-closed shift without
+ * mutating the stored row. Used when reprinting history so old reports that
+ * were saved before petty-cash deductions keep showing the corrected numbers.
+ */
+export function recomputeShiftCashReconciliation(params: {
+  shift: CashierShiftRecord;
+  orders: OrderRecord[];
+  purchases: PurchaseRecord[];
+  financeIncomes: FinanceIncomeRecord[];
+  pettyCashTransactions?: PettyCashTransaction[];
+}): CashierShiftRecord {
+  const { shift } = params;
+  if (shift.status !== 'closed' || !shift.ended_at) return shift;
+
+  const snapshot = computeShiftFinancialSnapshot({
+    shift,
+    orders: params.orders,
+    purchases: params.purchases,
+    financeIncomes: params.financeIncomes,
+    pettyCashTransactions: params.pettyCashTransactions,
+    closedAt: shift.ended_at,
+  });
+
+  const baseSummary = shift.summary ?? snapshot;
+  const reconciliation = evaluateCashReconciliation({
+    openingCash: shift.opening_cash,
+    shiftCashSales: baseSummary.shiftCashSales,
+    shiftCashOrderCount: baseSummary.shiftCashOrderCount,
+    countedCashInput: shift.counted_cash_total ?? null,
+    shiftCashExpenses: snapshot.shiftCashExpenses,
+    shiftCashNonSalesIncome: snapshot.shiftCashNonSalesIncome,
+  });
+
+  const hasCountedCash = shift.counted_cash_total !== undefined;
+
+  return {
+    ...shift,
+    expected_cash_total: reconciliation.expectedCashTotal,
+    cash_discrepancy: hasCountedCash ? (reconciliation.discrepancy ?? undefined) : shift.cash_discrepancy,
+    cash_reconciliation_status: hasCountedCash
+      ? reconciliation.status
+      : shift.cash_reconciliation_status,
+    summary: {
+      ...baseSummary,
+      shiftCashExpenses: snapshot.shiftCashExpenses,
+      shiftCashNonSalesIncome: snapshot.shiftCashNonSalesIncome,
+    },
   };
 }
 

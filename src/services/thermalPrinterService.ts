@@ -852,6 +852,16 @@ export function buildEscPosShiftReportBytes(
   pushBytes(0x1b, 0x45, 0x00);
   pushTextLine(padLine('Modal Kas Awal', formatRupiah(shift.opening_cash), cols));
   pushTextLine(padLine('Tunai Sistem', formatRupiah(snap?.shiftCashSales ?? 0), cols));
+  if ((snap?.shiftCashNonSalesIncome ?? 0) > 0) {
+    pushTextLine(
+      padLine('Pemasukan Tunai', `+${formatRupiah(snap?.shiftCashNonSalesIncome ?? 0)}`, cols)
+    );
+  }
+  if ((snap?.shiftCashExpenses ?? 0) > 0) {
+    pushTextLine(
+      padLine('Pengeluaran Tunai', `-${formatRupiah(snap?.shiftCashExpenses ?? 0)}`, cols)
+    );
+  }
   pushTextLine(padLine('Seharusnya', formatRupiah(shift.expected_cash_total), cols));
   if (shift.counted_cash_total !== undefined) {
     pushTextLine(padLine('Hitung Fisik', formatRupiah(shift.counted_cash_total), cols));

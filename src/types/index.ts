@@ -654,6 +654,10 @@ export interface ShiftFinancialSnapshot {
   shiftTotalSales: number;
   shiftCashSales: number;
   shiftCashOrderCount: number;
+  /** Cash expenses paid from the drawer during the shift (petty cash + cash purchases). */
+  shiftCashExpenses?: number;
+  /** Cash non-sales income received during the shift. */
+  shiftCashNonSalesIncome?: number;
   shiftQrisSales: number;
   shiftQrisOrderCount: number;
   shiftDebitSales: number;

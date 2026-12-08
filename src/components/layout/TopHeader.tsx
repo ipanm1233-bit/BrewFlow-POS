@@ -50,6 +50,7 @@ export function TopHeader({
     orders,
     purchases,
     financeIncomes,
+    pettyCashTransactions,
     cashierShifts,
     activeCashierShift,
     shiftModalMode,
@@ -456,6 +457,7 @@ export function TopHeader({
         orders={orders}
         purchases={purchases}
         financeIncomes={financeIncomes}
+        pettyCashTransactions={pettyCashTransactions}
         settings={settings}
         onClose={() => setShiftModalMode(null)}
         onConfirmCloseShift={(input) => closeCashierShift(input)}
@@ -464,6 +466,10 @@ export function TopHeader({
       <ShiftHistoryModal
         isOpen={shiftModalMode === 'history'}
         shifts={cashierShifts}
+        orders={orders}
+        purchases={purchases}
+        financeIncomes={financeIncomes}
+        pettyCashTransactions={pettyCashTransactions}
         settings={settings}
         onClose={() => setShiftModalMode(null)}
       />
