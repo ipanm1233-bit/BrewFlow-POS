@@ -221,11 +221,16 @@ export function FinanceDashboardSection({
             </span>
           </div>
           <p className="mt-2 text-xl font-bold text-[#1A2E26] tabular-nums">
-            {formatRupiah(metrics.totalCashOutflow)}
+            {formatRupiah(metrics.totalPurchaseAccrual)}
           </p>
           <p className="mt-1.5 text-[11px] text-[#6B7280] tabular-nums">
             Stok &amp; Aset: <strong className="text-[#1A2E26]">{formatRupiah(metrics.stockAndAssetPurchases)}</strong> · Opex: <strong className="text-[#1A2E26]">{formatRupiah(metrics.operatingExpenses)}</strong>
           </p>
+          {metrics.unpaidPurchaseTotal > 0 ? (
+            <p className="mt-0.5 text-[11px] text-[#D97706] tabular-nums">
+              Tempo belum dibayar: {formatRupiah(metrics.unpaidPurchaseTotal)} · Kas keluar riil: {formatRupiah(metrics.totalCashOutflow)}
+            </p>
+          ) : null}
           {metrics.totalPurchaseDiscountSaved > 0 ? (
             <p className="mt-0.5 text-[11px] font-medium text-[#109A58] tabular-nums">
               Hemat diskon &amp; voucher: {formatRupiah(metrics.totalPurchaseDiscountSaved)}

@@ -1544,6 +1544,16 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'Sesi tidak valid atau karyawan tidak aktif.');
   END IF;
 
+  -- Tolak keranjang kosong. Tanpa guard ini, payload tanpa item tetap membuat order
+  -- berstatus 'completed' dengan total Rp 0 yang mengotori laporan penjualan.
+  IF coalesce(jsonb_typeof(p_payload->'items'), 'null') <> 'array'
+     OR jsonb_array_length(coalesce(p_payload->'items', '[]'::jsonb)) = 0 THEN
+    RETURN jsonb_build_object(
+      'ok', false,
+      'error', 'Keranjang kosong: pesanan harus memiliki minimal satu item.'
+    );
+  END IF;
+
   -- 1. Idempotency check using stable client UUID (`client_order_id` or `id`)
   BEGIN
     v_client_order_id := nullif(trim(coalesce(p_payload->>'client_order_id', p_payload->>'id', '')), '')::uuid;

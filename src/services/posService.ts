@@ -232,6 +232,16 @@ export async function persistOrderToSupabase(params: {
     return { mode: 'local', synced: true, orderNumber: params.order.order_number };
   }
 
+  // Guard: an order without items must never reach the atomic checkout RPC. The RPC would
+  // otherwise persist a Rp 0 "completed" order that pollutes sales reports.
+  if (!params.order.items || params.order.items.length === 0) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: 'Keranjang kosong: tambahkan minimal satu item sebelum menyimpan pesanan.',
+    };
+  }
+
   const { order, updatedCustomer, deductions } = params;
 
   try {
