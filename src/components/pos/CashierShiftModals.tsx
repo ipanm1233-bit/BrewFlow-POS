@@ -23,6 +23,7 @@ import type {
   CashierShiftRecord,
   FinanceIncomeRecord,
   OrderRecord,
+  PettyCashTransaction,
   PurchaseRecord,
   StoreSettings,
   UserRole,
@@ -35,6 +36,7 @@ import {
   getCashReconciliationLabel,
   getDefaultShiftLabel,
   IDR_CASH_DENOMINATIONS,
+  recomputeShiftCashReconciliation,
   SHIFT_LABEL_OPTIONS,
 } from '../../utils/cashierShift';
 import { formatDateTime, formatRupiah } from '../../utils/format';
@@ -259,6 +261,7 @@ interface EndShiftModalProps {
   orders: OrderRecord[];
   purchases: PurchaseRecord[];
   financeIncomes: FinanceIncomeRecord[];
+  pettyCashTransactions: PettyCashTransaction[];
   settings: StoreSettings;
   onClose: () => void;
   onConfirmCloseShift: (input: {
@@ -275,6 +278,7 @@ export function EndShiftModal({
   orders,
   purchases,
   financeIncomes,
+  pettyCashTransactions,
   settings,
   onClose,
   onConfirmCloseShift,
@@ -314,8 +318,9 @@ export function EndShiftModal({
       orders,
       purchases,
       financeIncomes,
+      pettyCashTransactions,
     });
-  }, [activeShift, orders, purchases, financeIncomes]);
+  }, [activeShift, orders, purchases, financeIncomes, pettyCashTransactions]);
 
   const parsedCountedCash = useMemo(() => {
     const cleaned = countedCashRaw.replace(/\D/g, '');
@@ -330,6 +335,8 @@ export function EndShiftModal({
       shiftCashSales: liveSnapshot.shiftCashSales,
       shiftCashOrderCount: liveSnapshot.shiftCashOrderCount,
       countedCashInput: parsedCountedCash,
+      shiftCashExpenses: liveSnapshot.shiftCashExpenses,
+      shiftCashNonSalesIncome: liveSnapshot.shiftCashNonSalesIncome,
     });
   }, [activeShift, liveSnapshot, parsedCountedCash]);
 
@@ -668,7 +675,7 @@ export function EndShiftModal({
                   </span>
                 ) : (
                   <span className="inline-flex items-center rounded-full bg-[#F3F4F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#4B5563]">
-                    Opsional (Belum Ada Penjualan Tunai)
+                    Opsional (Belum Ada Mutasi Tunai)
                   </span>
                 )}
               </div>
@@ -681,7 +688,7 @@ export function EndShiftModal({
                   </p>
                 </div>
                 <div>
-                  <p className="text-[#6B7280]">Tunai Masuk Sistem</p>
+                  <p className="text-[#6B7280]">Penjualan Tunai</p>
                   <p className="mt-0.5 font-bold text-[#109A58] tabular-nums">
                     +{formatRupiah(recon.systemCashSales)}
                   </p>
@@ -696,6 +703,31 @@ export function EndShiftModal({
                   </p>
                 </div>
               </div>
+
+              {(recon.cashIncome > 0 || recon.cashExpenses > 0) && (
+                <div className="space-y-1 rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] px-3 py-2 text-xs">
+                  {recon.cashIncome > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#6B7280]">Pemasukan Tunai Lain</span>
+                      <span className="font-semibold text-[#109A58] tabular-nums">
+                        +{formatRupiah(recon.cashIncome)}
+                      </span>
+                    </div>
+                  )}
+                  {recon.cashExpenses > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#6B7280]">Pengeluaran Tunai (Petty Cash)</span>
+                      <span className="font-semibold text-[#DC2626] tabular-nums">
+                        -{formatRupiah(recon.cashExpenses)}
+                      </span>
+                    </div>
+                  )}
+                  <p className="pt-0.5 text-[10.5px] leading-snug text-[#6B7280]">
+                    Pengeluaran tunai mencakup petty cash dan pembelian tunai bersumber dana
+                    Kas Cafe pada jam shift ini.
+                  </p>
+                </div>
+              )}
 
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -866,6 +898,10 @@ export function EndShiftModal({
 interface ShiftHistoryModalProps {
   isOpen: boolean;
   shifts: CashierShiftRecord[];
+  orders: OrderRecord[];
+  purchases: PurchaseRecord[];
+  financeIncomes: FinanceIncomeRecord[];
+  pettyCashTransactions: PettyCashTransaction[];
   settings: StoreSettings;
   onClose: () => void;
 }
@@ -873,6 +909,10 @@ interface ShiftHistoryModalProps {
 export function ShiftHistoryModal({
   isOpen,
   shifts,
+  orders,
+  purchases,
+  financeIncomes,
+  pettyCashTransactions,
   settings,
   onClose,
 }: ShiftHistoryModalProps) {
@@ -880,9 +920,23 @@ export function ShiftHistoryModal({
   const [printing, setPrinting] = useState<boolean>(false);
   const [printMsg, setPrintMsg] = useState<string | null>(null);
 
+  // Recompute old closed shifts on display so reports saved before the petty
+  // cash fix show the corrected "Kas Seharusnya" and status. Stored rows are
+  // left untouched; only the printed/displayed copy is corrected.
   const closedShifts = useMemo(
-    () => shifts.filter((s) => s.status === 'closed'),
-    [shifts]
+    () =>
+      shifts
+        .filter((s) => s.status === 'closed')
+        .map((shift) =>
+          recomputeShiftCashReconciliation({
+            shift,
+            orders,
+            purchases,
+            financeIncomes,
+            pettyCashTransactions,
+          })
+        ),
+    [shifts, orders, purchases, financeIncomes, pettyCashTransactions]
   );
 
   const selectedShift = useMemo(

@@ -7387,6 +7387,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         orders,
         purchases,
         financeIncomes,
+        pettyCashTransactions,
         closedAt,
       });
 
@@ -7395,6 +7396,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         shiftCashSales: summary.shiftCashSales,
         shiftCashOrderCount: summary.shiftCashOrderCount,
         countedCashInput: input.countedCashTotal,
+        shiftCashExpenses: summary.shiftCashExpenses,
+        shiftCashNonSalesIncome: summary.shiftCashNonSalesIncome,
       });
 
       if (!reconciliation.isValidToClose) {
@@ -7478,6 +7481,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       orders,
       purchases,
       financeIncomes,
+      pettyCashTransactions,
       persistCashierShifts,
       pushOperationalNotification,
       sendWhatsAppMessage,

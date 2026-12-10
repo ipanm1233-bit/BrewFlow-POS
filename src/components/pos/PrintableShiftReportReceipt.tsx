@@ -180,6 +180,22 @@ export function PrintableShiftReportReceipt({
             {formatRupiah(snap?.shiftCashSales ?? 0)}
           </span>
         </div>
+        {(snap?.shiftCashNonSalesIncome ?? 0) > 0 && (
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[#6B7280]">Pemasukan Tunai Lain</span>
+            <span className="shrink-0 whitespace-nowrap tabular-nums text-[#109A58] print:text-black">
+              +{formatRupiah(snap?.shiftCashNonSalesIncome ?? 0)}
+            </span>
+          </div>
+        )}
+        {(snap?.shiftCashExpenses ?? 0) > 0 && (
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[#6B7280]">Pengeluaran Tunai (Petty Cash)</span>
+            <span className="shrink-0 whitespace-nowrap tabular-nums text-[#DC2626] print:text-black">
+              -{formatRupiah(snap?.shiftCashExpenses ?? 0)}
+            </span>
+          </div>
+        )}
         <div className="flex items-baseline justify-between gap-2 font-semibold">
           <span>Kas Seharusnya</span>
           <span className="shrink-0 whitespace-nowrap tabular-nums">
