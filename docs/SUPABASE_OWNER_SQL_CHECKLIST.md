@@ -28,6 +28,13 @@ berulang), kecuali disebutkan lain.
 Catatan: kalau langkah 1 dan 2 sudah pernah dijalankan sebelumnya, boleh
 dilewati. Langkah 3–5 **baru** dan belum ada di database Anda.
 
+Penting: kalau `20261209_p2_finance_incomes.sql` sudah pernah dijalankan **sebelum**
+GRANT ditambahkan, cukup jalankan satu baris ini sekali:
+
+```sql
+grant select, insert, update, delete on public.finance_incomes to anon, authenticated;
+```
+
 ## 2. Sebelum langkah 3: cek nomor nota duplikat
 
 Unique index bisa gagal kalau sudah ada nota ganda. Jalankan dulu:
@@ -95,6 +102,25 @@ order by policyname;
 
 Harus ada 4 policy: `Staff read finance_incomes` (SELECT),
 `Owner insert/update/delete finance_incomes`.
+
+### 3.3b Izin tabel pemasukan manual
+
+Policy RLS tidak cukup tanpa `GRANT`. Tabel yang dibuat lewat SQL Editor bisa
+gagal dengan `permission denied for table finance_incomes` (kode 42501).
+
+```sql
+select grantee, privilege_type
+from information_schema.role_table_grants
+where table_schema = 'public' and table_name = 'finance_incomes'
+  and grantee in ('anon', 'authenticated')
+order by grantee, privilege_type;
+```
+
+Harus muncul 8 baris (4 privilege × 2 role). Kalau kosong, jalankan:
+
+```sql
+grant select, insert, update, delete on public.finance_incomes to anon, authenticated;
+```
 
 ### 3.4 Uji laporan rentang tanggal
 

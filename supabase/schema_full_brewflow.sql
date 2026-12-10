@@ -1368,6 +1368,9 @@ CREATE INDEX IF NOT EXISTS finance_incomes_income_date_idx
 CREATE UNIQUE INDEX IF NOT EXISTS finance_incomes_reference_number_unique
   ON public.finance_incomes (upper(btrim(reference_number)));
 
+-- Role anon/authenticated butuh izin tabel eksplisit; RLS tetap yang membatasi baris.
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.finance_incomes TO anon, authenticated;
+
 -- -----------------------------------------------------------------------------
 -- 10. RPC AMAN UNTUK KASIR & OPERASI POS ATOMIK (ANTI RACE-CONDITION)
 -- -----------------------------------------------------------------------------
