@@ -265,6 +265,54 @@ test('calculateFinanceDashboardMetrics integrates POS sales, manual income, expe
   assert.equal(m.lowStockSkuCount, 1); // cup (100 <= 150); asset excluded from low-stock count
 });
 
+test('kas keluar hanya menghitung pembelian yang sudah dibayar (tempo belum lunas tidak mengurangi kas)', () => {
+  const unpaidTempo: PurchaseRecord = {
+    id: 'pur-tempo-unpaid',
+    expense_category: 'pembelian_bahan_baku',
+    supplier_name: 'Supplier Tempo',
+    invoice_number: 'INV-TEMPO-01',
+    total_cost: 250000,
+    purchased_by_name: 'Owner',
+    purchase_date: '2026-11-27T10:00:00Z',
+    payment_term: 'tempo',
+    payment_status: 'unpaid',
+    due_date: '2026-12-11',
+    items: [],
+  };
+
+  const settledThisMonth: PurchaseRecord = {
+    id: 'pur-tempo-settled',
+    expense_category: 'pembelian_bahan_baku',
+    supplier_name: 'Supplier Tempo',
+    invoice_number: 'INV-TEMPO-02',
+    total_cost: 300000,
+    purchased_by_name: 'Owner',
+    purchase_date: '2026-10-20T10:00:00Z', // nota bulan lalu
+    payment_term: 'tempo',
+    payment_status: 'paid',
+    paid_at: '2026-11-05T09:00:00Z', // dibayar bulan ini
+    items: [],
+  };
+
+  const m = calculateFinanceDashboardMetrics({
+    orders: SAMPLE_ORDERS,
+    purchases: [...SAMPLE_PURCHASES, unpaidTempo, settledThisMonth],
+    financeIncomes: SAMPLE_INCOMES,
+    inventory: SAMPLE_INVENTORY,
+    menus: SAMPLE_MENUS,
+    employeeAllowances: SAMPLE_ALLOWANCES,
+    periodFilter: { preset: 'month', now: NOW },
+  });
+
+  // Beban akrual tetap lengkap (Laba Rugi), tetapi kas keluar hanya yang sudah dibayar.
+  assert.equal(m.rawMaterialPurchases, 730000); // 480.000 + 250.000 (nota bulan ini)
+  assert.equal(m.totalPurchaseAccrual, 750000); // + opex 20.000
+  assert.equal(m.unpaidPurchaseTotal, 250000);
+  // Kas keluar = 500.000 (lunas bulan ini) + 300.000 (tempo bulan lalu yang dibayar bulan ini).
+  assert.equal(m.totalCashOutflow, 800000);
+  assert.equal(m.netCashFlow, m.totalCashInflow - 800000);
+});
+
 test('calculateFinanceGroundedValuation prevents multi-billion inflation from ml/gr stock × package price mismatch', () => {
   // Simulates the exact real-world bug: 190,000 ml (10 galon) × stale Rp 20.000/galon = Rp 3,8 Miliar
   // and 12,000 ml (12 susu) × stale Rp 20.000/pcs = Rp 240 Juta if multiplied blindly!

@@ -5195,6 +5195,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Data pengeluaran tidak ditemukan.' };
       }
 
+      const nextInvoiceNumber =
+        input.patch.invoice_number.trim() || existing.invoice_number;
+      const normalizedNextInvoice = nextInvoiceNumber.trim().toUpperCase();
+      if (normalizedNextInvoice) {
+        const duplicateInvoice = purchases.find(
+          (p) =>
+            p.id !== existing.id &&
+            p.invoice_number.trim().toUpperCase() === normalizedNextInvoice
+        );
+        if (duplicateInvoice) {
+          return {
+            ok: false,
+            error: `Nomor nota "${nextInvoiceNumber.trim()}" sudah dipakai pembelian lain. Gunakan nomor nota yang berbeda.`,
+          };
+        }
+      }
+
       const normalizedItems: PurchaseItemRecord[] = input.patch.items.map((item) => {
         const qty = Math.max(0.01, Number(item.quantity) || 1);
         const unitPrice = Math.max(0, Number(item.unit_price) || 0);
@@ -5262,7 +5279,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ...existing,
         expense_category: input.patch.expense_category,
         supplier_name: input.patch.supplier_name.trim() || existing.supplier_name,
-        invoice_number: input.patch.invoice_number.trim() || existing.invoice_number,
+        invoice_number: nextInvoiceNumber,
         purchase_date: input.patch.purchase_date
           ? new Date(input.patch.purchase_date).toISOString()
           : existing.purchase_date,

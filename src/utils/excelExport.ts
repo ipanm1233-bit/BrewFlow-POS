@@ -1042,7 +1042,7 @@ export interface MonthlyOwnerReportMetrics {
   operatingNetProfit: number; // totalOperatingRevenue - soldHppCost - totalOperatingExpensesAll
   netProfitMarginPercent: number; // operatingNetProfit / totalOperatingRevenue * 100
   // Arus Kas
-  totalCashOutflow: number; // totalPurchaseNet + pettyCashExpenseTotal
+  totalCashOutflow: number; // pembelian yang sudah dibayar + pettyCashExpenseTotal
   estimatedNetCashFlow: number; // totalCashInflow - totalCashOutflow
   // Stok & Opname
   totalInventoryItems: number;
@@ -1109,6 +1109,19 @@ export function buildMonthlyOwnerReportData(params: {
     shopName,
   } = params;
   const { startDate, endDate, monthLabel } = getMonthDateBounds(yearMonth);
+
+  // Pembelian yang berasal dari konfirmasi Petty Cash dibuat otomatis sebagai purchase
+  // dengan nomor nota = reference_number petty cash. Catatan itu sudah dihitung lewat
+  // ringkasan Petty Cash, jadi harus dikeluarkan dari rekap purchase agar tidak dobel.
+  const pettyCashRefSet = new Set(
+    pettyCashTransactions
+      .map((tx) => (tx.reference_number ?? '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const isPettyCashLinkedPurchase = (po: PurchaseRecord): boolean => {
+    const ref = (po.invoice_number ?? '').trim().toUpperCase();
+    return Boolean(ref) && pettyCashRefSet.has(ref);
+  };
 
   const monthOrders = orders.filter((o) => isIsoDateInRange(o.created_at, startDate, endDate));
   const completedOrders = monthOrders.filter((o) => isOrderRevenueEligible(o));
@@ -1197,8 +1210,8 @@ export function buildMonthlyOwnerReportData(params: {
     posSalesExTax > 0 ? Number(((soldHppCost / posSalesExTax) * 100).toFixed(1)) : 0;
 
   // Purchases & Operational Expenses in month
-  const monthPurchases = purchases.filter((p) =>
-    isIsoDateInRange(p.purchase_date, startDate, endDate)
+  const monthPurchases = purchases.filter(
+    (p) => isIsoDateInRange(p.purchase_date, startDate, endDate) && !isPettyCashLinkedPurchase(p)
   );
   let totalPurchaseNet = 0;
   let rawMaterialPurchaseNet = 0;
@@ -1363,8 +1376,16 @@ export function buildMonthlyOwnerReportData(params: {
       ? Number(((operatingNetProfit / totalOperatingRevenue) * 100).toFixed(1))
       : 0;
 
-  // Cash Flow (including Petty Cash expenses)
-  const totalCashOutflow = totalPurchaseNet + pettyCashSummary.totalExpense;
+  // Cash Flow: hanya pembelian yang sudah dibayar + pengeluaran petty cash riil.
+  // Tanggal yang dipakai adalah `paid_at` (bulan uang keluar), fallback `purchase_date`
+  // untuk data lama. Pembelian tempo yang belum lunas tidak mengurangi kas sama sekali.
+  const totalPaidPurchaseNet = purchases.reduce((sum, po) => {
+    if (isPettyCashLinkedPurchase(po)) return sum;
+    if (resolvePurchasePaymentStatus(po) !== 'paid') return sum;
+    if (!isIsoDateInRange(po.paid_at || po.purchase_date, startDate, endDate)) return sum;
+    return sum + Math.max(0, Math.round(Number(po.total_cost) || 0));
+  }, 0);
+  const totalCashOutflow = totalPaidPurchaseNet + pettyCashSummary.totalExpense;
   const estimatedNetCashFlow = Math.round(totalCashInflow - totalCashOutflow);
 
   // Stock & Opname in month

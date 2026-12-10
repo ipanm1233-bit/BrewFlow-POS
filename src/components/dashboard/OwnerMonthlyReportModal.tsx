@@ -399,7 +399,7 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                     <dd className="tabular-nums">{formatRupiah(metrics.operatingNetProfit)}</dd>
                   </div>
                   <div className="flex justify-between pt-1 text-[11px] text-[#6B7280]">
-                    <dt>Arus Kas Bersih Bulanan (Kas Masuk − Semua Kas Keluar)</dt>
+                    <dt>Arus Kas Bersih Bulanan (Kas Masuk − Kas Keluar yang Sudah Dibayar)</dt>
                     <dd
                       className={`font-bold tabular-nums ${
                         metrics.estimatedNetCashFlow < 0 ? 'text-[#EF4444]' : 'text-[#109A58]'

@@ -10,6 +10,7 @@ import type {
   PurchaseRecord,
 } from '../types';
 import { getExpenseCategory, getExpenseCategoryLabel } from './expenseCategories';
+import { resolvePurchasePaymentStatus } from './expenseTempo';
 import { calculateMenuHpp } from './posCalculations';
 import {
   getEffectiveStockQuantity,
@@ -212,7 +213,12 @@ export interface FinanceDashboardMetrics {
   stockAndAssetPurchases: number; // raw + packaging + asset
   operatingExpenses: number; // gaji, sewa, listrik, promo, perawatan, dll.
   totalPurchaseDiscountSaved: number;
-  totalCashOutflow: number; // stockAndAssetPurchases + operatingExpenses
+  /** Total pembelian (stok + aset + opex) apa pun status bayarnya — dasar Laba Rugi akrual. */
+  totalPurchaseAccrual: number;
+  /** Pembelian tempo yang belum dibayar (tidak mengurangi kas). */
+  unpaidPurchaseTotal: number;
+  /** Kas keluar riil: hanya pembelian yang sudah dibayar. */
+  totalCashOutflow: number;
   employeeAllowanceCount: number;
   employeeAllowanceHpp: number;
 
@@ -556,10 +562,15 @@ export function calculateFinanceDashboardMetrics(params: {
   let assetPurchases = 0;
   let operatingExpenses = 0;
   let totalPurchaseDiscountSaved = 0;
+  let totalCashOutflowFromPaidPurchases = 0;
+  let unpaidPurchaseTotal = 0;
   const breakdownMap = new Map<ExpenseCategoryId, ExpenseCategoryBreakdownRow>();
 
   for (const p of periodPurchases) {
     const cost = Math.max(0, Number(p.total_cost) || 0);
+    if (resolvePurchasePaymentStatus(p) !== 'paid') {
+      unpaidPurchaseTotal += cost;
+    }
     const catDef = getExpenseCategory(p.expense_category);
     if (catDef.id === 'pembelian_bahan_baku') {
       rawMaterialPurchases += cost;
@@ -593,7 +604,16 @@ export function calculateFinanceDashboardMetrics(params: {
   }
 
   const stockAndAssetPurchases = rawMaterialPurchases + packagingPurchases + assetPurchases;
-  const totalCashOutflow = stockAndAssetPurchases + operatingExpenses;
+  // Arus kas memakai tanggal pembayaran (`paid_at`), bukan tanggal nota. Dengan begitu:
+  // - pembelian tempo yang dibayar bulan berikutnya masuk kas pada bulan pembayaran;
+  // - pembelian tempo yang belum dibayar tidak mengurangi kas sama sekali.
+  // Data lama tanpa `paid_at` memakai `purchase_date` sebagai fallback.
+  for (const p of params.purchases) {
+    if (resolvePurchasePaymentStatus(p) !== 'paid') continue;
+    if (!isTimestampInFinancePeriod(p.paid_at || p.purchase_date, filter)) continue;
+    totalCashOutflowFromPaidPurchases += Math.max(0, Number(p.total_cost) || 0);
+  }
+  const totalCashOutflow = totalCashOutflowFromPaidPurchases;
 
   const employeeAllowanceHpp = Math.round(
     periodAllowances.reduce((acc, a) => acc + Math.max(0, Number(a.total_hpp) || 0), 0)
@@ -638,6 +658,8 @@ export function calculateFinanceDashboardMetrics(params: {
     stockAndAssetPurchases: Math.round(stockAndAssetPurchases),
     operatingExpenses: Math.round(operatingExpenses),
     totalPurchaseDiscountSaved: Math.round(totalPurchaseDiscountSaved),
+    totalPurchaseAccrual: Math.round(stockAndAssetPurchases + operatingExpenses),
+    unpaidPurchaseTotal: Math.round(unpaidPurchaseTotal),
     totalCashOutflow: Math.round(totalCashOutflow),
     employeeAllowanceCount: periodAllowances.length,
     employeeAllowanceHpp,

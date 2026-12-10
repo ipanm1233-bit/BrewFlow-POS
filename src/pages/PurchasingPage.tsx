@@ -827,6 +827,21 @@ export function PurchasingPage() {
       return;
     }
 
+    // Nomor nota harus unik: kalau dobel, laporan pengeluaran bisa terhitung dua kali
+    // dan aksi hapus berbasis nomor nota berisiko menghapus lebih dari satu pembelian.
+    const normalizedInvoice = invoiceNumber.trim().toUpperCase();
+    if (normalizedInvoice) {
+      const duplicate = purchases.find(
+        (po) => po.invoice_number.trim().toUpperCase() === normalizedInvoice
+      );
+      if (duplicate) {
+        setErrorMsg(
+          `Nomor nota "${invoiceNumber.trim()}" sudah dipakai (${formatDateTime(duplicate.purchase_date)} · ${formatRupiah(duplicate.total_cost)}). Gunakan nomor nota lain atau edit data yang sudah ada.`
+        );
+        return;
+      }
+    }
+
     // Validate all lines upfront before mutating inventory or creating the purchase
     for (const line of lines) {
       if (line.mode === 'inventory') {

@@ -243,3 +243,90 @@ test('buildMonthlyOwnerReportData produces 7-sheet monthly financial + petty cas
   assert.ok(report.metrics.totalStockValuation > 0);
   assert.match(report.payload.fileName, /Laporan_Bulanan_/);
 });
+
+test('laporan bulanan tidak menghitung petty cash dua kali dan tidak memasukkan tempo belum lunas ke kas keluar', () => {
+  const now = new Date();
+  const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const iso = now.toISOString();
+
+  const report = buildMonthlyOwnerReportData({
+    yearMonth: ym,
+    orders: [],
+    menus: INITIAL_MENUS,
+    inventory: INITIAL_INVENTORY,
+    purchases: [
+      {
+        // Purchase otomatis dari konfirmasi petty cash: nomor nota = reference_number petty cash.
+        id: 'po-from-petty',
+        expense_category: 'gas_kebersihan',
+        supplier_name: 'Petty Cash Operasional',
+        invoice_number: 'PC-TEST-002',
+        total_cost: 40_000,
+        payment_method: 'cash',
+        payment_term: 'cash_immediate',
+        payment_status: 'paid',
+        purchased_by_name: 'Kasir',
+        purchase_date: iso,
+        items: [],
+      },
+      {
+        // Tempo yang belum dibayar: masuk beban, tetapi bukan kas keluar.
+        id: 'po-tempo-unpaid',
+        expense_category: 'pembelian_bahan_baku',
+        supplier_name: 'Supplier Tempo',
+        invoice_number: 'INV-TEMPO-02',
+        total_cost: 100_000,
+        payment_method: 'transfer',
+        payment_term: 'tempo',
+        payment_status: 'unpaid',
+        due_date: iso.slice(0, 10),
+        purchased_by_name: 'Owner',
+        purchase_date: iso,
+        items: [],
+      },
+      {
+        // Nota bulan lalu yang baru dibayar bulan ini: kas keluar bulan ini.
+        id: 'po-tempo-settled',
+        expense_category: 'pembelian_bahan_baku',
+        supplier_name: 'Supplier Tempo',
+        invoice_number: 'INV-TEMPO-03',
+        total_cost: 60_000,
+        payment_method: 'transfer',
+        payment_term: 'tempo',
+        payment_status: 'paid',
+        paid_at: iso,
+        purchased_by_name: 'Owner',
+        purchase_date: new Date(now.getFullYear(), now.getMonth() - 1, 15, 10, 0, 0).toISOString(),
+        items: [],
+      },
+    ],
+    pettyCashTransactions: [
+      {
+        id: 'pc-test-2',
+        reference_number: 'PC-TEST-002',
+        entry_type: 'expense',
+        category: 'kebersihan_operasional',
+        title: 'Sapu & Pel',
+        amount: 40_000,
+        transaction_date: iso,
+        recorded_by_id: 'cashier-1',
+        recorded_by_name: 'Kasir Shift Pagi',
+        recorded_by_role: 'cashier',
+      },
+    ],
+    pettyCashWeeklyBudgets: [],
+    opnameLogs: [],
+    employeeAllowances: [],
+    shopName: 'BrewFlow Coffee',
+  });
+
+  // Pembelian petty cash dikeluarkan dari rekap purchase (dihitung lewat ringkasan petty cash).
+  assert.equal(report.metrics.totalPurchaseNet, 100_000);
+  assert.equal(report.metrics.pettyCashExpenseTotal, 40_000);
+  // Tidak dobel: hanya 40.000 petty cash (purchase 40.000 tidak ikut dijumlah lagi).
+  assert.equal(report.metrics.totalOperatingExpensesAll, 40_000);
+  assert.equal(report.metrics.unpaidExpenseTotal, 100_000);
+  // Kas keluar = purchase lunas yang dibayar bulan ini (60.000) + petty cash (40.000).
+  // Tempo belum lunas (100.000) tidak dihitung.
+  assert.equal(report.metrics.totalCashOutflow, 100_000);
+});

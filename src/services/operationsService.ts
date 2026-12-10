@@ -879,7 +879,33 @@ export async function deletePurchaseFromSupabase(params: {
         return { mode: 'supabase', synced: false, error: error.message };
       }
     } else if (params.invoiceNumber) {
-      await supabase.from('purchases').delete().eq('invoice_number', params.invoiceNumber);
+      // Legacy records (non-UUID id) fall back to invoice number. `invoice_number` is not a
+      // unique key in the database, so only delete when exactly one row matches — otherwise a
+      // single delete action could erase several purchases at once.
+      const normalizedInvoice = params.invoiceNumber.trim();
+      const { data: matches, error: matchError } = await supabase
+        .from('purchases')
+        .select('id')
+        .eq('invoice_number', normalizedInvoice);
+      if (matchError) {
+        return { mode: 'supabase', synced: false, error: matchError.message };
+      }
+      const matchedIds = (matches ?? [])
+        .map((row) => (row as { id?: string }).id)
+        .filter((id): id is string => Boolean(id));
+      if (matchedIds.length > 1) {
+        return {
+          mode: 'supabase',
+          synced: false,
+          error: `Nomor nota "${normalizedInvoice}" dipakai oleh ${matchedIds.length} pembelian. Hapus manual agar tidak ada data lain yang ikut terhapus.`,
+        };
+      }
+      if (matchedIds.length === 1) {
+        const { error } = await supabase.from('purchases').delete().eq('id', matchedIds[0]);
+        if (error) {
+          return { mode: 'supabase', synced: false, error: error.message };
+        }
+      }
     }
 
     if (params.updatedInventoryItems.length > 0) {
