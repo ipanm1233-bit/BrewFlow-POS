@@ -319,6 +319,51 @@ export function mapOrderRow(
   };
 }
 
+export function mapStockOpnameDetailRow(
+  row: Record<string, unknown>,
+  inventoryMap?: Map<string, InventoryItem>
+): StockOpnameDetailItem {
+  const inv = row.inventory_item_id ? inventoryMap?.get(String(row.inventory_item_id)) : undefined;
+  const systemStock = Number(row.system_stock) || 0;
+  const actualStock = Number(row.actual_stock) || 0;
+  const computedVariance = Number((actualStock - systemStock).toFixed(2));
+  return {
+    inventory_item_id: String(row.inventory_item_id || ''),
+    item_name: String(row.item_name || inv?.name || 'Item'),
+    sku: String(row.sku || inv?.sku || ''),
+    unit: String(row.unit || inv?.unit || 'pcs'),
+    system_stock: systemStock,
+    actual_stock: actualStock,
+    variance:
+      row.variance !== null && row.variance !== undefined && Number(row.variance) !== 0
+        ? Number(row.variance)
+        : computedVariance,
+    unit_price: Number(row.unit_price) || inv?.last_purchase_price || 0,
+    reason: row.reason ? String(row.reason) : undefined,
+  };
+}
+
+export function mapStockOpnameLogRow(
+  row: Record<string, unknown>,
+  details: StockOpnameDetailItem[],
+  options?: { scheduleTitle?: string }
+): StockOpnameLog {
+  const schedId = row.schedule_id ? String(row.schedule_id) : null;
+  return {
+    id: String(row.id),
+    schedule_id: schedId,
+    schedule_title: String(row.schedule_title || options?.scheduleTitle || 'Stock Opname'),
+    performed_by_name: String(row.performed_by_name || 'Staff'),
+    notes: String(row.notes || ''),
+    total_items_checked: Number(row.total_items_checked) || details.length,
+    discrepancy_count:
+      Number(row.discrepancy_count) || details.filter((d) => d.variance !== 0).length,
+    completed_at: String(row.completed_at || new Date().toISOString()),
+    whatsapp_sent: Boolean(row.whatsapp_sent),
+    details,
+  };
+}
+
 /**
  * Hydrates all operational BrewFlow POS tables from Supabase in parallel.
  * - Returns `[]` for tables whose query succeeded with 0 rows (prevents demo seed data leakage!).
@@ -623,25 +668,8 @@ export async function hydrateAllTablesFromSupabase(
     if (opnameDetailRes.status === 'fulfilled' && !opnameDetailRes.value.error && Array.isArray(opnameDetailRes.value.data)) {
       for (const row of opnameDetailRes.value.data) {
         const logId = String(row.opname_log_id);
-        const inv = row.inventory_item_id ? inventoryMap.get(String(row.inventory_item_id)) : undefined;
         const list = detailsByLog.get(logId) ?? [];
-        const systemStock = Number(row.system_stock) || 0;
-        const actualStock = Number(row.actual_stock) || 0;
-        const computedVariance = Number((actualStock - systemStock).toFixed(2));
-        list.push({
-          inventory_item_id: String(row.inventory_item_id || ''),
-          item_name: String(row.item_name || inv?.name || 'Item'),
-          sku: String(row.sku || inv?.sku || ''),
-          unit: String(row.unit || inv?.unit || 'pcs'),
-          system_stock: systemStock,
-          actual_stock: actualStock,
-          variance:
-            row.variance !== null && row.variance !== undefined && Number(row.variance) !== 0
-              ? Number(row.variance)
-              : computedVariance,
-          unit_price: Number(row.unit_price) || inv?.last_purchase_price || 0,
-          reason: row.reason ? String(row.reason) : undefined,
-        });
+        list.push(mapStockOpnameDetailRow(row as Record<string, unknown>, inventoryMap));
         detailsByLog.set(logId, list);
       }
     }
@@ -650,21 +678,9 @@ export async function hydrateAllTablesFromSupabase(
       const logId = String(row.id);
       const details = detailsByLog.get(logId) ?? [];
       const schedId = row.schedule_id ? String(row.schedule_id) : null;
-      return {
-        id: logId,
-        schedule_id: schedId,
-        schedule_title: String(
-          row.schedule_title || (schedId ? scheduleTitleMap.get(schedId) : null) || 'Stock Opname'
-        ),
-        performed_by_name: String(row.performed_by_name || 'Staff'),
-        notes: String(row.notes || ''),
-        total_items_checked: Number(row.total_items_checked) || details.length,
-        discrepancy_count:
-          Number(row.discrepancy_count) || details.filter((d) => d.variance !== 0).length,
-        completed_at: String(row.completed_at || new Date().toISOString()),
-        whatsapp_sent: Boolean(row.whatsapp_sent),
-        details,
-      };
+      return mapStockOpnameLogRow(row as Record<string, unknown>, details, {
+        scheduleTitle: schedId ? scheduleTitleMap.get(schedId) : undefined,
+      });
     });
   }
 

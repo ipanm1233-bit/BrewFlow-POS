@@ -1,17 +1,26 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
+  EmployeeAllowanceLog,
   FinanceIncomeRecord,
+  InventoryItem,
   OrderItemRecord,
   OrderRecord,
   PettyCashTransaction,
+  PettyCashWeeklyBudget,
   PurchaseItemRecord,
   PurchaseRecord,
+  StockOpnameDetailItem,
+  StockOpnameLog,
 } from '../types';
 import { hydratePurchaseRowFromDb } from '../utils/purchaseMetaSync';
 import {
+  mapEmployeeAllowanceLogRow,
   mapFinanceIncomeRow,
   mapOrderRow,
   mapPettyCashTransactionRow,
+  mapPettyCashWeeklyBudgetRow,
+  mapStockOpnameDetailRow,
+  mapStockOpnameLogRow,
 } from './supabaseHydrationService';
 
 /**
@@ -26,6 +35,9 @@ export interface FinanceReportRangeData {
   purchases: PurchaseRecord[];
   financeIncomes: FinanceIncomeRecord[];
   pettyCashTransactions: PettyCashTransaction[];
+  pettyCashWeeklyBudgets: PettyCashWeeklyBudget[];
+  employeeAllowances: EmployeeAllowanceLog[];
+  opnameLogs: StockOpnameLog[];
 }
 
 export interface FinanceReportRangeResult {
@@ -74,6 +86,15 @@ function localDateBounds(startDate: string, endDate: string): { startIso: string
   return { startIso: start.toISOString(), endIso: end.toISOString() };
 }
 
+function shiftYmd(ymd: string, days: number): string {
+  const d = new Date(`${ymd}T00:00:00`);
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 /**
  * Ambil order + item, purchase + item, pemasukan manual, dan petty cash untuk
  * rentang tanggal tertentu langsung dari Supabase.
@@ -85,6 +106,7 @@ function localDateBounds(startDate: string, endDate: string): { startIso: string
 export async function fetchFinanceReportRange(params: {
   startDate: string;
   endDate: string;
+  inventory?: InventoryItem[];
 }): Promise<FinanceReportRangeResult> {
   if (!isSupabaseConfigured || !supabase) {
     return { data: null, error: 'Supabase belum dikonfigurasi.' };
@@ -92,6 +114,7 @@ export async function fetchFinanceReportRange(params: {
 
   const client = supabase;
   const { startIso, endIso } = localDateBounds(params.startDate, params.endDate);
+  const inventoryMap = new Map((params.inventory ?? []).map((item) => [item.id, item]));
 
   try {
     const ordersRes = await fetchAllPages<Record<string, unknown>>(() =>
@@ -153,7 +176,7 @@ export async function fetchFinanceReportRange(params: {
         .lte('paid_at', endIso)
         .order('paid_at', { ascending: true })
     );
-    if (byPaidAt.error) {
+    if (byPaidAt.error && !/does not exist/i.test(byPaidAt.error)) {
       return { data: null, error: `Gagal memuat pembayaran tempo: ${byPaidAt.error}` };
     }
 
@@ -206,6 +229,65 @@ export async function fetchFinanceReportRange(params: {
         .order('transaction_date', { ascending: true })
     );
 
+    // Anggaran minimal mencakup minggu yang menyeberang dari bulan sebelumnya
+    // (minggu pertama bisa mulai hingga 6 hari sebelum tanggal 1).
+    const budgetsRes = await fetchAllPages<Record<string, unknown>>(() =>
+      client
+        .from('petty_cash_weekly_budgets')
+        .select('*')
+        .gte('week_start', shiftYmd(params.startDate, -7))
+        .lte('week_start', params.endDate)
+        .order('week_start', { ascending: true })
+    );
+
+    const allowancesRes = await fetchAllPages<Record<string, unknown>>(() =>
+      client
+        .from('employee_allowance_logs')
+        .select('*')
+        .gte('consumed_at', startIso)
+        .lte('consumed_at', endIso)
+        .order('consumed_at', { ascending: true })
+    );
+
+    const opnameRes = await fetchAllPages<Record<string, unknown>>(() =>
+      client
+        .from('stock_opname_logs')
+        .select('*')
+        .gte('completed_at', startIso)
+        .lte('completed_at', endIso)
+        .order('completed_at', { ascending: true })
+    );
+
+    let scheduleTitleById = new Map<string, string>();
+    if (opnameRes.rows.length > 0) {
+      const { data: scheduleRows } = await client
+        .from('stock_opname_schedules')
+        .select('id,title');
+      if (Array.isArray(scheduleRows)) {
+        scheduleTitleById = new Map(
+          (scheduleRows as Array<Record<string, unknown>>).map((row) => [
+            String(row.id),
+            String(row.title || 'Stock Opname'),
+          ])
+        );
+      }
+    }
+
+    const opnameIds = opnameRes.rows.map((row) => String(row.id));
+    const detailsByLog = new Map<string, StockOpnameDetailItem[]>();
+    for (const ids of chunk(opnameIds, 100)) {
+      const detailsRes = await fetchAllPages<Record<string, unknown>>(() =>
+        client.from('stock_opname_details').select('*').in('opname_log_id', ids)
+      );
+      if (detailsRes.error) continue;
+      for (const row of detailsRes.rows) {
+        const logId = String(row.opname_log_id);
+        const list = detailsByLog.get(logId) ?? [];
+        list.push(mapStockOpnameDetailRow(row, inventoryMap));
+        detailsByLog.set(logId, list);
+      }
+    }
+
     return {
       data: {
         orders: ordersRes.rows.map((row) =>
@@ -221,6 +303,25 @@ export async function fetchFinanceReportRange(params: {
         pettyCashTransactions: pettyCashRes.error
           ? []
           : pettyCashRes.rows.map(mapPettyCashTransactionRow),
+        pettyCashWeeklyBudgets: budgetsRes.error
+          ? []
+          : budgetsRes.rows.map(mapPettyCashWeeklyBudgetRow),
+        employeeAllowances: allowancesRes.error
+          ? []
+          : allowancesRes.rows.map(mapEmployeeAllowanceLogRow),
+        opnameLogs: opnameRes.error
+          ? []
+          : opnameRes.rows.map((row) =>
+              mapStockOpnameLogRow(
+                row,
+                detailsByLog.get(String(row.id)) ?? [],
+                {
+                  scheduleTitle: row.schedule_id
+                    ? scheduleTitleById.get(String(row.schedule_id))
+                    : undefined,
+                }
+              )
+            ),
       },
     };
   } catch (err) {

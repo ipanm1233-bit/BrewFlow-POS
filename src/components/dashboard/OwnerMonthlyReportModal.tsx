@@ -63,7 +63,7 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
     setRangeError(null);
     setRangeData(null);
 
-    fetchFinanceReportRange({ startDate, endDate })
+    fetchFinanceReportRange({ startDate, endDate, inventory })
       .then((result) => {
         if (cancelled) return;
         if (result.data) {
@@ -80,7 +80,7 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
     return () => {
       cancelled = true;
     };
-  }, [monthKey]);
+  }, [monthKey, inventory]);
 
   // Fallback ke data lokal bila query periode kosong (mis. tabel finance_incomes
   // belum dibuat) atau gagal. buildMonthlyOwnerReportData tetap memfilter per bulan,
@@ -94,6 +94,16 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
     rangeData && rangeData.pettyCashTransactions.length > 0
       ? rangeData.pettyCashTransactions
       : pettyCashTransactions;
+  const reportPettyCashWeeklyBudgets =
+    rangeData && rangeData.pettyCashWeeklyBudgets.length > 0
+      ? rangeData.pettyCashWeeklyBudgets
+      : pettyCashWeeklyBudgets;
+  const reportEmployeeAllowances =
+    rangeData && rangeData.employeeAllowances.length > 0
+      ? rangeData.employeeAllowances
+      : employeeAllowances;
+  const reportOpnameLogs =
+    rangeData && rangeData.opnameLogs.length > 0 ? rangeData.opnameLogs : opnameLogs;
 
   const report = useMemo(
     () =>
@@ -103,12 +113,12 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
         purchases: reportPurchases,
         financeIncomes: reportIncomes,
         pettyCashTransactions: reportPettyCashTransactions,
-        pettyCashWeeklyBudgets,
+        pettyCashWeeklyBudgets: reportPettyCashWeeklyBudgets,
         defaultWeeklyPettyCashBudget,
         inventory,
         menus,
-        opnameLogs,
-        employeeAllowances,
+        opnameLogs: reportOpnameLogs,
+        employeeAllowances: reportEmployeeAllowances,
         shopName: settings.shopName,
       }),
     [
@@ -117,12 +127,12 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
       reportPurchases,
       reportIncomes,
       reportPettyCashTransactions,
-      pettyCashWeeklyBudgets,
+      reportPettyCashWeeklyBudgets,
       defaultWeeklyPettyCashBudget,
       inventory,
       menus,
-      opnameLogs,
-      employeeAllowances,
+      reportOpnameLogs,
+      reportEmployeeAllowances,
       settings.shopName,
     ]
   );
