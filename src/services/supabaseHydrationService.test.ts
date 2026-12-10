@@ -9,6 +9,8 @@ import type {
 } from '../types';
 import {
   mapCashierShiftRow,
+  mapFinanceIncomeRow,
+  mapOrderRow,
   mapPettyCashTransactionRow,
   mapPettyCashWeeklyBudgetRow,
   mapStoreSettingsRow,
@@ -323,3 +325,61 @@ test('mergeRealtimeMenuRowIntoMenus handles INSERT (sorted), DELETE, and invalid
   assert.strictEqual(afterInvalid, afterDelete);
 });
 
+
+test('mapFinanceIncomeRow memetakan pemasukan database dan mengamankan kategori tak dikenal', () => {
+  const mapped = mapFinanceIncomeRow({
+    id: '11111111-1111-4111-8111-111111111111',
+    category: 'investor',
+    source_name: 'Investor A',
+    reference_number: 'INC-001',
+    amount: '5000000',
+    payment_method: 'transfer',
+    notes: 'Termin 1',
+    recorded_by_name: 'Owner',
+    income_date: '2026-12-01T10:00:00+00:00',
+  });
+
+  assert.equal(mapped.category, 'investor');
+  assert.equal(mapped.amount, 5_000_000);
+  assert.equal(mapped.notes, 'Termin 1');
+  assert.equal(mapped.income_date, '2026-12-01T10:00:00+00:00');
+
+  const unknown = mapFinanceIncomeRow({ id: 'x', category: 'tidak_ada' });
+  assert.equal(unknown.category, 'pendapatan_lainnya');
+  assert.equal(unknown.source_name, 'Pemasukan Non-Penjualan');
+  assert.equal(unknown.amount, 0);
+});
+
+test('mapOrderRow membawa item dan status order yang dinormalisasi', () => {
+  const mapped = mapOrderRow(
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      order_number: 'BF-261209-001',
+      cashier_id: '',
+      cashier_name: 'Kasir Pagi',
+      subtotal: '30000',
+      discount_amount: '0',
+      tax_amount: '0',
+      total_amount: '30000',
+      payment_method: 'qris',
+      status: 'completed',
+      created_at: '2026-12-09T10:00:00+00:00',
+    },
+    [
+      {
+        id: 'item-1',
+        menu_id: 'menu-1',
+        menu_name: 'Americano',
+        quantity: 2,
+        unit_price: 15000,
+        subtotal: 30000,
+      },
+    ]
+  );
+
+  assert.equal(mapped.order_number, 'BF-261209-001');
+  assert.equal(mapped.total_amount, 30000);
+  assert.equal(mapped.items.length, 1);
+  assert.equal(mapped.items[0].menu_name, 'Americano');
+  assert.equal(mapped.status, 'completed');
+});

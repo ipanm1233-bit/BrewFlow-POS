@@ -781,7 +781,7 @@ export interface EditIncomeModalProps {
     payment_method: ExpensePaymentMethod;
     notes?: string;
     income_date: string;
-  }) => { ok: boolean; error?: string };
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function EditIncomeModal({
@@ -798,8 +798,9 @@ export function EditIncomeModal({
   const [incomeDate, setIncomeDate] = useState<string>(() => isoToDateInput(income.income_date));
   const [notes, setNotes] = useState<string>(income.notes ?? '');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const numericAmount = Number(amount);
     if (!sourceName.trim()) {
@@ -815,7 +816,8 @@ export function EditIncomeModal({
       return;
     }
 
-    const res = onSave({
+    setSaving(true);
+    const res = await onSave({
       category,
       source_name: sourceName.trim(),
       reference_number: referenceNumber.trim(),
@@ -824,6 +826,7 @@ export function EditIncomeModal({
       notes: notes.trim(),
       income_date: mergeDateInputWithOriginalTime(incomeDate, income.income_date),
     });
+    setSaving(false);
 
     if (!res.ok) {
       setErrorMsg(res.error ?? 'Gagal menyimpan perubahan pemasukan.');
@@ -1004,10 +1007,11 @@ export function EditIncomeModal({
           </button>
           <button
             type="submit"
+            disabled={saving}
             data-testid="save-edit-income-btn"
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#109A58] px-5 text-xs font-semibold text-white hover:bg-[#0D8A4E]"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#109A58] px-5 text-xs font-semibold text-white hover:bg-[#0D8A4E] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Simpan Perubahan
+            {saving ? 'Menyimpan…' : 'Simpan Perubahan'}
           </button>
         </div>
       </form>

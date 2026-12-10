@@ -46,7 +46,7 @@ interface FinanceIncomeSectionProps {
     notes?: string;
     recorded_by_name: string;
     income_date?: string;
-  }) => FinanceIncomeRecord;
+  }) => Promise<FinanceIncomeRecord>;
   onUpdateIncome: (input: {
     incomeId: string;
     patch: {
@@ -59,8 +59,11 @@ interface FinanceIncomeSectionProps {
       income_date: string;
     };
     actor: FinanceAuditActor;
-  }) => { ok: boolean; income?: FinanceIncomeRecord; error?: string };
-  onDeleteIncome: (incomeId: string, actor: FinanceAuditActor) => { ok: boolean; error?: string };
+  }) => Promise<{ ok: boolean; income?: FinanceIncomeRecord; error?: string }>;
+  onDeleteIncome: (
+    incomeId: string,
+    actor: FinanceAuditActor
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const INCOME_PAYMENT_METHODS: Array<{ id: ExpensePaymentMethod; label: string }> = [
@@ -97,6 +100,7 @@ export function FinanceIncomeSection({
   const [notes, setNotes] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const [sourceFilter, setSourceFilter] = useState<'all' | 'pos_auto' | 'manual'>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'pos_sales' | FinanceIncomeCategoryId>('all');
@@ -171,7 +175,7 @@ export function FinanceIncomeSection({
     [filteredLedger, currentPage, pageSize]
   );
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const numericAmount = Number(amount);
     if (!sourceName.trim()) {
@@ -183,6 +187,17 @@ export function FinanceIncomeSection({
       return;
     }
 
+    const typedReference = referenceNumber.trim();
+    if (
+      typedReference &&
+      financeIncomes.some(
+        (inc) => inc.reference_number.trim().toUpperCase() === typedReference.toUpperCase()
+      )
+    ) {
+      setErrorMsg(`Nomor referensi "${typedReference}" sudah dipakai pemasukan lain.`);
+      return;
+    }
+
     const now = new Date();
     const timePart = `${String(now.getHours()).padStart(2, '0')}:${String(
       now.getMinutes()
@@ -191,7 +206,8 @@ export function FinanceIncomeSection({
       ? new Date(`${incomeDate}T${timePart}`).toISOString()
       : now.toISOString();
 
-    const saved = onAddIncome({
+    setSaving(true);
+    const saved = await onAddIncome({
       category,
       source_name: sourceName.trim(),
       reference_number: referenceNumber.trim() || undefined,
@@ -202,6 +218,7 @@ export function FinanceIncomeSection({
       income_date: resolvedIsoDate,
     });
 
+    setSaving(false);
     setSourceName('');
     setAmount('');
     setReferenceNumber('');
@@ -429,11 +446,12 @@ export function FinanceIncomeSection({
 
           <button
             type="submit"
+            disabled={saving}
             data-testid="income-submit-btn"
-            className="inline-flex h-10 items-center gap-2 rounded-full bg-[#109A58] px-6 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E]"
+            className="inline-flex h-10 items-center gap-2 rounded-full bg-[#109A58] px-6 text-xs font-semibold text-white transition-colors hover:bg-[#0D8A4E] disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Plus className="h-4 w-4" />
-            <span>Simpan Pemasukan</span>
+            <span>{saving ? 'Menyimpan…' : 'Simpan Pemasukan'}</span>
           </button>
         </div>
       </form>
@@ -679,8 +697,8 @@ export function FinanceIncomeSection({
           income={editingIncome}
           actorName={actor.name}
           onClose={() => setEditingIncome(null)}
-          onSave={(patch) => {
-            const res = onUpdateIncome({
+          onSave={async (patch) => {
+            const res = await onUpdateIncome({
               incomeId: editingIncome.id,
               patch,
               actor,
@@ -714,9 +732,9 @@ export function FinanceIncomeSection({
         }
         confirmLabel="Ya, Hapus Pemasukan"
         onCancel={() => setPendingDelete(null)}
-        onConfirm={() => {
+        onConfirm={async () => {
           if (pendingDelete?.manualRecordId) {
-            const res = onDeleteIncome(pendingDelete.manualRecordId, actor);
+            const res = await onDeleteIncome(pendingDelete.manualRecordId, actor);
             if (res.ok) {
               setSavedMsg(
                 `Pemasukan "${pendingDelete.sourceName}" (${pendingDelete.reference}) berhasil dihapus dan dicatat di Log Aktivitas atas nama ${actor.name}.`
