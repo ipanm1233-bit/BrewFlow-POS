@@ -15,6 +15,8 @@ import type {
   EmployeeShiftSchedule,
   ExpenseCategoryId,
   ExpensePaymentMethod,
+  FinanceIncomeCategoryId,
+  FinanceIncomeRecord,
   InventoryItem,
   ItemCategoryType,
   MemberRedemptionLog,
@@ -94,6 +96,7 @@ export interface HydratedSupabaseData {
   employeeAllowanceQuotas?: Record<string, EmployeeAllowanceQuota>;
   employeeAllowances?: EmployeeAllowanceLog[];
   shiftCalibrations?: ShiftCalibrationRecord[];
+  financeIncomes?: FinanceIncomeRecord[];
 }
 
 export function mapStoreSettingsRow(
@@ -281,6 +284,86 @@ async function fetchMenuRowsWithSafePhotos(): Promise<{
   };
 }
 
+export function mapOrderRow(
+  row: Record<string, unknown>,
+  items: OrderItemRecord[]
+): OrderRecord {
+  return {
+    id: String(row.id),
+    order_number: String(row.order_number),
+    cashier_id: String(row.cashier_id || ''),
+    cashier_name: String(row.cashier_name || 'Kasir'),
+    customer_id: row.customer_id ? String(row.customer_id) : null,
+    customer_name: row.customer_name ? String(row.customer_name) : null,
+    order_type: (row.order_type as OrderType) || 'dine_in',
+    table_number: String(row.table_number || ''),
+    subtotal: Number(row.subtotal) || 0,
+    discount_amount: Number(row.discount_amount) || 0,
+    voucher_code: row.voucher_code ? String(row.voucher_code) : null,
+    voucher_discount_amount: Number(row.voucher_discount_amount) || 0,
+    tax_amount: Number(row.tax_amount) || 0,
+    total_amount: Number(row.total_amount) || 0,
+    points_earned:
+      row.points_earned !== null && row.points_earned !== undefined
+        ? Number(row.points_earned)
+        : undefined,
+    payment_method: (row.payment_method as PaymentMethod) || 'cash',
+    status: normalizeOrderStatus(
+      typeof row.status === 'string' ? row.status : null,
+      typeof row.notes === 'string' ? row.notes : null
+    ),
+    sync_status: 'synced',
+    notes: String(row.notes || ''),
+    items,
+    created_at: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+export function mapStockOpnameDetailRow(
+  row: Record<string, unknown>,
+  inventoryMap?: Map<string, InventoryItem>
+): StockOpnameDetailItem {
+  const inv = row.inventory_item_id ? inventoryMap?.get(String(row.inventory_item_id)) : undefined;
+  const systemStock = Number(row.system_stock) || 0;
+  const actualStock = Number(row.actual_stock) || 0;
+  const computedVariance = Number((actualStock - systemStock).toFixed(2));
+  return {
+    inventory_item_id: String(row.inventory_item_id || ''),
+    item_name: String(row.item_name || inv?.name || 'Item'),
+    sku: String(row.sku || inv?.sku || ''),
+    unit: String(row.unit || inv?.unit || 'pcs'),
+    system_stock: systemStock,
+    actual_stock: actualStock,
+    variance:
+      row.variance !== null && row.variance !== undefined && Number(row.variance) !== 0
+        ? Number(row.variance)
+        : computedVariance,
+    unit_price: Number(row.unit_price) || inv?.last_purchase_price || 0,
+    reason: row.reason ? String(row.reason) : undefined,
+  };
+}
+
+export function mapStockOpnameLogRow(
+  row: Record<string, unknown>,
+  details: StockOpnameDetailItem[],
+  options?: { scheduleTitle?: string }
+): StockOpnameLog {
+  const schedId = row.schedule_id ? String(row.schedule_id) : null;
+  return {
+    id: String(row.id),
+    schedule_id: schedId,
+    schedule_title: String(row.schedule_title || options?.scheduleTitle || 'Stock Opname'),
+    performed_by_name: String(row.performed_by_name || 'Staff'),
+    notes: String(row.notes || ''),
+    total_items_checked: Number(row.total_items_checked) || details.length,
+    discrepancy_count:
+      Number(row.discrepancy_count) || details.filter((d) => d.variance !== 0).length,
+    completed_at: String(row.completed_at || new Date().toISOString()),
+    whatsapp_sent: Boolean(row.whatsapp_sent),
+    details,
+  };
+}
+
 /**
  * Hydrates all operational BrewFlow POS tables from Supabase in parallel.
  * - Returns `[]` for tables whose query succeeded with 0 rows (prevents demo seed data leakage!).
@@ -322,6 +405,7 @@ export async function hydrateAllTablesFromSupabase(
     allowanceQuotaRes,
     allowanceLogRes,
     shiftCalibrationRes,
+    financeIncomeRes,
   ] = await Promise.allSettled([
     supabase.from('categories').select('*').order('sort_order', { ascending: true }),
     supabase.from('inventory_items').select('*').order('name', { ascending: true }).limit(2000),
@@ -380,6 +464,11 @@ export async function hydrateAllTablesFromSupabase(
       .select('*')
       .order('created_at', { ascending: false })
       .limit(300),
+    supabase
+      .from('finance_incomes')
+      .select('*')
+      .order('income_date', { ascending: false })
+      .limit(2000),
   ]);
 
   const result: HydratedSupabaseData = {};
@@ -524,35 +613,9 @@ export async function hydrateAllTablesFromSupabase(
       }
     }
 
-    result.orders = orderRes.value.data.map((row) => ({
-      id: String(row.id),
-      order_number: String(row.order_number),
-      cashier_id: String(row.cashier_id || ''),
-      cashier_name: String(row.cashier_name || 'Kasir'),
-      customer_id: row.customer_id ? String(row.customer_id) : null,
-      customer_name: row.customer_name ? String(row.customer_name) : null,
-      order_type: (row.order_type as OrderType) || 'dine_in',
-      table_number: String(row.table_number || ''),
-      subtotal: Number(row.subtotal) || 0,
-      discount_amount: Number(row.discount_amount) || 0,
-      voucher_code: row.voucher_code ? String(row.voucher_code) : null,
-      voucher_discount_amount: Number(row.voucher_discount_amount) || 0,
-      tax_amount: Number(row.tax_amount) || 0,
-      total_amount: Number(row.total_amount) || 0,
-      points_earned:
-        row.points_earned !== null && row.points_earned !== undefined
-          ? Number(row.points_earned)
-          : undefined,
-      payment_method: (row.payment_method as PaymentMethod) || 'cash',
-      status: normalizeOrderStatus(
-        typeof row.status === 'string' ? row.status : null,
-        typeof row.notes === 'string' ? row.notes : null
-      ),
-      sync_status: 'synced',
-      notes: String(row.notes || ''),
-      items: itemsByOrder.get(String(row.id)) ?? [],
-      created_at: String(row.created_at || new Date().toISOString()),
-    }));
+    result.orders = orderRes.value.data.map((row) =>
+      mapOrderRow(row as Record<string, unknown>, itemsByOrder.get(String(row.id)) ?? [])
+    );
   }
 
   if (purchaseRes.status === 'fulfilled' && !purchaseRes.value.error && Array.isArray(purchaseRes.value.data)) {
@@ -605,25 +668,8 @@ export async function hydrateAllTablesFromSupabase(
     if (opnameDetailRes.status === 'fulfilled' && !opnameDetailRes.value.error && Array.isArray(opnameDetailRes.value.data)) {
       for (const row of opnameDetailRes.value.data) {
         const logId = String(row.opname_log_id);
-        const inv = row.inventory_item_id ? inventoryMap.get(String(row.inventory_item_id)) : undefined;
         const list = detailsByLog.get(logId) ?? [];
-        const systemStock = Number(row.system_stock) || 0;
-        const actualStock = Number(row.actual_stock) || 0;
-        const computedVariance = Number((actualStock - systemStock).toFixed(2));
-        list.push({
-          inventory_item_id: String(row.inventory_item_id || ''),
-          item_name: String(row.item_name || inv?.name || 'Item'),
-          sku: String(row.sku || inv?.sku || ''),
-          unit: String(row.unit || inv?.unit || 'pcs'),
-          system_stock: systemStock,
-          actual_stock: actualStock,
-          variance:
-            row.variance !== null && row.variance !== undefined && Number(row.variance) !== 0
-              ? Number(row.variance)
-              : computedVariance,
-          unit_price: Number(row.unit_price) || inv?.last_purchase_price || 0,
-          reason: row.reason ? String(row.reason) : undefined,
-        });
+        list.push(mapStockOpnameDetailRow(row as Record<string, unknown>, inventoryMap));
         detailsByLog.set(logId, list);
       }
     }
@@ -632,21 +678,9 @@ export async function hydrateAllTablesFromSupabase(
       const logId = String(row.id);
       const details = detailsByLog.get(logId) ?? [];
       const schedId = row.schedule_id ? String(row.schedule_id) : null;
-      return {
-        id: logId,
-        schedule_id: schedId,
-        schedule_title: String(
-          row.schedule_title || (schedId ? scheduleTitleMap.get(schedId) : null) || 'Stock Opname'
-        ),
-        performed_by_name: String(row.performed_by_name || 'Staff'),
-        notes: String(row.notes || ''),
-        total_items_checked: Number(row.total_items_checked) || details.length,
-        discrepancy_count:
-          Number(row.discrepancy_count) || details.filter((d) => d.variance !== 0).length,
-        completed_at: String(row.completed_at || new Date().toISOString()),
-        whatsapp_sent: Boolean(row.whatsapp_sent),
-        details,
-      };
+      return mapStockOpnameLogRow(row as Record<string, unknown>, details, {
+        scheduleTitle: schedId ? scheduleTitleMap.get(schedId) : undefined,
+      });
     });
   }
 
@@ -928,6 +962,21 @@ export async function hydrateAllTablesFromSupabase(
   } else if (shiftCalibrationRes.status === 'fulfilled' && shiftCalibrationRes.value.error) {
     if (isMissingTableOrSchemaError(shiftCalibrationRes.value.error)) {
       shiftCalibrationsTableUnavailable = true;
+    }
+  }
+
+  if (
+    financeIncomeRes.status === 'fulfilled' &&
+    !financeIncomeRes.value.error &&
+    Array.isArray(financeIncomeRes.value.data)
+  ) {
+    financeIncomesTableUnavailable = false;
+    result.financeIncomes = (
+      financeIncomeRes.value.data as Array<Record<string, unknown>>
+    ).map(mapFinanceIncomeRow);
+  } else if (financeIncomeRes.status === 'fulfilled' && financeIncomeRes.value.error) {
+    if (isMissingTableOrSchemaError(financeIncomeRes.value.error)) {
+      financeIncomesTableUnavailable = true;
     }
   }
 
@@ -1314,6 +1363,7 @@ let employeeShiftsTableUnavailable = false;
 let allowanceQuotasTableUnavailable = false;
 let allowanceLogsTableUnavailable = false;
 let shiftCalibrationsTableUnavailable = false;
+let financeIncomesTableUnavailable = false;
 
 function isMissingTableOrSchemaError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -1467,6 +1517,7 @@ export interface OperationalSyncSnapshot {
   cashierShifts?: CashierShiftRecord[];
   pettyCashTransactions?: PettyCashTransaction[];
   pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
+  financeIncomes?: FinanceIncomeRecord[];
   categories?: Category[];
   menus?: MenuItem[];
   recipesHydrated?: boolean;
@@ -1711,6 +1762,27 @@ export async function fetchLatestOperationalSyncFromSupabase(): Promise<Operatio
           out.pettyCashWeeklyBudgets = (data as Array<Record<string, unknown>>).map(
             mapPettyCashWeeklyBudgetRow
           );
+        }
+      })()
+    );
+  }
+
+  if (!financeIncomesTableUnavailable) {
+    tasks.push(
+      (async () => {
+        const { data, error } = await supabase
+          .from('finance_incomes')
+          .select('*')
+          .order('income_date', { ascending: false })
+          .limit(500);
+        if (error) {
+          if (isMissingTableOrSchemaError(error)) {
+            financeIncomesTableUnavailable = true;
+          }
+          return;
+        }
+        if (Array.isArray(data)) {
+          out.financeIncomes = (data as Array<Record<string, unknown>>).map(mapFinanceIncomeRow);
         }
       })()
     );
@@ -2221,6 +2293,114 @@ export function mapPettyCashWeeklyBudgetRow(row: Record<string, unknown>): Petty
     notes: row.notes ? String(row.notes) : undefined,
     updated_at: String(row.updated_at || new Date().toISOString()),
   };
+}
+
+const VALID_FINANCE_INCOME_CATEGORIES: FinanceIncomeCategoryId[] = [
+  'investor',
+  'tambahan_modal',
+  'catering_event',
+  'penjualan_biji_merch',
+  'sewa_tempat_kolaborasi',
+  'pendapatan_lainnya',
+];
+
+export function mapFinanceIncomeRow(row: Record<string, unknown>): FinanceIncomeRecord {
+  const rawCategory = String(row.category || 'pendapatan_lainnya');
+  const category = VALID_FINANCE_INCOME_CATEGORIES.includes(rawCategory as FinanceIncomeCategoryId)
+    ? (rawCategory as FinanceIncomeCategoryId)
+    : 'pendapatan_lainnya';
+
+  return {
+    id: String(row.id),
+    category,
+    source_name: String(row.source_name || 'Pemasukan Non-Penjualan'),
+    reference_number: String(row.reference_number || ''),
+    amount: Number(row.amount) || 0,
+    payment_method: (row.payment_method as ExpensePaymentMethod) || 'transfer',
+    notes: row.notes ? String(row.notes) : undefined,
+    recorded_by_name: String(row.recorded_by_name || ''),
+    income_date: String(row.income_date || new Date().toISOString()),
+  };
+}
+
+export async function insertFinanceIncomeToSupabase(
+  record: FinanceIncomeRecord
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { mode: 'local', synced: true, id: record.id };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('finance_incomes')
+      .insert({
+        category: record.category,
+        source_name: record.source_name,
+        reference_number: record.reference_number,
+        amount: record.amount,
+        payment_method: record.payment_method,
+        notes: record.notes ?? null,
+        recorded_by_name: record.recorded_by_name,
+        income_date: record.income_date,
+      })
+      .select('id')
+      .single();
+    if (error) return { mode: 'supabase', synced: false, error: error.message, id: record.id };
+    return { mode: 'supabase', synced: true, id: String(data.id) };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menyimpan pemasukan ke Supabase.',
+      id: record.id,
+    };
+  }
+}
+
+export async function updateFinanceIncomeInSupabase(
+  record: FinanceIncomeRecord
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase) return { mode: 'local', synced: true };
+  if (!isUuid(record.id)) return { mode: 'local', synced: false, error: 'ID lokal belum tersinkron.' };
+  try {
+    const { error } = await supabase
+      .from('finance_incomes')
+      .update({
+        category: record.category,
+        source_name: record.source_name,
+        reference_number: record.reference_number,
+        amount: record.amount,
+        payment_method: record.payment_method,
+        notes: record.notes ?? null,
+        income_date: record.income_date,
+      })
+      .eq('id', record.id);
+    if (error) return { mode: 'supabase', synced: false, error: error.message };
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal memperbarui pemasukan di Supabase.',
+    };
+  }
+}
+
+export async function deleteFinanceIncomeFromSupabase(
+  incomeId: string
+): Promise<SupabaseSyncStatus> {
+  if (!isSupabaseConfigured || !supabase) return { mode: 'local', synced: true };
+  if (!isUuid(incomeId)) return { mode: 'local', synced: true };
+  try {
+    const { error } = await supabase.from('finance_incomes').delete().eq('id', incomeId);
+    if (error) return { mode: 'supabase', synced: false, error: error.message };
+    return { mode: 'supabase', synced: true };
+  } catch (err) {
+    return {
+      mode: 'supabase',
+      synced: false,
+      error: err instanceof Error ? err.message : 'Gagal menghapus pemasukan di Supabase.',
+    };
+  }
 }
 
 /**

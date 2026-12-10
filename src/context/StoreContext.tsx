@@ -253,11 +253,13 @@ import {
   deleteStoreVideoFromSupabase,
   deleteVendorFromSupabase,
   deleteVoucherFromSupabase,
+  deleteFinanceIncomeFromSupabase,
   fetchLatestOperationalSyncFromSupabase,
   fetchMenuCatalogFromSupabase,
   hydrateAllTablesFromSupabase,
   incrementVoucherUsageInSupabase,
   insertEmployeeAllowanceLogToSupabase,
+  insertFinanceIncomeToSupabase,
   insertOperationalNotificationToSupabase,
   insertPettyCashTransactionToSupabase,
   insertRestockRequestToSupabase,
@@ -277,6 +279,7 @@ import {
   persistMembershipProgramToSupabase,
   recordShiftCalibrationInSupabase,
   updateCustomerPointsInSupabase,
+  updateFinanceIncomeInSupabase,
   updatePettyCashConfirmationInSupabase,
   updateRestockRequestStatusInSupabase,
   upsertCashierShiftToSupabase,
@@ -793,7 +796,7 @@ interface StoreContextValue {
     notes?: string;
     recorded_by_name: string;
     income_date?: string;
-  }) => FinanceIncomeRecord;
+  }) => Promise<FinanceIncomeRecord>;
   updateFinanceIncome: (input: {
     incomeId: string;
     patch: {
@@ -806,11 +809,11 @@ interface StoreContextValue {
       income_date: string;
     };
     actor: FinanceAuditActor;
-  }) => { ok: boolean; income?: FinanceIncomeRecord; error?: string };
+  }) => Promise<{ ok: boolean; income?: FinanceIncomeRecord; error?: string }>;
   deleteFinanceIncome: (
     incomeId: string,
     actor: FinanceAuditActor
-  ) => { ok: boolean; error?: string };
+  ) => Promise<{ ok: boolean; error?: string }>;
   submitStockOpname: (input: {
     scheduleId: string | null;
     scheduleTitle: string;
@@ -1791,6 +1794,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               latest.pettyCashWeeklyBudgets!
             );
             persistPettyCashBudgets(merged);
+            return merged;
+          });
+        }
+        if (latest.financeIncomes !== undefined) {
+          setFinanceIncomes((prev) => {
+            const remote = latest.financeIncomes!;
+            const remoteRefs = new Set(
+              remote.map((inc) => inc.reference_number.trim().toUpperCase())
+            );
+            // Simpan hanya catatan lama yang belum pernah masuk database (id lokal).
+            // Catatan ber-uuid yang tidak ada di remote berarti sudah dihapus di perangkat lain.
+            const localOnly = prev.filter(
+              (inc) => !isUuid(inc.id) && !remoteRefs.has(inc.reference_number.trim().toUpperCase())
+            );
+            const merged = [...remote, ...localOnly]
+              .sort((a, b) => new Date(b.income_date).getTime() - new Date(a.income_date).getTime())
+              .slice(0, 500);
+            persistFinanceIncomes(merged);
             return merged;
           });
         }
@@ -5557,7 +5578,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const addFinanceIncome = useCallback(
-    (input: {
+    async (input: {
       category: FinanceIncomeCategoryId;
       source_name: string;
       reference_number?: string;
@@ -5566,7 +5587,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       notes?: string;
       recorded_by_name: string;
       income_date?: string;
-    }): FinanceIncomeRecord => {
+    }): Promise<FinanceIncomeRecord> => {
       const now = new Date();
       const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
         now.getDate()
@@ -5584,18 +5605,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         recorded_by_name: input.recorded_by_name,
         income_date: input.income_date ? new Date(input.income_date).toISOString() : now.toISOString(),
       };
+
+      // Simpan ke Supabase lebih dulu agar ID database (uuid) yang dipakai. Kalau
+      // offline / tabel belum dibuat, tetap tersimpan lokal tanpa kehilangan input.
+      const sync = await insertFinanceIncomeToSupabase(record);
+      const savedRecord: FinanceIncomeRecord =
+        sync.synced && sync.id && isUuid(sync.id) ? { ...record, id: sync.id } : record;
+
       setFinanceIncomes((prev) => {
-        const next = [record, ...prev];
+        const next = [savedRecord, ...prev];
         persistFinanceIncomes(next);
         return next;
       });
-      return record;
+      return savedRecord;
     },
     [persistFinanceIncomes]
   );
 
   const updateFinanceIncome = useCallback(
-    (input: {
+    async (input: {
       incomeId: string;
       patch: {
         category: FinanceIncomeCategoryId;
@@ -5607,7 +5635,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         income_date: string;
       };
       actor: FinanceAuditActor;
-    }): { ok: boolean; income?: FinanceIncomeRecord; error?: string } => {
+    }): Promise<{ ok: boolean; income?: FinanceIncomeRecord; error?: string }> => {
       if (!canEditFinanceRecords(input.actor.role)) {
         return {
           ok: false,
@@ -5620,11 +5648,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Data pemasukan tidak ditemukan.' };
       }
 
+      const nextReference = input.patch.reference_number.trim() || existing.reference_number;
+      const normalizedNextReference = nextReference.trim().toUpperCase();
+      if (normalizedNextReference) {
+        const duplicateReference = financeIncomes.find(
+          (inc) =>
+            inc.id !== existing.id &&
+            inc.reference_number.trim().toUpperCase() === normalizedNextReference
+        );
+        if (duplicateReference) {
+          return {
+            ok: false,
+            error: `Nomor referensi "${nextReference.trim()}" sudah dipakai pemasukan lain. Gunakan nomor referensi yang berbeda.`,
+          };
+        }
+      }
+
       const updated: FinanceIncomeRecord = {
         ...existing,
         category: input.patch.category,
         source_name: input.patch.source_name.trim() || existing.source_name,
-        reference_number: input.patch.reference_number.trim() || existing.reference_number,
+        reference_number: nextReference,
         amount: Math.max(0, Math.round(Number(input.patch.amount) || 0)),
         payment_method: input.patch.payment_method,
         notes: input.patch.notes?.trim() || undefined,
@@ -5632,6 +5676,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ? new Date(input.patch.income_date).toISOString()
           : existing.income_date,
       };
+
+      await updateFinanceIncomeInSupabase(updated);
 
       setFinanceIncomes((prev) => {
         const next = prev
@@ -5672,7 +5718,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const deleteFinanceIncome = useCallback(
-    (incomeId: string, actor: FinanceAuditActor): { ok: boolean; error?: string } => {
+    async (incomeId: string, actor: FinanceAuditActor): Promise<{ ok: boolean; error?: string }> => {
       if (!canDeleteFinanceRecords(actor.role)) {
         return {
           ok: false,
@@ -5684,6 +5730,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!existing) {
         return { ok: false, error: 'Data pemasukan tidak ditemukan.' };
       }
+
+      await deleteFinanceIncomeFromSupabase(incomeId);
 
       setFinanceIncomes((prev) => {
         const next = prev.filter((item) => item.id !== incomeId);
@@ -6459,6 +6507,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (hydrated.pettyCashWeeklyBudgets) {
           setPettyCashWeeklyBudgets(hydrated.pettyCashWeeklyBudgets);
           persistPettyCashBudgets(hydrated.pettyCashWeeklyBudgets);
+        }
+        if (hydrated.financeIncomes) {
+          setFinanceIncomes((prev) => {
+            const remoteIncomes = hydrated.financeIncomes ?? [];
+            const remoteRefs = new Set(
+              remoteIncomes.map((inc) => inc.reference_number.trim().toUpperCase())
+            );
+            // Jangan buang pemasukan lama yang masih hanya tersimpan di perangkat ini.
+            // Data ber-uuid yang tidak ada di remote berarti sudah dihapus di perangkat lain.
+            const localOnly = prev.filter(
+              (inc) => !isUuid(inc.id) && !remoteRefs.has(inc.reference_number.trim().toUpperCase())
+            );
+            const merged = [...remoteIncomes, ...localOnly].sort(
+              (a, b) => new Date(b.income_date).getTime() - new Date(a.income_date).getTime()
+            );
+            persistFinanceIncomes(merged);
+            return merged;
+          });
         }
         if (hydrated.employeeShiftSchedules) {
           setEmployeeShiftSchedules(hydrated.employeeShiftSchedules);

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
   Calendar,
@@ -17,8 +17,11 @@ import {
   downloadCsvFile,
   downloadExcelWorkbook,
   getCsvFileName,
+  getMonthDateBounds,
 } from '../../utils/excelExport';
 import { formatPercent, formatRupiah } from '../../utils/format';
+import { fetchFinanceReportRange } from '../../services/financeReportService';
+import type { FinanceReportRangeData } from '../../services/financeReportService';
 import { ModalPortal } from '../common/ModalPortal';
 
 interface OwnerMonthlyReportModalProps {
@@ -47,35 +50,89 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
     return `${y}-${m}`;
   });
   const [downloadedNotice, setDownloadedNotice] = useState<string | null>(null);
+  const [rangeData, setRangeData] = useState<FinanceReportRangeData | null>(null);
+  const [rangeLoading, setRangeLoading] = useState(false);
+  const [rangeError, setRangeError] = useState<string | null>(null);
+
+  // Ambil data khusus periode terpilih supaya laporan tetap lengkap walau
+  // hydration aplikasi dibatasi 1000 order / 500 pembelian.
+  useEffect(() => {
+    let cancelled = false;
+    const { startDate, endDate } = getMonthDateBounds(monthKey);
+    setRangeLoading(true);
+    setRangeError(null);
+    setRangeData(null);
+
+    fetchFinanceReportRange({ startDate, endDate, inventory })
+      .then((result) => {
+        if (cancelled) return;
+        if (result.data) {
+          setRangeData(result.data);
+        } else {
+          setRangeData(null);
+          setRangeError(result.error ?? 'Gagal memuat data periode.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRangeLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [monthKey, inventory]);
+
+  // Fallback ke data lokal bila query periode kosong (mis. tabel finance_incomes
+  // belum dibuat) atau gagal. buildMonthlyOwnerReportData tetap memfilter per bulan,
+  // jadi data dari periode lain tidak ikut terhitung.
+  const reportOrders = rangeData && rangeData.orders.length > 0 ? rangeData.orders : orders;
+  const reportPurchases =
+    rangeData && rangeData.purchases.length > 0 ? rangeData.purchases : purchases;
+  const reportIncomes =
+    rangeData && rangeData.financeIncomes.length > 0 ? rangeData.financeIncomes : financeIncomes;
+  const reportPettyCashTransactions =
+    rangeData && rangeData.pettyCashTransactions.length > 0
+      ? rangeData.pettyCashTransactions
+      : pettyCashTransactions;
+  const reportPettyCashWeeklyBudgets =
+    rangeData && rangeData.pettyCashWeeklyBudgets.length > 0
+      ? rangeData.pettyCashWeeklyBudgets
+      : pettyCashWeeklyBudgets;
+  const reportEmployeeAllowances =
+    rangeData && rangeData.employeeAllowances.length > 0
+      ? rangeData.employeeAllowances
+      : employeeAllowances;
+  const reportOpnameLogs =
+    rangeData && rangeData.opnameLogs.length > 0 ? rangeData.opnameLogs : opnameLogs;
 
   const report = useMemo(
     () =>
       buildMonthlyOwnerReportData({
         yearMonth: monthKey,
-        orders,
-        purchases,
-        financeIncomes,
-        pettyCashTransactions,
-        pettyCashWeeklyBudgets,
+        orders: reportOrders,
+        purchases: reportPurchases,
+        financeIncomes: reportIncomes,
+        pettyCashTransactions: reportPettyCashTransactions,
+        pettyCashWeeklyBudgets: reportPettyCashWeeklyBudgets,
         defaultWeeklyPettyCashBudget,
         inventory,
         menus,
-        opnameLogs,
-        employeeAllowances,
+        opnameLogs: reportOpnameLogs,
+        employeeAllowances: reportEmployeeAllowances,
         shopName: settings.shopName,
       }),
     [
       monthKey,
-      orders,
-      purchases,
-      financeIncomes,
-      pettyCashTransactions,
-      pettyCashWeeklyBudgets,
+      reportOrders,
+      reportPurchases,
+      reportIncomes,
+      reportPettyCashTransactions,
+      reportPettyCashWeeklyBudgets,
       defaultWeeklyPettyCashBudget,
       inventory,
       menus,
-      opnameLogs,
-      employeeAllowances,
+      reportOpnameLogs,
+      reportEmployeeAllowances,
       settings.shopName,
     ]
   );
@@ -174,6 +231,20 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                 {payload.sheets.length} Sheet Excel Lengkap
               </span>
             </div>
+
+            {(rangeLoading || rangeError) && (
+              <div
+                className={`rounded-xl border px-4 py-2.5 text-[11px] font-medium ${
+                  rangeError
+                    ? 'border-[#F59E0B]/40 bg-[#FFFBEB] text-[#92400E]'
+                    : 'border-[#E5E7EB] bg-[#F9FAFB] text-[#6B7280]'
+                }`}
+              >
+                {rangeError
+                  ? `Data periode lengkap belum bisa dimuat (${rangeError}). Angka di bawah memakai data yang tersimpan di perangkat dan bisa kurang lengkap untuk periode lama.`
+                  : 'Memuat seluruh transaksi periode ini dari database…'}
+              </div>
+            )}
 
             {/* Top 4 Executive Financial KPIs */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
