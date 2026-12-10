@@ -29,6 +29,11 @@ CREATE INDEX IF NOT EXISTS finance_incomes_income_date_idx
 CREATE UNIQUE INDEX IF NOT EXISTS finance_incomes_reference_number_unique
   ON public.finance_incomes (upper(btrim(reference_number)));
 
+-- Penting: tabel yang dibuat lewat SQL Editor tidak otomatis mendapat izin untuk
+-- role anon/authenticated. Tanpa GRANT ini aplikasi akan gagal dengan
+-- "permission denied for table finance_incomes" (kode 42501).
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.finance_incomes TO anon, authenticated;
+
 ALTER TABLE public.finance_incomes ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Staff read finance_incomes" ON public.finance_incomes;
