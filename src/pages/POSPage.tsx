@@ -62,6 +62,7 @@ import {
   evaluateMenuStockAvailability,
   formatMissingIngredientsLabel,
 } from '../utils/menuStockAvailability';
+import { buildInventoryStockViewMap } from '../utils/inventoryPrep';
 import { calculateCartSummary, type CartSummary } from '../utils/posCalculations';
 import { generateNextOrderNumber } from '../utils/orderNumber';
 import {
@@ -102,6 +103,7 @@ export function POSPage({ searchQuery }: POSPageProps) {
     categories,
     menus,
     inventory,
+    inventoryPrepComponents,
     customers,
     orders,
     activeCashierShift,
@@ -308,13 +310,18 @@ export function POSPage({ searchQuery }: POSPageProps) {
     [orders]
   );
 
+  const inventoryStockViews = useMemo(
+    () => buildInventoryStockViewMap(inventory, inventoryPrepComponents),
+    [inventory, inventoryPrepComponents]
+  );
+
   const menuAvailabilityMap = useMemo(() => {
     const map = new Map<string, ReturnType<typeof evaluateMenuStockAvailability>>();
     for (const menu of menus) {
-      map.set(menu.id, evaluateMenuStockAvailability(menu, inventory, cart));
+      map.set(menu.id, evaluateMenuStockAvailability(menu, inventory, cart, inventoryStockViews));
     }
     return map;
-  }, [menus, inventory, cart]);
+  }, [menus, inventory, cart, inventoryStockViews]);
 
   const outOfStockMenuCount = useMemo(
     () => filteredMenus.filter((m) => menuAvailabilityMap.get(m.id)?.isOutOfStock).length,
@@ -328,7 +335,7 @@ export function POSPage({ searchQuery }: POSPageProps) {
       window.setTimeout(() => setFeedbackBanner(null), 4500);
       return;
     }
-    const availability = evaluateMenuStockAvailability(menu, inventory, cart);
+    const availability = evaluateMenuStockAvailability(menu, inventory, cart, inventoryStockViews);
     if (availability.isOutOfStock) {
       setFeedbackBanner(
         `"${menu.name}" tidak dapat dipesan karena ${formatMissingIngredientsLabel(availability.missingIngredients).toLowerCase()}.`
@@ -383,7 +390,7 @@ export function POSPage({ searchQuery }: POSPageProps) {
     if (delta > 0) {
       const targetMenu = menus.find((m) => m.id === menuId);
       if (targetMenu) {
-        const availability = evaluateMenuStockAvailability(targetMenu, inventory, cart);
+        const availability = evaluateMenuStockAvailability(targetMenu, inventory, cart, inventoryStockViews);
         if (!availability.canAddOneMore) {
           setFeedbackBanner(
             `Stok bahan untuk "${targetMenu.name}" tidak mencukupi untuk menambah porsi lagi.`
@@ -831,7 +838,7 @@ export function POSPage({ searchQuery }: POSPageProps) {
               const inCartQty = cart.find((item) => item.menu.id === menu.id)?.quantity ?? 0;
               const availability =
                 menuAvailabilityMap.get(menu.id) ??
-                evaluateMenuStockAvailability(menu, inventory, cart);
+                evaluateMenuStockAvailability(menu, inventory, cart, inventoryStockViews);
               const isBlocked = availability.isOutOfStock;
               const isCartFull = !isBlocked && !availability.canAddOneMore;
               const isBundleMenu = Boolean(menu.is_bundle && menu.bundle_items?.length);

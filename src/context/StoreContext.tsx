@@ -41,6 +41,7 @@ import type {
   FinanceIncomeCategoryId,
   FinanceIncomeRecord,
   InventoryItem,
+  InventoryPrepComponent,
   ItemCategoryType,
   MemberRedemptionLog,
   MemberTier,
@@ -223,6 +224,18 @@ import {
 } from '../services/pwaNotificationService';
 import { dispatchBackgroundWebPush } from '../services/webPushService';
 import {
+  mergePrepComponentsForItem,
+  removePrepComponentsForItemLocal,
+  replaceInventoryPrepComponentsForItem,
+  type PrepComponentDraft,
+} from '../services/inventoryPrepService';
+import {
+  buildInventoryStockViewMap,
+  computeLowStockItemsWithPrep,
+  getInventoryStockView,
+  isInventoryLowStockWithPrep,
+} from '../utils/inventoryPrep';
+import {
   EMPLOYEE_SAFE_COLUMNS,
   getAppSessionToken,
   isSupabaseConfigured,
@@ -293,7 +306,6 @@ import {
 } from '../services/supabaseHydrationService';
 import {
   detectNewlyLowStockItems,
-  isInventoryLowStock,
   mergeIncomingOperationalNotifications,
   mergeIncomingRestockRequests,
   reconcileRemoteOperationalNotifications,
@@ -443,6 +455,12 @@ interface StoreContextValue {
   notifications: AppNotification[];
   hasDueOpname: boolean;
   lowStockItems: InventoryItem[];
+  inventoryPrepComponents: InventoryPrepComponent[];
+  saveInventoryPrepComponents: (
+    prepItemId: string,
+    drafts: PrepComponentDraft[],
+    enableSupabaseSync?: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
   pendingOfflineOrdersCount: number;
   isSyncingOfflineQueue: boolean;
   syncOfflineQueueNow: () => Promise<{ syncedCount: number; remainingCount: number }>;
@@ -1402,6 +1420,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const lastMenuWriteCompletedAtRef = useRef<number>(0);
   const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
   const [inventoryCostAccessBlocked, setInventoryCostAccessBlocked] = useState<boolean>(false);
+  const [inventoryPrepComponents, setInventoryPrepComponents] = useState<InventoryPrepComponent[]>(
+    []
+  );
   const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
   const [cashierShifts, setCashierShifts] = useState<CashierShiftRecord[]>(loadInitialCashierShifts);
   const [shiftModalMode, setShiftModalMode] = useState<'start' | 'end' | 'history' | null>(null);
@@ -2394,16 +2415,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [customNotifications, persistDismissedAutoNotifs, persistOpsNotifications]
   );
 
+  const inventoryStockViews = useMemo(
+    () => buildInventoryStockViewMap(inventory, inventoryPrepComponents),
+    [inventory, inventoryPrepComponents]
+  );
+
   const lowStockItems = useMemo(
-    () => inventory.filter((item) => isInventoryLowStock(item)),
-    [inventory]
+    () => computeLowStockItemsWithPrep(inventory, inventoryPrepComponents),
+    [inventory, inventoryPrepComponents]
   );
 
   // When a previously low/empty ingredient is restocked above threshold, reset its dismissed/read auto-alert
   // so it can legitimately notify once if it runs out again in the future.
   useEffect(() => {
     const restockedIds = inventory
-      .filter((item) => !isInventoryLowStock(item))
+      .filter(
+        (item) =>
+          !isInventoryLowStockWithPrep(item, getInventoryStockView(item, inventoryStockViews))
+      )
       .map((item) => `notif-stock-${item.id}`);
     if (restockedIds.length === 0) return;
 
@@ -2422,7 +2451,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       persistReadAutoNotifs(next);
       return next;
     });
-  }, [inventory, persistDismissedAutoNotifs, persistReadAutoNotifs]);
+  }, [inventory, inventoryStockViews, persistDismissedAutoNotifs, persistReadAutoNotifs]);
 
   const dueOpnameSchedules = useMemo(
     () => opnameSchedules.filter((sch) => isOpnameScheduleDue(sch, watcherNow)),
@@ -2450,14 +2479,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     for (const inv of lowStockItems) {
       const id = `notif-stock-${inv.id}`;
       if (dismissedAutoNotifIds.has(id)) continue;
-      const isDepleted = inv.current_stock <= 0;
+      const stockView = getInventoryStockView(inv, inventoryStockViews);
+      const effectiveStock = stockView.effectiveStock;
+      const isDepleted = effectiveStock <= 0;
+      const derivedNote =
+        stockView.derivableStock > 0 && stockView.limitingComponent
+          ? ` Masih bisa dibuat +${stockView.derivableStock.toLocaleString('id-ID')} ${inv.unit} dari ${stockView.limitingComponent.name}.`
+          : '';
       autoItems.push({
         id,
         type: 'low_stock',
         title: isDepleted ? `Stok Habis: ${inv.name}` : `Stok Menipis: ${inv.name}`,
         message: isDepleted
-          ? `${inv.name} HABIS (0 ${inv.unit}). Menu terkait otomatis dikunci di Kasir sampai direstock.`
-          : `${inv.name} tersisa ${inv.current_stock} ${inv.unit} (batas min. ${inv.min_stock_threshold} ${inv.unit}).`,
+          ? `${inv.name} HABIS (0 ${inv.unit}).${derivedNote} Menu terkait otomatis dikunci di Kasir sampai direstock.`
+          : `${inv.name} tersisa ${stockView.physicalStock.toLocaleString('id-ID')} ${inv.unit} (stok efektif ${effectiveStock.toLocaleString('id-ID')} ${inv.unit}; batas min. ${inv.min_stock_threshold} ${inv.unit}).${derivedNote}`,
         targetPage: 'inventory',
         targetRoles: ['owner', 'manager', 'cashier'],
         timestamp: 'Otomatis',
@@ -2465,7 +2500,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
     }
     return [...customNotifications, ...autoItems];
-  }, [customNotifications, dismissedAutoNotifIds, dueOpnameSchedules, lowStockItems, readAutoNotifIds]);
+  }, [
+    customNotifications,
+    dismissedAutoNotifIds,
+    dueOpnameSchedules,
+    inventoryStockViews,
+    lowStockItems,
+    readAutoNotifIds,
+  ]);
 
   const deleteAllNotifications = useCallback(
     async (
@@ -2844,10 +2886,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : { summary: [] as StockDeductionSummary[], updatedInventory: inventory };
       const deductions = stockCalc.summary;
       const touchedIds = new Set(deductions.map((d) => d.inventoryItemId));
-      const newlyLowStock =
+      const newlyLowStockRaw =
         input.status === 'completed' && deductions.length > 0
           ? detectNewlyLowStockItems(inventory, stockCalc.updatedInventory, touchedIds)
           : [];
+      const nextStockViews = buildInventoryStockViewMap(
+        stockCalc.updatedInventory,
+        inventoryPrepComponents
+      );
+      const newlyLowStock = newlyLowStockRaw.filter((item) =>
+        isInventoryLowStockWithPrep(item, getInventoryStockView(item, nextStockViews))
+      );
 
       const updatedCustomer: Customer | null =
         input.status === 'completed' && input.customer
@@ -3069,6 +3118,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       orders,
       menus,
       inventory,
+      inventoryPrepComponents,
       persistVouchers,
       membershipProgram.tiers,
       membershipProgram.limits.point_earning_step_rupiah,
@@ -4310,9 +4360,40 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
+      setInventoryPrepComponents((prev) => removePrepComponentsForItemLocal(prev, itemId));
+
       return { ok: true, affectedMenuCount: result.affectedMenuCount };
     },
     [inventory, menus, purchases]
+  );
+
+  const saveInventoryPrepComponents = useCallback(
+    async (
+      prepItemId: string,
+      drafts: PrepComponentDraft[],
+      enableSupabaseSync = false
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const target = inventory.find((item) => item.id === prepItemId);
+      if (!target) {
+        return { ok: false, error: 'Item inventori tidak ditemukan.' };
+      }
+
+      const result = await replaceInventoryPrepComponentsForItem({
+        prepItemId,
+        drafts,
+        enableSupabaseSync,
+      });
+
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+
+      setInventoryPrepComponents((prev) =>
+        mergePrepComponentsForItem(prev, prepItemId, result.components)
+      );
+      return { ok: true };
+    },
+    [inventory]
   );
 
   const updateAssetCondition = useCallback(
@@ -6412,6 +6493,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           setInventory(hydrated.inventory);
           setInventoryCostAccessBlocked(Boolean(hydrated.inventoryCostAccessBlocked));
         }
+        if (hydrated.inventoryPrepComponents) {
+          setInventoryPrepComponents(hydrated.inventoryPrepComponents);
+        }
         if (hydrated.menus && inFlightMenuWritesRef.current === 0) {
           const nextMenus = applyBundleMetaToMenus(hydrated.menus);
           if (hydrated.recipesHydrated === false) {
@@ -7949,6 +8033,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       notifications,
       hasDueOpname,
       lowStockItems,
+      inventoryPrepComponents,
+      saveInventoryPrepComponents,
       pendingOfflineOrdersCount,
       isSyncingOfflineQueue,
       syncOfflineQueueNow,
@@ -8086,6 +8172,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       notifications,
       hasDueOpname,
       lowStockItems,
+      inventoryPrepComponents,
+      saveInventoryPrepComponents,
       pendingOfflineOrdersCount,
       isSyncingOfflineQueue,
       syncOfflineQueueNow,

@@ -18,6 +18,7 @@ import type {
   FinanceIncomeCategoryId,
   FinanceIncomeRecord,
   InventoryItem,
+  InventoryPrepComponent,
   ItemCategoryType,
   MemberRedemptionLog,
   MemberTier,
@@ -58,6 +59,7 @@ import type {
   WhatsAppLogEntry,
 } from '../types';
 import type { SupabaseSyncStatus } from './posService';
+import { fetchInventoryPrepComponents } from './inventoryPrepService';
 import { normalizeOrderStatus } from '../utils/financeAnalytics';
 import { normalizeEmployeeRole } from '../utils/googleAuth';
 import { hydratePurchaseRowFromDb } from '../utils/purchaseMetaSync';
@@ -72,6 +74,7 @@ export interface HydratedSupabaseData {
   categories?: Category[];
   inventory?: InventoryItem[];
   inventoryCostAccessBlocked?: boolean;
+  inventoryPrepComponents?: InventoryPrepComponent[];
   menus?: MenuItem[];
   recipesHydrated?: boolean;
   customers?: Customer[];
@@ -541,6 +544,9 @@ export async function hydrateAllTablesFromSupabase(
       }
     }
   }
+
+  // Relasi prep -> bahan induk (opsional; [] jika SQL P3 belum dijalankan).
+  result.inventoryPrepComponents = await fetchInventoryPrepComponents();
 
   if (menuRes.status === 'fulfilled' && !menuRes.value.error && Array.isArray(menuRes.value.data)) {
     const rawRecipeRows =

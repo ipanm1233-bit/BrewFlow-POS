@@ -91,6 +91,10 @@ import {
 } from '../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import {
+  findExactInventoryDuplicate,
+  findSimilarInventoryItems,
+} from '../utils/inventoryDuplicates';
+import {
   buildVendorOrderMessage,
   buildVendorWhatsAppUrl,
 } from '../utils/operationalNotifications';
@@ -862,6 +866,19 @@ export function PurchasingPage() {
           ) {
             setErrorMsg(
               'Untuk pilihan "Lainnya", isi nama item baru, satuan, qty kemasan (> 0), isi per kemasan (> 0), dan harga total invoice (> 0).'
+            );
+            return;
+          }
+
+          // Cegah duplikat persis (nama + satuan sama) yang membuat stok terpecah.
+          const exactDuplicate = findExactInventoryDuplicate(
+            line.new_item_name,
+            line.new_item_unit,
+            inventory
+          );
+          if (exactDuplicate) {
+            setErrorMsg(
+              `Item "${exactDuplicate.name}" (${exactDuplicate.unit}) sudah ada di inventori dengan stok ${exactDuplicate.current_stock} ${exactDuplicate.unit}. Pilih item tersebut pada daftar, atau ubah nama/satuan jika memang item berbeda.`
             );
             return;
           }
@@ -2550,6 +2567,43 @@ export function PurchasingPage() {
                           placeholder="Misal: Sirup Hazelnut / Cup 12oz / Grinder"
                           className="mt-1 h-9 w-full rounded-lg border border-[#E5E7EB] bg-white px-3 text-xs font-medium text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
                         />
+                        {(() => {
+                          if (line.new_item_name.trim().length < 3) return null;
+                          const suggestions = findSimilarInventoryItems({
+                            name: line.new_item_name,
+                            unit: line.new_item_unit,
+                            inventory,
+                            limit: 3,
+                          });
+                          if (suggestions.length === 0) return null;
+                          return (
+                            <div className="mt-1.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-2 text-[10px] leading-relaxed text-[#92400E]">
+                              <p className="font-semibold">
+                                Item serupa sudah ada — pilih agar stok tidak terpecah:
+                              </p>
+                              <div className="mt-1 space-y-0.5">
+                                {suggestions.map((candidate) => (
+                                  <button
+                                    key={candidate.item.id}
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateLine(
+                                        line.rowId,
+                                        'inventory_item_id',
+                                        candidate.item.id
+                                      )
+                                    }
+                                    className="block w-full truncate text-left hover:underline"
+                                  >
+                                    {candidate.item.name} · {candidate.item.current_stock}{' '}
+                                    {candidate.item.unit}
+                                    {candidate.reason === 'exact' ? ' (nama & satuan sama)' : ''}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       <div className="lg:col-span-3">

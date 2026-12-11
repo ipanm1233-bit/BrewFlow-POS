@@ -3059,3 +3059,54 @@ CREATE INDEX IF NOT EXISTS purchases_purchase_date_idx ON public.purchases (purc
 CREATE INDEX IF NOT EXISTS stock_opname_logs_completed_at_idx ON public.stock_opname_logs (completed_at DESC);
 CREATE INDEX IF NOT EXISTS stock_opname_details_opname_log_id_idx ON public.stock_opname_details (opname_log_id);
 CREATE INDEX IF NOT EXISTS login_audit_logs_logged_in_at_idx ON public.login_audit_logs (logged_in_at DESC);
+
+-- =============================================================================
+-- 17. RELASI ITEM PREP -> BAHAN INDUK
+-- =============================================================================
+-- Lihat supabase/20261211_p3_inventory_prep_components.sql untuk penjelasan.
+-- 1 satuan prep_item membutuhkan quantity_per_unit satuan component_item.
+CREATE TABLE IF NOT EXISTS public.inventory_prep_components (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  prep_item_id uuid NOT NULL REFERENCES public.inventory_items(id) ON DELETE CASCADE,
+  component_item_id uuid NOT NULL REFERENCES public.inventory_items(id) ON DELETE CASCADE,
+  quantity_per_unit numeric(14, 4) NOT NULL CHECK (quantity_per_unit > 0),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS inventory_prep_components_unique
+  ON public.inventory_prep_components (prep_item_id, component_item_id);
+
+CREATE INDEX IF NOT EXISTS inventory_prep_components_prep_idx
+  ON public.inventory_prep_components (prep_item_id);
+
+CREATE INDEX IF NOT EXISTS inventory_prep_components_component_idx
+  ON public.inventory_prep_components (component_item_id);
+
+-- Tabel baru via SQL Editor tidak otomatis mendapat izin anon/authenticated.
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.inventory_prep_components TO anon, authenticated;
+
+ALTER TABLE public.inventory_prep_components ENABLE ROW LEVEL SECURITY;
+
+-- Semua staf (termasuk kasir) boleh membaca agar ketersediaan menu di POS akurat.
+DROP POLICY IF EXISTS "Staff read inventory_prep_components" ON public.inventory_prep_components;
+CREATE POLICY "Staff read inventory_prep_components"
+  ON public.inventory_prep_components FOR SELECT TO anon, authenticated
+  USING (public.is_active_employee());
+
+-- Hanya Owner/Manager yang boleh mengubah relasi prep.
+DROP POLICY IF EXISTS "Manager/Owner manage inventory_prep_components" ON public.inventory_prep_components;
+CREATE POLICY "Manager/Owner manage inventory_prep_components"
+  ON public.inventory_prep_components FOR ALL TO anon, authenticated
+  USING (public.is_active_manager_or_owner())
+  WITH CHECK (public.is_active_manager_or_owner());
+
+-- ----------------------------------------------------------------------------
+-- Verifikasi (jalankan manual, tidak otomatis)
+-- ----------------------------------------------------------------------------
+-- SELECT count(*) FROM public.inventory_prep_components;
+-- SELECT p.name AS prep, c.name AS bahan, l.quantity_per_unit
+--   FROM public.inventory_prep_components l
+--   JOIN public.inventory_items p ON p.id = l.prep_item_id
+--   JOIN public.inventory_items c ON c.id = l.component_item_id
+--   ORDER BY p.name, c.name;

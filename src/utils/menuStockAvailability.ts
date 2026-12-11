@@ -48,7 +48,8 @@ export function computeCartIngredientUsage(cart: CartItem[]): Map<string, number
 export function evaluateMenuStockAvailability(
   menu: MenuItem,
   inventory: InventoryItem[],
-  cart: CartItem[] = []
+  cart: CartItem[] = [],
+  stockViews?: Map<string, { effectiveStock: number }>
 ): MenuStockAvailability {
   if (!menu.recipes || menu.recipes.length === 0) {
     return {
@@ -75,7 +76,10 @@ export function evaluateMenuStockAvailability(
     const inv = inventoryById.get(recipe.inventory_item_id);
     if (!inv) continue;
 
-    const currentStock = Math.max(0, Number(inv.current_stock) || 0);
+    const currentStock = Math.max(
+      0,
+      Number(stockViews?.get(inv.id)?.effectiveStock ?? inv.current_stock) || 0
+    );
     const totalPossible = Math.floor((currentStock + 1e-9) / recipe.quantity_needed);
     if (totalPossible < maxServingsFromStock) {
       maxServingsFromStock = totalPossible;

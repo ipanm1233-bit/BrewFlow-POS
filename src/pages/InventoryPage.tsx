@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Boxes,
   CheckCircle2,
+  Layers,
   Package,
   Pencil,
   Plus,
@@ -18,11 +19,17 @@ import { ModalPortal } from '../components/common/ModalPortal';
 import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { InventoryItemModal } from '../components/inventory/InventoryItemModal';
+import { InventoryPrepModal } from '../components/inventory/InventoryPrepModal';
 import { useAuth } from '../context/AuthContext';
 import { useStore, type InventoryItemInput } from '../context/StoreContext';
 import { getInventoryStockStatus } from '../services/operationsService';
 import type { AssetCondition, InventoryItem, ItemCategoryType } from '../types';
 import { buildInventoryExcelData } from '../utils/excelExport';
+import {
+  buildInventoryStockViewMap,
+  getInventoryStockView,
+  isInventoryLowStockWithPrep,
+} from '../utils/inventoryPrep';
 import {
   getDefaultExpenseCategoryForInventory,
   getExpenseCategoryLabel,
@@ -60,6 +67,8 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
     updateInventoryItem,
     deleteInventoryItem,
     updateAssetCondition,
+    inventoryPrepComponents,
+    saveInventoryPrepComponents,
     unlinkedFinanceInventorySummary,
     financeInventorySyncError,
     syncPurchasesToInventory,
@@ -75,6 +84,7 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [deletingItem, setDeletingItem] = useState<InventoryItem | null>(null);
+  const [prepModalItem, setPrepModalItem] = useState<InventoryItem | null>(null);
   const [pendingItemEdit, setPendingItemEdit] = useState<{
     id: string;
     data: InventoryItemInput;
@@ -132,6 +142,11 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
     };
   }, [inventory]);
 
+  const inventoryStockViews = useMemo(
+    () => buildInventoryStockViewMap(inventory, inventoryPrepComponents),
+    [inventory, inventoryPrepComponents]
+  );
+
   const filteredItems = useMemo(() => {
     const q = combinedSearch;
     return inventory.filter((item) => {
@@ -141,7 +156,10 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
           return false;
         }
       } else if (stockFilter !== 'all') {
-        const status = getInventoryStockStatus(item);
+        const status = getInventoryStockStatus({
+          ...item,
+          current_stock: getInventoryStockView(item, inventoryStockViews).effectiveStock,
+        });
         if (status !== stockFilter) return false;
       }
       if (!q) return true;
@@ -154,7 +172,14 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
         expLabel.includes(q)
       );
     });
-  }, [inventory, activeTab, combinedSearch, stockFilter, conditionFilter]);
+  }, [
+    inventory,
+    activeTab,
+    combinedSearch,
+    stockFilter,
+    conditionFilter,
+    inventoryStockViews,
+  ]);
 
   const paginatedItems = useMemo(
     () => paginateItems(filteredItems, currentPage, pageSize),
@@ -181,14 +206,16 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
     const alertCount =
       activeTab === 'asset'
         ? itemsInTab.filter((i) => i.asset_condition && i.asset_condition !== 'Baik').length
-        : itemsInTab.filter((i) => i.current_stock <= i.min_stock_threshold).length;
+        : itemsInTab.filter((i) =>
+            isInventoryLowStockWithPrep(i, getInventoryStockView(i, inventoryStockViews))
+          ).length;
     return {
       totalItems: itemsInTab.length,
       totalValuation,
       alertCount,
       useFinanceBasis,
     };
-  }, [inventory, purchases, activeTab]);
+  }, [inventory, inventoryStockViews, purchases, activeTab]);
 
   const menusUsingDeletingItem = useMemo(() => {
     if (!deletingItem) return [];
@@ -542,7 +569,14 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
           {/* Mobile Card List */}
           <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="inventory-mobile-list">
             {paginatedItems.items.map((item) => {
-              const status = getInventoryStockStatus(item);
+              const stockView = getInventoryStockView(item, inventoryStockViews);
+              const status = getInventoryStockStatus({
+                ...item,
+                current_stock: stockView.effectiveStock,
+              });
+              const prepLinkCount = inventoryPrepComponents.filter(
+                (link) => link.prep_item_id === item.id
+              ).length;
               return (
                 <div key={item.id} className="space-y-2.5 px-4 py-3.5 text-xs">
                   <div className="flex items-start justify-between gap-2">
@@ -583,6 +617,12 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
                           </span>
                         )}
                       </p>
+                      {stockView.derivableStock > 0 && (
+                        <p className="mt-0.5 text-[10px] font-medium text-[#109A58]">
+                          +{stockView.derivableStock.toLocaleString('id-ID')} {item.unit} dari{' '}
+                          {stockView.limitingComponent?.name ?? 'bahan induk'}
+                        </p>
+                      )}
                     </div>
                     <div className="text-right">
                       <p className="text-[10px] text-[#6B7280]">
@@ -614,6 +654,26 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
                         )}
                         {canManageInventory && (
                           <>
+                            {item.category_type === 'raw_material' && (
+                              <button
+                                type="button"
+                                onClick={() => setPrepModalItem(item)}
+                                aria-label={`Atur bahan prep ${item.name}`}
+                                title={
+                                  prepLinkCount > 0
+                                    ? `${prepLinkCount} bahan penyusun`
+                                    : 'Atur bahan penyusun (prep)'
+                                }
+                                className={`inline-flex h-8 items-center justify-center gap-1 rounded-lg border px-2 text-[10px] font-semibold ${
+                                  prepLinkCount > 0
+                                    ? 'border-[#109A58]/40 bg-[#E6F5EE] text-[#109A58]'
+                                    : 'border-[#E5E7EB] text-[#6B7280]'
+                                }`}
+                              >
+                                <Layers className="h-3.5 w-3.5" />
+                                {prepLinkCount > 0 ? prepLinkCount : ''}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleOpenEdit(item)}
@@ -667,7 +727,14 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
                 {paginatedItems.items.map((item) => {
-                  const status = getInventoryStockStatus(item);
+                  const stockView = getInventoryStockView(item, inventoryStockViews);
+                  const status = getInventoryStockStatus({
+                    ...item,
+                    current_stock: stockView.effectiveStock,
+                  });
+                  const prepLinkCount = inventoryPrepComponents.filter(
+                    (link) => link.prep_item_id === item.id
+                  ).length;
                   return (
                     <tr key={item.id} className="hover:bg-[#F4F6F5]/50">
                       <td className="px-5 py-3.5 font-mono text-xs text-[#6B7280]">{item.sku}</td>
@@ -682,6 +749,12 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
                       </td>
                       <td className="px-5 py-3.5 text-right text-xs font-bold text-[#1A2E26] tabular-nums">
                         {item.current_stock} {item.unit}
+                        {stockView.derivableStock > 0 && (
+                          <p className="mt-0.5 text-[10px] font-medium text-[#109A58]">
+                            +{stockView.derivableStock.toLocaleString('id-ID')} {item.unit} dari{' '}
+                            {stockView.limitingComponent?.name ?? 'bahan induk'}
+                          </p>
+                        )}
                       </td>
                       {activeTab !== 'asset' && (
                         <td className="px-5 py-3.5 text-right text-xs text-[#6B7280] tabular-nums">
@@ -732,6 +805,25 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
                             )}
                             {canManageInventory && (
                               <>
+                                {item.category_type === 'raw_material' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPrepModalItem(item)}
+                                    aria-label={`Atur bahan prep ${item.name}`}
+                                    title={
+                                      prepLinkCount > 0
+                                        ? `${prepLinkCount} bahan penyusun`
+                                        : 'Atur bahan penyusun (prep)'
+                                    }
+                                    className={`rounded-lg p-1.5 transition-colors ${
+                                      prepLinkCount > 0
+                                        ? 'bg-[#E6F5EE] text-[#109A58]'
+                                        : 'text-[#6B7280] hover:bg-[#E6F5EE] hover:text-[#109A58]'
+                                    }`}
+                                  >
+                                    <Layers className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleOpenEdit(item)}
@@ -784,6 +876,23 @@ export function InventoryPage({ searchQuery }: InventoryPageProps) {
           setEditingItem(null);
         }}
         onSubmit={handleSaveItem}
+      />
+
+      {/* Bahan Penyusun (Prep) Modal */}
+      <InventoryPrepModal
+        isOpen={Boolean(prepModalItem)}
+        prepItem={prepModalItem}
+        inventory={inventory}
+        links={inventoryPrepComponents}
+        onClose={() => setPrepModalItem(null)}
+        onSave={async (drafts) => {
+          if (!prepModalItem) return { ok: false, error: 'Item prep tidak ditemukan.' };
+          return saveInventoryPrepComponents(
+            prepModalItem.id,
+            drafts,
+            liveSupabaseEnabled
+          );
+        }}
       />
 
       {/* Update Asset Condition Modal */}

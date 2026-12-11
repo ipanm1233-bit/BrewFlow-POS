@@ -125,6 +125,19 @@ export interface InventoryItem {
   updated_at: string;
 }
 
+/**
+ * Resep item prep: 1 satuan `prep_item` (mis. "Freebach Espresso (Prep 1:3)")
+ * membutuhkan `quantity_per_unit` satuan `component_item` (mis. biji kopi).
+ * Dipakai untuk menghitung stok efektif prep dari bahan induknya.
+ */
+export interface InventoryPrepComponent {
+  id: string;
+  prep_item_id: string;
+  component_item_id: string;
+  quantity_per_unit: number;
+  updated_at?: string;
+}
+
 export interface MenuRecipeItem {
   id: string;
   menu_id: string;

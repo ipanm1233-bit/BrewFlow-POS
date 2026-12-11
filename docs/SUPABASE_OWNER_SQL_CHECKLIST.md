@@ -24,6 +24,7 @@ berulang), kecuali disebutkan lain.
 | 3 | `supabase/20261209_p1_finance_integrity.sql` | Unique index nomor nota + guard keranjang kosong. | Ya, setelah langkah 2 |
 | 4 | `supabase/20261209_p2_finance_incomes.sql` | Tabel `finance_incomes` + RLS (pemasukan manual). | Ya |
 | 5 | `supabase/20261210_p3_report_range_indexes.sql` | Index `purchases.paid_at` & `payment_status` untuk laporan. | Ya |
+| 6 | `supabase/20261211_p3_inventory_prep_components.sql` | Tabel relasi item prep -> bahan induk (stok prep tidak terpecah). | Ya, opsional (aplikasi tetap jalan tanpa tabel ini) |
 
 Catatan: kalau langkah 1 dan 2 sudah pernah dijalankan sebelumnya, boleh
 dilewati. Langkah 3–5 **baru** dan belum ada di database Anda.
@@ -120,6 +121,35 @@ Harus muncul 8 baris (4 privilege × 2 role). Kalau kosong, jalankan:
 
 ```sql
 grant select, insert, update, delete on public.finance_incomes to anon, authenticated;
+```
+
+### 3.3c Izin & policy tabel bahan prep
+
+Setelah menjalankan `20261211_p3_inventory_prep_components.sql`, cek izinnya:
+
+```sql
+select grantee, privilege_type
+from information_schema.role_table_grants
+where table_schema = 'public' and table_name = 'inventory_prep_components'
+  and grantee in ('anon', 'authenticated')
+order by grantee, privilege_type;
+```
+
+Harus muncul 8 baris (4 privilege × 2 role). Lalu cek policy:
+
+```sql
+select policyname, cmd
+from pg_policies
+where schemaname = 'public' and tablename = 'inventory_prep_components';
+```
+
+Harus ada 2 policy: `Staff read inventory_prep_components` (SELECT) dan
+`Manager/Owner manage inventory_prep_components` (ALL).
+
+Kalau kosong, jalankan ulang:
+
+```sql
+grant select, insert, update, delete on public.inventory_prep_components to anon, authenticated;
 ```
 
 ### 3.4 Uji laporan rentang tanggal
