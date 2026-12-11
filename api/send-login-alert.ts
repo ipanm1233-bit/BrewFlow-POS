@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import nodemailer from 'nodemailer';
-import { isSameOriginRequest, parseSessionCookieHeader } from './auth-session';
+// Vercel menjalankan api/ sebagai Node ESM, jadi import relatif wajib ber-ekstensi .js.
+import { isSameOriginRequest, parseSessionCookieHeader } from './auth-session.js';
 
 const DEFAULT_OWNER_EMAIL = 'parisramaproject@gmail.com';
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

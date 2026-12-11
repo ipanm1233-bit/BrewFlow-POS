@@ -1,7 +1,9 @@
 import crypto from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import * as webpushNamespace from 'web-push';
-import { isSameOriginRequest, parseSessionCookieHeader } from './auth-session';
+// Vercel menjalankan api/ sebagai Node ESM (package.json "type": "module"),
+// jadi import relatif wajib memakai ekstensi hasil build (.js). Lihat api/relativeImports.test.ts
+import { isSameOriginRequest, parseSessionCookieHeader } from './auth-session.js';
 
 const webpush =
   (webpushNamespace as unknown as { default?: typeof webpushNamespace }).default ??
