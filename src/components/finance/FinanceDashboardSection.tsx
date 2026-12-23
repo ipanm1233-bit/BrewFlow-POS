@@ -226,6 +226,14 @@ export function FinanceDashboardSection({
           <p className="mt-1.5 text-[11px] text-[#6B7280] tabular-nums">
             Stok &amp; Aset: <strong className="text-[#1A2E26]">{formatRupiah(metrics.stockAndAssetPurchases)}</strong> · Opex: <strong className="text-[#1A2E26]">{formatRupiah(metrics.operatingExpenses)}</strong>
           </p>
+          {metrics.pettyCashExpenseTotal > 0 && (
+            <p
+              data-testid="finance-kpi-petty-cash"
+              className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums"
+            >
+              Termasuk petty cash kasir: {formatRupiah(metrics.pettyCashExpenseTotal)} ({metrics.pettyCashExpenseCount}x)
+            </p>
+          )}
           {metrics.unpaidPurchaseTotal > 0 ? (
             <p className="mt-0.5 text-[11px] text-[#D97706] tabular-nums">
               Tempo belum dibayar: {formatRupiah(metrics.unpaidPurchaseTotal)} · Kas keluar riil: {formatRupiah(metrics.totalCashOutflow)}
@@ -390,9 +398,20 @@ export function FinanceDashboardSection({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[#4B5563]">Biaya Operasional (Gaji, Sewa, Utilitas, dll.)</span>
                 <span className="font-semibold text-[#EF4444] tabular-nums">
-                  -{formatRupiah(metrics.operatingExpenses)}
+                  -{formatRupiah(Math.max(0, metrics.operatingExpenses - metrics.pettyCashExpenseTotal))}
                 </span>
               </div>
+
+              {metrics.pettyCashExpenseTotal > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#4B5563]">
+                    Petty Cash Kasir ({metrics.pettyCashExpenseCount} transaksi)
+                  </span>
+                  <span className="font-semibold text-[#EF4444] tabular-nums">
+                    -{formatRupiah(metrics.pettyCashExpenseTotal)}
+                  </span>
+                </div>
+              )}
 
               {isOwner && (
                 <>

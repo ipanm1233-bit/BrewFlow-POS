@@ -3,17 +3,24 @@ import assert from 'node:assert/strict';
 import type {
   CashierShiftRecord,
   MenuItem,
+  OrderRecord,
   PettyCashTransaction,
   PettyCashWeeklyBudget,
+  PurchaseRecord,
   StoreSettings,
 } from '../types';
 import {
+  HYDRATION_PAGE_SIZE,
+  chunkIds,
+  fetchAllRows,
   mapCashierShiftRow,
   mapFinanceIncomeRow,
   mapOrderRow,
   mapPettyCashTransactionRow,
   mapPettyCashWeeklyBudgetRow,
   mapStoreSettingsRow,
+  mergeHydratedOrders,
+  mergeHydratedPurchases,
   mergeIncomingCashierShifts,
   mergeIncomingPettyCashTransactions,
   mergeIncomingPettyCashWeeklyBudgets,
@@ -382,4 +389,141 @@ test('mapOrderRow membawa item dan status order yang dinormalisasi', () => {
   assert.equal(mapped.items.length, 1);
   assert.equal(mapped.items[0].menu_name, 'Americano');
   assert.equal(mapped.status, 'completed');
+});
+
+test('fetchAllRows memaginasi lewat .range() sampai halaman terakhir (tidak terpotong max-rows 1000)', async () => {
+  const allRows = Array.from({ length: 2345 }, (_, i) => ({ id: i + 1 }));
+  const calls: Array<[number, number]> = [];
+  const result = await fetchAllRows<{ id: number }>(() => ({
+    range: async (from: number, to: number) => {
+      calls.push([from, to]);
+      return { data: allRows.slice(from, to + 1), error: null };
+    },
+  }));
+  assert.equal(result.error, null);
+  assert.equal(result.data.length, 2345);
+  assert.deepEqual(calls, [
+    [0, 999],
+    [1000, 1999],
+    [2000, 2999],
+    [2345, 3344],
+  ]);
+});
+
+test('fetchAllRows tetap mengambil semua baris walau server membatasi hasil per request lebih kecil dari 1000', async () => {
+  const allRows = Array.from({ length: 1200 }, (_, i) => ({ id: i + 1 }));
+  const calls: Array<[number, number]> = [];
+  const result = await fetchAllRows<{ id: number }>(() => ({
+    range: async (from: number, to: number) => {
+      calls.push([from, to]);
+      // Simulasikan PostgREST max_rows = 300.
+      return { data: allRows.slice(from, Math.min(to + 1, from + 300)), error: null };
+    },
+  }));
+  assert.equal(result.error, null);
+  assert.equal(result.data.length, 1200);
+  assert.equal(result.data[1199].id, 1200);
+  assert.deepEqual(calls, [
+    [0, 999],
+    [300, 1299],
+    [600, 1599],
+    [900, 1899],
+    [1200, 2199],
+  ]);
+});
+
+test('fetchAllRows berhenti saat error dan mengembalikan baris yang sudah terambil', async () => {
+  const result = await fetchAllRows<{ id: number }>(() => ({
+    range: async (from: number) => {
+      if (from === 0) {
+        return { data: Array.from({ length: HYDRATION_PAGE_SIZE }, (_, i) => ({ id: i })), error: null };
+      }
+      return { data: null, error: { message: 'network' } };
+    },
+  }));
+  assert.equal(result.data.length, HYDRATION_PAGE_SIZE);
+  assert.equal(result.error?.message, 'network');
+});
+
+test('fetchAllRows menghormati batas maxRows', async () => {
+  let served = 0;
+  const result = await fetchAllRows<{ id: number }>(
+    () => ({
+      range: async (from: number, to: number) => {
+        const len = Math.min(to - from + 1, 5000);
+        served += len;
+        return { data: Array.from({ length: len }, (_, i) => ({ id: from + i })), error: null };
+      },
+    }),
+    2500
+  );
+  assert.equal(result.data.length, 3000);
+  assert.equal(served, 3000);
+});
+
+test('chunkIds memecah ID per ukuran aman dan menangani input kosong', () => {
+  assert.deepEqual(chunkIds([], 100), []);
+  assert.deepEqual(chunkIds(['a', 'b', 'c'], 2), [['a', 'b'], ['c']]);
+  assert.equal(chunkIds(Array.from({ length: 250 }, (_, i) => String(i)), 100).length, 3);
+});
+
+test('mergeHydratedOrders mempertahankan item lokal bila remote datang tanpa item, tetapi tidak menghapus order remote yang sah', () => {
+  const localOrder = {
+    id: 'ord-1',
+    order_number: 'BF-001',
+    items: [{ menu_id: 'm1', menu_name: 'Americano', quantity: 1, unit_price: 15000, subtotal: 15000 }],
+    sync_status: 'synced',
+  } as unknown as OrderRecord;
+  const unsynced = {
+    id: 'ord-local',
+    order_number: 'BF-LOCAL',
+    items: [],
+    sync_status: 'pending_sync',
+  } as unknown as OrderRecord;
+  const remoteWithItems = {
+    id: 'ord-1',
+    order_number: 'BF-001',
+    items: [{ menu_id: 'm2', menu_name: 'Latte', quantity: 2, unit_price: 20000, subtotal: 40000 }],
+    sync_status: 'synced',
+  } as unknown as OrderRecord;
+  const remoteNoItems = {
+    id: 'ord-1',
+    order_number: 'BF-001',
+    items: [],
+    sync_status: 'synced',
+  } as unknown as OrderRecord;
+  const remoteNew = {
+    id: 'ord-2',
+    order_number: 'BF-002',
+    items: [],
+    sync_status: 'synced',
+  } as unknown as OrderRecord;
+
+  const kept = mergeHydratedOrders([localOrder, unsynced], [remoteNoItems, remoteNew]);
+  const keptRemote = kept.find((o) => o.id === 'ord-1');
+  assert.equal(keptRemote?.items.length, 1);
+  assert.equal(keptRemote?.items[0].menu_name, 'Americano');
+  assert.equal(kept.find((o) => o.id === 'ord-2')?.order_number, 'BF-002');
+  assert.ok(kept.some((o) => o.id === 'ord-local')); // antrean offline tidak hilang
+
+  const replaced = mergeHydratedOrders([localOrder], [remoteWithItems]);
+  assert.equal(replaced.length, 1);
+  assert.equal(replaced[0].items[0].menu_name, 'Latte');
+});
+
+test('mergeHydratedPurchases mempertahankan item lokal bila query purchase_items gagal', () => {
+  const local = {
+    id: 'pur-1',
+    invoice_number: 'INV-1',
+    items: [{ item_name: 'Susu', quantity: 2, unit_price: 10000, unit: 'pcs' }],
+  } as unknown as PurchaseRecord;
+  const remoteNoItems = {
+    id: 'pur-1',
+    invoice_number: 'INV-1',
+    items: [],
+  } as unknown as PurchaseRecord;
+  const merged = mergeHydratedPurchases([local], [remoteNoItems]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].items.length, 1);
+  assert.equal(merged[0].items[0].item_name, 'Susu');
 });

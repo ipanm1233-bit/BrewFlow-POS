@@ -66,6 +66,110 @@ import { hydratePurchaseRowFromDb } from '../utils/purchaseMetaSync';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Supabase PostgREST membatasi jumlah baris per request (default max_rows = 1000).
+ * `.limit(5000)` TIDAK mengembalikan 5000 baris — server tetap memotong di 1000,
+ * sehingga item pesanan/pembelian bisa hilang diam-diam (struk kosong, HPP 0).
+ * Helper ini memaginasi dengan `.range()` sampai habis.
+ */
+export const HYDRATION_PAGE_SIZE = 1000;
+export const HYDRATION_MAX_ROWS = 50_000;
+
+interface RangePageResult<T> {
+  data: T[] | null;
+  error: { message: string } | null;
+}
+
+interface RangeQuery<T> {
+  range: (
+    from: number,
+    to: number
+  ) => PromiseLike<RangePageResult<T>>;
+}
+
+export async function fetchAllRows<T>(
+  makeQuery: () => RangeQuery<T>,
+  maxRows = HYDRATION_MAX_ROWS
+): Promise<{ data: T[]; error: { message: string } | null }> {
+  const rows: T[] = [];
+  let from = 0;
+  while (from < maxRows) {
+    const { data, error } = await makeQuery().range(from, from + HYDRATION_PAGE_SIZE - 1);
+    if (error) return { data: rows, error };
+    const page = data ?? [];
+    if (page.length === 0) break;
+    rows.push(...page);
+    // Maju sesuai jumlah baris yang benar-benar diterima. Jika PostgREST
+    // dikonfigurasi dengan max_rows lebih kecil dari HYDRATION_PAGE_SIZE,
+    // halaman pendek BUKAN berarti data habis; loop baru berhenti saat
+    // halaman kosong atau batas maxRows tercapai.
+    from += page.length;
+  }
+  return { data: rows, error: null };
+}
+
+export function chunkIds(ids: string[], size = 100): string[][] {
+  const safeSize = Math.max(1, Math.floor(size));
+  const out: string[][] = [];
+  for (let i = 0; i < ids.length; i += safeSize) {
+    out.push(ids.slice(i, i + safeSize));
+  }
+  return out;
+}
+
+/**
+ * Saat hydration ulang, jangan hapus item pesanan yang sudah ada di state lokal
+ * hanya karena respons remote datang dengan daftar item kosong (mis. query
+ * order_items gagal sementara / terpotong). Data remote dengan item lengkap
+ * tetap menang.
+ */
+export function mergeHydratedOrders(
+  prev: OrderRecord[],
+  remoteOrders: OrderRecord[]
+): OrderRecord[] {
+  const prevById = new Map(prev.map((o) => [o.id, o]));
+  const prevByNumber = new Map(prev.map((o) => [o.order_number, o]));
+
+  const mergedRemote = remoteOrders.map((remote) => {
+    if (remote.items.length > 0) return remote;
+    const local = prevById.get(remote.id) ?? prevByNumber.get(remote.order_number);
+    if (!local || local.items.length === 0) return remote;
+    return { ...remote, items: local.items };
+  });
+
+  const remoteIds = new Set(mergedRemote.map((o) => o.id));
+  const remoteNumbers = new Set(mergedRemote.map((o) => o.order_number));
+  const unsyncedLocal = prev.filter(
+    (o) =>
+      (o.sync_status === 'pending_sync' || o.sync_status === 'local') &&
+      !remoteIds.has(o.id) &&
+      !remoteNumbers.has(o.order_number)
+  );
+  return unsyncedLocal.length > 0 ? [...unsyncedLocal, ...mergedRemote] : mergedRemote;
+}
+
+/**
+ * Padanan `mergeHydratedOrders` untuk pembelian: jika query `purchase_items`
+ * gagal sementara, jangan kosongkan daftar item pembelian yang sudah ada di lokal.
+ */
+export function mergeHydratedPurchases(
+  prev: PurchaseRecord[],
+  remotePurchases: PurchaseRecord[]
+): PurchaseRecord[] {
+  const prevById = new Map(prev.map((p) => [p.id, p]));
+  const prevByInvoice = new Map(
+    prev.map((p) => [p.invoice_number.trim().toLowerCase(), p])
+  );
+  return remotePurchases.map((remote) => {
+    if (remote.items.length > 0) return remote;
+    const local =
+      prevById.get(remote.id) ??
+      prevByInvoice.get(remote.invoice_number.trim().toLowerCase());
+    if (!local || local.items.length === 0) return remote;
+    return { ...remote, items: local.items };
+  });
+}
+
 export function isUuid(value: string | null | undefined): boolean {
   return typeof value === 'string' && UUID_REGEX.test(value.trim());
 }
@@ -378,6 +482,16 @@ export async function hydrateAllTablesFromSupabase(
 ): Promise<HydratedSupabaseData | null> {
   if (!isSupabaseConfigured || !supabase) return null;
 
+  // Paged fetch that mimics the `{ data, error }` shape of a regular Supabase response.
+  // Every table below may exceed PostgREST's per-request row cap (default 1000) over time,
+  // so completeness-critical tables are paginated instead of using `.limit(5000)`.
+  const paged = <T,>(makeQuery: () => RangeQuery<T>) =>
+    fetchAllRows<T>(makeQuery).then((res) => ({
+      data: res.error ? null : res.data,
+      error: res.error,
+    }));
+
+  const client = supabase;
   const [
     catRes,
     invRes,
@@ -385,9 +499,7 @@ export async function hydrateAllTablesFromSupabase(
     recipeRes,
     custRes,
     orderRes,
-    orderItemRes,
     purchaseRes,
-    purchaseItemRes,
     scheduleRes,
     opnameLogRes,
     opnameDetailRes,
@@ -410,69 +522,137 @@ export async function hydrateAllTablesFromSupabase(
     shiftCalibrationRes,
     financeIncomeRes,
   ] = await Promise.allSettled([
-    supabase.from('categories').select('*').order('sort_order', { ascending: true }),
-    supabase.from('inventory_items').select('*').order('name', { ascending: true }).limit(2000),
+    client.from('categories').select('*').order('sort_order', { ascending: true }),
+    paged<Record<string, unknown>>(() =>
+      client
+        .from('inventory_items')
+        .select('*')
+        .order('name', { ascending: true })
+        .order('id', { ascending: true })
+    ),
     fetchMenuRowsWithSafePhotos(),
-    supabase.from('menu_recipes').select('*').limit(5000),
-    supabase.from('customers').select('*').order('created_at', { ascending: false }).limit(2000),
-    supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(1000),
-    supabase.from('order_items').select('*').limit(5000),
-    supabase.from('purchases').select('*').order('purchase_date', { ascending: false }).limit(500),
-    supabase.from('purchase_items').select('*').limit(2000),
-    supabase.from('stock_opname_schedules').select('*'),
-    supabase
+    paged<Record<string, unknown>>(() =>
+      client.from('menu_recipes').select('*').order('id', { ascending: true })
+    ),
+    paged<Record<string, unknown>>(() =>
+      client
+        .from('customers')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+    ),
+    client.from('orders').select('*').order('created_at', { ascending: false }).limit(1000),
+    client.from('purchases').select('*').order('purchase_date', { ascending: false }).limit(500),
+    client.from('stock_opname_schedules').select('*'),
+    client
       .from('stock_opname_logs')
       .select('*')
       .order('completed_at', { ascending: false })
       .limit(200),
-    supabase.from('stock_opname_details').select('*').limit(3000),
-    supabase.from('store_settings').select('*').eq('id', 'default').maybeSingle(),
-    supabase.from('membership_program_settings').select('*').eq('id', 'default').maybeSingle(),
-    supabase
+    paged<Record<string, unknown>>(() =>
+      client.from('stock_opname_details').select('*').order('id', { ascending: true })
+    ),
+    client.from('store_settings').select('*').eq('id', 'default').maybeSingle(),
+    client.from('membership_program_settings').select('*').eq('id', 'default').maybeSingle(),
+    client
       .from('member_redemption_logs')
       .select('*')
       .order('redeemed_at', { ascending: false })
       .limit(300),
-    supabase.from('store_videos').select('*').order('sort_order', { ascending: true }),
-    supabase.from('vouchers').select('*').order('created_at', { ascending: false }),
-    supabase.from('vendors').select('*').order('created_at', { ascending: false }),
-    supabase.from('restock_requests').select('*').limit(200),
-    supabase.from('operational_notifications').select('*').limit(100),
-    supabase.from('whatsapp_logs').select('*').order('sent_at', { ascending: false }).limit(200),
-    supabase.from('login_audit_logs').select('*').order('logged_in_at', { ascending: false }).limit(100),
-    supabase.from('cashier_shifts').select('*').order('started_at', { ascending: false }).limit(120),
-    supabase
+    client.from('store_videos').select('*').order('sort_order', { ascending: true }),
+    client.from('vouchers').select('*').order('created_at', { ascending: false }),
+    client.from('vendors').select('*').order('created_at', { ascending: false }),
+    client.from('restock_requests').select('*').limit(200),
+    client.from('operational_notifications').select('*').limit(100),
+    client.from('whatsapp_logs').select('*').order('sent_at', { ascending: false }).limit(200),
+    client.from('login_audit_logs').select('*').order('logged_in_at', { ascending: false }).limit(100),
+    client.from('cashier_shifts').select('*').order('started_at', { ascending: false }).limit(120),
+    client
       .from('petty_cash_transactions')
       .select('*')
       .order('transaction_date', { ascending: false })
       .limit(500),
-    supabase
+    client
       .from('petty_cash_weekly_budgets')
       .select('*')
       .order('week_start', { ascending: false })
       .limit(52),
-    supabase
+    client
       .from('employee_shift_schedules')
       .select('*')
       .order('date', { ascending: false })
       .limit(1000),
-    supabase.from('employee_allowance_quotas').select('*').limit(300),
-    supabase
+    client.from('employee_allowance_quotas').select('*').limit(300),
+    client
       .from('employee_allowance_logs')
       .select('*')
       .order('consumed_at', { ascending: false })
       .limit(500),
-    supabase
+    client
       .from('shift_calibrations')
       .select('*')
       .order('created_at', { ascending: false })
       .limit(300),
-    supabase
-      .from('finance_incomes')
-      .select('*')
-      .order('income_date', { ascending: false })
-      .limit(2000),
+    paged<Record<string, unknown>>(() =>
+      client
+        .from('finance_incomes')
+        .select('*')
+        .order('income_date', { ascending: false })
+        .order('id', { ascending: true })
+    ),
   ]);
+
+  // Item pesanan & item pembelian diambil HANYA untuk ID yang benar-benar ter-hydrate,
+  // dipecah per 100 ID + dipaginasi, supaya tidak terpotong batas baris PostgREST.
+  const fetchChildRowsForIds = async (
+    table: 'order_items' | 'purchase_items',
+    parentColumn: 'order_id' | 'purchase_id',
+    parentRows: Array<Record<string, unknown>> | null
+  ): Promise<{ rows: Record<string, unknown>[]; failed: boolean }> => {
+    if (!parentRows || parentRows.length === 0) return { rows: [], failed: false };
+    const ids = parentRows.map((row) => String(row.id));
+    const rows: Record<string, unknown>[] = [];
+    for (const chunk of chunkIds(ids, 100)) {
+      const res = await fetchAllRows<Record<string, unknown>>(() =>
+        client
+          .from(table)
+          .select('*')
+          .in(parentColumn, chunk)
+          .order('id', { ascending: true })
+      );
+      if (res.error) return { rows, failed: true };
+      rows.push(...res.data);
+    }
+    return { rows, failed: false };
+  };
+
+  const orderItemFetch = await fetchChildRowsForIds(
+    'order_items',
+    'order_id',
+    orderRes.status === 'fulfilled' && !orderRes.value.error && Array.isArray(orderRes.value.data)
+      ? (orderRes.value.data as Array<Record<string, unknown>>)
+      : null
+  );
+  const purchaseItemFetch = await fetchChildRowsForIds(
+    'purchase_items',
+    'purchase_id',
+    purchaseRes.status === 'fulfilled' &&
+      !purchaseRes.value.error &&
+      Array.isArray(purchaseRes.value.data)
+      ? (purchaseRes.value.data as Array<Record<string, unknown>>)
+      : null
+  );
+  const orderItemRes = {
+    status: orderItemFetch.failed ? ('rejected' as const) : ('fulfilled' as const),
+    value: { data: orderItemFetch.rows, error: orderItemFetch.failed ? { message: 'gagal' } : null },
+  };
+  const purchaseItemRes = {
+    status: purchaseItemFetch.failed ? ('rejected' as const) : ('fulfilled' as const),
+    value: {
+      data: purchaseItemFetch.rows,
+      error: purchaseItemFetch.failed ? { message: 'gagal' } : null,
+    },
+  };
 
   const result: HydratedSupabaseData = {};
 

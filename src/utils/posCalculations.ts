@@ -3,7 +3,9 @@ import type {
   InventoryItem,
   MemberTier,
   MembershipTierRule,
+  MenuItem,
   MenuRecipeItem,
+  OrderItemRecord,
 } from '../types';
 
 export const TAX_RATE = 0.1;
@@ -128,6 +130,31 @@ export function calculateMenuHpp(
     foodCostPercent,
     marginPercent,
   };
+}
+
+/**
+ * Satu-satunya sumber kebenaran HPP per item pesanan untuk semua laporan
+ * (Dashboard, Keuangan, Laporan Bulanan):
+ * 1. Pakai snapshot `item.unit_hpp` saat checkout BILA nilainya valid (> 0).
+ *    Nilai 0 / kosong / negatif dianggap snapshot tidak tersedia (mis. order lama
+ *    sebelum kolom `unit_hpp` ada atau data hasil hydration yang terpotong).
+ * 2. Fallback hitung dari resep menu × harga beli terakhir bahan (`calculateMenuHpp`).
+ * 3. Bila menu sudah tidak ada, HPP dianggap 0.
+ */
+export function resolveOrderItemUnitHpp(
+  item: Pick<OrderItemRecord, 'unit_hpp' | 'menu_id'>,
+  menu: Pick<MenuItem, 'selling_price' | 'recipes'> | undefined,
+  inventoryItems: InventoryItem[]
+): number {
+  if (
+    typeof item.unit_hpp === 'number' &&
+    Number.isFinite(item.unit_hpp) &&
+    item.unit_hpp > 0
+  ) {
+    return item.unit_hpp;
+  }
+  if (!menu) return 0;
+  return calculateMenuHpp(menu.selling_price, menu.recipes, inventoryItems).totalHpp;
 }
 
 export function calculateOpnameVariance(systemStock: number, actualStock: number): number {

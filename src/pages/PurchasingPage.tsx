@@ -249,6 +249,7 @@ export function PurchasingPage() {
         inventory,
         menus,
         employeeAllowances,
+        pettyCashTransactions,
         periodFilter: {
           preset: financePeriodPreset,
           customMonth: financePeriodPreset === 'custom_month' ? financeCustomMonth : undefined,
@@ -261,6 +262,7 @@ export function PurchasingPage() {
       inventory,
       menus,
       employeeAllowances,
+      pettyCashTransactions,
       financePeriodPreset,
       financeCustomMonth,
     ]
@@ -1163,6 +1165,7 @@ export function PurchasingPage() {
                 inventory,
                 menus,
                 employeeAllowances,
+                pettyCashTransactions,
                 startDate,
                 endDate,
                 categoryFilter: historyCategoryFilter,

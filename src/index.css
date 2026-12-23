@@ -271,6 +271,26 @@ html[data-pwa-installed="true"] * {
     print-color-adjust: exact !important;
   }
 
+  /* Animasi masuk memakai transform/opacity. Ancestor ber-transform membuat
+     `position: fixed` pada #brewflow-print-area tidak lagi relatif ke halaman
+     sehingga konten tercetak bergeser/terpotong. Matikan saat print. */
+  .bf-login-enter,
+  .bf-shell-enter,
+  .bf-sidebar-enter,
+  .bf-header-enter,
+  .bf-page-enter,
+  .bf-tab-enter,
+  .bf-fade-in,
+  .bf-drawer-enter,
+  .bf-welcome-toast,
+  .bf-welcome-toast-exit {
+    animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+  }
+
   body * {
     visibility: hidden !important;
   }

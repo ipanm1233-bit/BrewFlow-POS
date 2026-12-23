@@ -67,9 +67,12 @@ async function fetchAllPages<T>(
     const { data, error } = await makeQuery().range(from, from + PAGE_SIZE - 1);
     if (error) return { rows, error: error.message };
     const page = (data ?? []) as T[];
+    if (page.length === 0) break;
     rows.push(...page);
-    if (page.length < PAGE_SIZE) break;
-    from += PAGE_SIZE;
+    // Maju sesuai jumlah baris yang diterima: server bisa membatasi hasil per
+    // request (max_rows) lebih kecil dari PAGE_SIZE, jadi halaman pendek belum
+    // tentu halaman terakhir.
+    from += page.length;
   }
   return { rows };
 }
@@ -124,6 +127,7 @@ export async function fetchFinanceReportRange(params: {
         .gte('created_at', startIso)
         .lte('created_at', endIso)
         .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
     );
     if (ordersRes.error) {
       return { data: null, error: `Gagal memuat pesanan: ${ordersRes.error}` };
@@ -133,7 +137,7 @@ export async function fetchFinanceReportRange(params: {
     const orderItemsByOrder = new Map<string, OrderItemRecord[]>();
     for (const ids of chunk(orderIds, 100)) {
       const itemsRes = await fetchAllPages<Record<string, unknown>>(() =>
-        client.from('order_items').select('*').in('order_id', ids)
+        client.from('order_items').select('*').in('order_id', ids).order('id', { ascending: true })
       );
       if (itemsRes.error) {
         return { data: null, error: `Gagal memuat item pesanan: ${itemsRes.error}` };
@@ -163,6 +167,7 @@ export async function fetchFinanceReportRange(params: {
         .gte('purchase_date', startIso)
         .lte('purchase_date', endIso)
         .order('purchase_date', { ascending: true })
+        .order('id', { ascending: true })
     );
     if (byPurchaseDate.error) {
       return { data: null, error: `Gagal memuat pembelian: ${byPurchaseDate.error}` };
@@ -175,6 +180,7 @@ export async function fetchFinanceReportRange(params: {
         .gte('paid_at', startIso)
         .lte('paid_at', endIso)
         .order('paid_at', { ascending: true })
+        .order('id', { ascending: true })
     );
     if (byPaidAt.error && !/does not exist/i.test(byPaidAt.error)) {
       return { data: null, error: `Gagal memuat pembayaran tempo: ${byPaidAt.error}` };
@@ -190,7 +196,11 @@ export async function fetchFinanceReportRange(params: {
     const purchaseItemsByPurchase = new Map<string, PurchaseItemRecord[]>();
     for (const ids of chunk(purchaseIds, 100)) {
       const itemsRes = await fetchAllPages<Record<string, unknown>>(() =>
-        client.from('purchase_items').select('*').in('purchase_id', ids)
+        client
+          .from('purchase_items')
+          .select('*')
+          .in('purchase_id', ids)
+          .order('id', { ascending: true })
       );
       if (itemsRes.error) {
         return { data: null, error: `Gagal memuat item pembelian: ${itemsRes.error}` };
@@ -219,6 +229,7 @@ export async function fetchFinanceReportRange(params: {
         .gte('income_date', startIso)
         .lte('income_date', endIso)
         .order('income_date', { ascending: true })
+        .order('id', { ascending: true })
     );
     const pettyCashRes = await fetchAllPages<Record<string, unknown>>(() =>
       client
@@ -227,6 +238,7 @@ export async function fetchFinanceReportRange(params: {
         .gte('transaction_date', startIso)
         .lte('transaction_date', endIso)
         .order('transaction_date', { ascending: true })
+        .order('id', { ascending: true })
     );
 
     // Anggaran minimal mencakup minggu yang menyeberang dari bulan sebelumnya
@@ -247,6 +259,7 @@ export async function fetchFinanceReportRange(params: {
         .gte('consumed_at', startIso)
         .lte('consumed_at', endIso)
         .order('consumed_at', { ascending: true })
+        .order('id', { ascending: true })
     );
 
     const opnameRes = await fetchAllPages<Record<string, unknown>>(() =>
@@ -256,6 +269,7 @@ export async function fetchFinanceReportRange(params: {
         .gte('completed_at', startIso)
         .lte('completed_at', endIso)
         .order('completed_at', { ascending: true })
+        .order('id', { ascending: true })
     );
 
     let scheduleTitleById = new Map<string, string>();
@@ -277,7 +291,11 @@ export async function fetchFinanceReportRange(params: {
     const detailsByLog = new Map<string, StockOpnameDetailItem[]>();
     for (const ids of chunk(opnameIds, 100)) {
       const detailsRes = await fetchAllPages<Record<string, unknown>>(() =>
-        client.from('stock_opname_details').select('*').in('opname_log_id', ids)
+        client
+          .from('stock_opname_details')
+          .select('*')
+          .in('opname_log_id', ids)
+          .order('id', { ascending: true })
       );
       if (detailsRes.error) continue;
       for (const row of detailsRes.rows) {

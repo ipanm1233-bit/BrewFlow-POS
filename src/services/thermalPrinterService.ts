@@ -193,10 +193,7 @@ async function rasterizeLogoUrlForEscPos(
   }
 }
 
-async function waitForPrintAreaImages(): Promise<void> {
-  if (typeof document === 'undefined') return;
-  const printArea = document.getElementById('brewflow-print-area');
-  if (!printArea) return;
+async function waitForPrintAreaImages(printArea: HTMLElement): Promise<void> {
   const imgs = Array.from(printArea.querySelectorAll('img'));
   await Promise.all(
     imgs.map(async (img) => {
@@ -219,6 +216,41 @@ async function waitForPrintAreaImages(): Promise<void> {
       });
     })
   );
+}
+
+function waitForNextFrame(): Promise<void> {
+  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    window.requestAnimationFrame(() => resolve());
+  });
+}
+
+/**
+ * Menunggu target cetak `#brewflow-print-area` benar-benar ter-render di DOM
+ * (mis. setelah auto-print dipicu bersamaan dengan `setCompletedResult`), lalu
+ * menunggu gambar selesai dimuat dan dua frame layout sebelum `window.print()`.
+ *
+ * Tanpa ini, auto-print setelah pembayaran bisa memanggil `window.print()`
+ * sebelum React selesai commit, sehingga dialog cetak hanya menampilkan halaman
+ * kosong / tanpa daftar item.
+ */
+export async function waitForPrintAreaReady(timeoutMs = 2500): Promise<boolean> {
+  if (typeof document === 'undefined') return false;
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let printArea = document.getElementById('brewflow-print-area');
+  while (!printArea && Date.now() < deadline) {
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 30);
+    });
+    printArea = document.getElementById('brewflow-print-area');
+  }
+  if (!printArea) return false;
+  await waitForPrintAreaImages(printArea);
+  await waitForNextFrame();
+  await waitForNextFrame();
+  return true;
 }
 
 function padLine(left: string, right: string, width: number): string {
@@ -699,7 +731,15 @@ export async function printOrderReceipt(
   const copies = Math.max(1, Math.min(3, settings.printerCopies || 1));
 
   if (settings.printerConnectionType === 'browser') {
-    await waitForPrintAreaImages();
+    const ready = await waitForPrintAreaReady();
+    if (!ready) {
+      return {
+        ok: false,
+        channel: 'browser',
+        message:
+          'Area cetak struk belum siap di layar. Tutup lalu buka lagi pratinjau struk, kemudian tekan Cetak Struk.',
+      };
+    }
     window.print();
     return {
       ok: true,
@@ -928,7 +968,15 @@ export async function printShiftReportReceipt(
   shift: CashierShiftRecord
 ): Promise<PrinterActionResult> {
   if (settings.printerConnectionType === 'browser') {
-    await waitForPrintAreaImages();
+    const ready = await waitForPrintAreaReady();
+    if (!ready) {
+      return {
+        ok: false,
+        channel: 'browser',
+        message:
+          'Area cetak laporan shift belum siap di layar. Tutup lalu buka lagi laporan shift, kemudian tekan Cetak.',
+      };
+    }
     if (typeof window !== 'undefined' && typeof window.print === 'function') {
       window.print();
     }

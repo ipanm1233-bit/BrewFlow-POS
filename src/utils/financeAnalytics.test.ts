@@ -557,3 +557,152 @@ test('calculateFinanceDashboardMetrics and buildUnifiedIncomeLedger strictly exc
   assert.equal(ledger.some((r) => r.reference === 'BF-261129-004'), false);
   assert.equal(ledger.some((r) => r.reference === 'BF-261129-005'), false);
 });
+
+test('HPP order memakai fallback resep bila snapshot unit_hpp 0/kosong (tidak dianggap HPP Rp 0)', () => {
+  const legacyOrder: OrderRecord = {
+    ...SAMPLE_ORDERS[0],
+    id: 'ord-legacy-zero-hpp',
+    order_number: 'BF-261129-099',
+    items: [
+      {
+        id: 'oi-legacy',
+        menu_id: 'menu-1',
+        menu_name: 'Es Kopi Susu',
+        quantity: 2,
+        unit_price: 28000,
+        unit_hpp: 0, // snapshot lama belum terisi
+        subtotal: 56000,
+      },
+    ],
+  };
+  const m = calculateFinanceDashboardMetrics({
+    orders: [legacyOrder],
+    purchases: [],
+    financeIncomes: [],
+    inventory: SAMPLE_INVENTORY,
+    menus: SAMPLE_MENUS,
+    periodFilter: { preset: 'month', now: NOW },
+  });
+  assert.equal(m.salesHppCost, 10000); // 2 x (20 gr x Rp 250) = 10.000, bukan 0
+  assert.equal(m.grossSalesProfit, 46000);
+});
+
+test('petty cash kasir: pembelian hasil konfirmasi tidak dihitung dobel, petty expense masuk opex & kas keluar', () => {
+  const linkedPurchase: PurchaseRecord = {
+    id: 'pur-from-petty',
+    expense_category: 'pembelian_bahan_baku', // mapping kategori petty lama
+    supplier_name: 'Petty Cash Operasional',
+    invoice_number: 'PC-261129-001',
+    total_cost: 50000,
+    payment_method: 'cash',
+    payment_term: 'cash_immediate',
+    payment_status: 'paid',
+    paid_at: '2026-11-29T09:00:00Z',
+    purchased_by_name: 'Kasir',
+    purchase_date: '2026-11-29T09:00:00Z',
+    items: [],
+  };
+  const pettyBase = {
+    title: 'Belanja',
+    recorded_by_id: 'cashier-1',
+    recorded_by_name: 'Kasir',
+    recorded_by_role: 'cashier' as const,
+    transaction_date: '2026-11-29T09:00:00Z',
+  };
+  const petty = [
+    {
+      ...pettyBase,
+      id: 'pc-1',
+      reference_number: 'PC-261129-001',
+      entry_type: 'expense' as const,
+      category: 'bahan_darurat' as const,
+      amount: 50000,
+      finance_approval_status: 'pending' as const,
+    },
+    {
+      ...pettyBase,
+      id: 'pc-2',
+      reference_number: 'PC-261129-002',
+      entry_type: 'expense' as const,
+      category: 'utilitas_darurat' as const,
+      amount: 20000,
+      finance_approval_status: 'confirmed' as const,
+    },
+    {
+      ...pettyBase,
+      id: 'pc-3',
+      reference_number: 'PC-261129-003',
+      entry_type: 'expense' as const,
+      category: 'lainnya' as const,
+      amount: 30000,
+      finance_approval_status: 'rejected' as const,
+    },
+    {
+      ...pettyBase,
+      id: 'pc-topup',
+      reference_number: 'PC-TOPUP-001',
+      entry_type: 'topup' as const,
+      category: 'lainnya' as const,
+      amount: 100000,
+      finance_approval_status: 'confirmed' as const,
+    },
+  ];
+
+  const m = calculateFinanceDashboardMetrics({
+    orders: SAMPLE_ORDERS,
+    purchases: [...SAMPLE_PURCHASES, linkedPurchase],
+    financeIncomes: SAMPLE_INCOMES,
+    inventory: SAMPLE_INVENTORY,
+    menus: SAMPLE_MENUS,
+    employeeAllowances: SAMPLE_ALLOWANCES,
+    pettyCashTransactions: petty,
+    periodFilter: { preset: 'month', now: NOW },
+  });
+
+  // Pembelian PC-261129-001 (50rb) dikecualikan dari rekap purchase.
+  assert.equal(m.rawMaterialPurchases, 480000);
+  assert.equal(m.purchaseCount, SAMPLE_PURCHASES.length);
+  // Opex = 20.000 (purchase opex) + 50.000 (pending) + 20.000 (confirmed); ditolak & topup diabaikan.
+  assert.equal(m.pettyCashExpenseTotal, 70000);
+  assert.equal(m.pettyCashExpenseCount, 2);
+  assert.equal(m.operatingExpenses, 90000);
+  assert.equal(m.totalPurchaseAccrual, 480000 + 90000);
+  // Kas keluar = 500.000 pembelian lunas + 70.000 petty cash.
+  assert.equal(m.totalCashOutflow, 570000);
+  // Laba = 56.000 (penjualan ex-pajak) + 300.000 (catering) - 10.000 (HPP) - 90.000 (opex+petty) - 5.000 (jatah) = 251.000
+  assert.equal(m.operatingNetProfit, 251000);
+});
+
+test('klaim jatah karyawan via POS: HPP item jatah dipisah dari HPP penjualan (tidak dobel)', () => {
+  const orderNumber = 'BF-261129-001';
+  const allowanceOrder: OrderRecord = {
+    ...SAMPLE_ORDERS[0],
+    subtotal: 56000,
+    discount_amount: 28000, // 1 porsi ditanggung jatah
+    tax_amount: 2800,
+    total_amount: 30800,
+    notes: '[Jatah Karyawan · Dimas]',
+  };
+  const linkedLog: EmployeeAllowanceLog = {
+    ...SAMPLE_ALLOWANCES[0],
+    quantity: 1,
+    total_hpp: 5000,
+    notes: `Klaim via POS · Order ${orderNumber}`,
+  };
+  const m = calculateFinanceDashboardMetrics({
+    orders: [allowanceOrder],
+    purchases: [],
+    financeIncomes: [],
+    inventory: SAMPLE_INVENTORY,
+    menus: SAMPLE_MENUS,
+    employeeAllowances: [linkedLog],
+    periodFilter: { preset: 'month', now: NOW },
+  });
+
+  // Order punya 2 porsi (HPP 10.000), 1 porsi ditanggung jatah -> HPP penjualan 5.000.
+  assert.equal(m.salesHppCost, 5000);
+  // Seluruh HPP jatah (5.000) tetap menjadi beban jatah karyawan.
+  assert.equal(m.employeeAllowanceHpp, 5000);
+  assert.equal(m.grossSalesProfit, 28000 - 5000);
+  assert.equal(m.operatingNetProfit, 28000 - 5000 - 5000);
+});

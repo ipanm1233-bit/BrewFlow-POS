@@ -168,9 +168,9 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
         aria-modal="true"
         aria-labelledby="owner-monthly-report-title"
         data-testid="owner-monthly-report-modal"
-        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-2.5 backdrop-blur-xs sm:p-4"
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-2.5 backdrop-blur-xs sm:p-4 print:static print:block print:bg-transparent print:p-0 print:backdrop-blur-none"
       >
-        <div className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl">
+        <div className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl print:block print:max-h-none print:overflow-visible print:rounded-none print:border-0 print:shadow-none">
           {/* Header */}
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E5E7EB] px-4 py-4 sm:px-6">
             <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -218,7 +218,10 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
           </div>
 
           {/* Printable Body */}
-          <div id="brewflow-print-area" className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+          <div
+            id="brewflow-print-area"
+            className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6 print:overflow-visible print:p-0"
+          >
             {/* Period Banner */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F4F6F5] px-4 py-3">
               <div>

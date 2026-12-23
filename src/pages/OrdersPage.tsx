@@ -16,6 +16,7 @@ import { ModalPortal } from '../components/common/ModalPortal';
 import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { PeriodicExcelExport } from '../components/common/PeriodicExcelExport';
 import { PrintableReceipt } from '../components/common/PrintableReceipt';
+import { PrintTargetPortal } from '../components/common/PrintTargetPortal';
 import { ShiftCalibrationPanel } from '../components/orders/ShiftCalibrationPanel';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
@@ -607,8 +608,12 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
             </div>
 
             <div className="mt-4 max-h-[56vh] overflow-y-auto rounded-xl bg-[#F4F6F5] p-4">
-              <PrintableReceipt settings={settings} order={selectedOrder} isPrintTarget />
+              <PrintableReceipt settings={settings} order={selectedOrder} />
             </div>
+
+            <PrintTargetPortal>
+              <PrintableReceipt settings={settings} order={selectedOrder} isPrintTarget />
+            </PrintTargetPortal>
 
             {printMsg && (
               <div
