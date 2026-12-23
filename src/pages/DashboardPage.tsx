@@ -11,9 +11,13 @@ import { OwnerMonthlyReportModal } from '../components/dashboard/OwnerMonthlyRep
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import type { PageId } from '../types';
-import { isOrderRevenueEligible, normalizeOrderStatus } from '../utils/financeAnalytics';
+import {
+  isOrderRevenueEligible,
+  normalizeOrderStatus,
+  summarizePosLinkedAllowanceHpp,
+} from '../utils/financeAnalytics';
 import { formatDateTime, formatPercent, formatRupiah } from '../utils/format';
-import { calculateMenuHpp } from '../utils/posCalculations';
+import { resolveOrderItemUnitHpp } from '../utils/posCalculations';
 import { canAccessPage, canViewFinancialProfit } from '../utils/rbac';
 
 interface DashboardPageProps {
@@ -38,8 +42,16 @@ function toLocalDateKey(date: Date): string {
 
 export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const { user } = useAuth();
-  const { orders, menus, inventory, customers, lowStockItems, hasDueOpname, dueOpnameSchedules } =
-    useStore();
+  const {
+    orders,
+    menus,
+    inventory,
+    customers,
+    employeeAllowances,
+    lowStockItems,
+    hasDueOpname,
+    dueOpnameSchedules,
+  } = useStore();
   const [period, setPeriod] = useState<DashboardPeriod>('today');
   const [monthlyReportOpen, setMonthlyReportOpen] = useState(false);
 
@@ -69,27 +81,35 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
   const totalRevenue = completedOrders.reduce((sum, o) => sum + o.total_amount, 0);
   const avgOrderValue = completedOrders.length > 0 ? totalRevenue / completedOrders.length : 0;
 
-  // Owner-only profit calculation preferring historical item.unit_hpp snapshot at checkout
+  // Owner-only gross profit, disamakan dengan Dashboard Keuangan & Laporan Bulanan:
+  // omzet ex-pajak - HPP (snapshot checkout, fallback resep x harga beli terakhir).
+  // Tidak di-clamp ke 0 supaya kerugian (HPP > omzet) terlihat jujur.
   const canSeeProfit = canViewFinancialProfit(user.role);
   const menuById = new Map(menus.map((m) => [m.id, m]));
   let totalEstimatedHpp = 0;
+  let totalTax = 0;
   if (canSeeProfit) {
     for (const order of completedOrders) {
+      totalTax += Math.max(0, Number(order.tax_amount) || 0);
       for (const item of order.items) {
-        if (typeof item.unit_hpp === 'number' && Number.isFinite(item.unit_hpp) && item.unit_hpp > 0) {
-          totalEstimatedHpp += item.unit_hpp * item.quantity;
-          continue;
-        }
-        const menu = menuById.get(item.menu_id);
-        if (menu) {
-          const hpp = calculateMenuHpp(menu.selling_price, menu.recipes, inventory);
-          totalEstimatedHpp += hpp.totalHpp * item.quantity;
-        }
+        const unitHpp = resolveOrderItemUnitHpp(item, menuById.get(item.menu_id), inventory);
+        totalEstimatedHpp += unitHpp * (Number(item.quantity) || 0);
       }
     }
   }
-  const estimatedGrossProfit = Math.max(0, totalRevenue - totalEstimatedHpp);
-  const grossMarginPercent = totalRevenue > 0 ? (estimatedGrossProfit / totalRevenue) * 100 : 0;
+  const totalRevenueExTax = Math.max(0, totalRevenue - totalTax);
+  // Sama seperti Dashboard Keuangan: HPP item yang ditanggung jatah karyawan
+  // lewat POS dibebankan sebagai beban jatah, bukan HPP penjualan, agar laba
+  // kotor di semua halaman konsisten.
+  const posLinkedAllowance = canSeeProfit
+    ? summarizePosLinkedAllowanceHpp(
+        employeeAllowances,
+        completedOrders.map((o) => o.order_number)
+      )
+    : { totalHpp: 0 };
+  const totalSalesHpp = Math.max(0, totalEstimatedHpp - posLinkedAllowance.totalHpp);
+  const estimatedGrossProfit = Math.round(totalRevenueExTax - totalSalesHpp);
+  const grossMarginPercent = totalRevenueExTax > 0 ? (estimatedGrossProfit / totalRevenueExTax) * 100 : 0;
 
   const primaryDueSchedule = dueOpnameSchedules[0];
 
@@ -222,11 +242,16 @@ export function DashboardPage({ onNavigate }: DashboardPageProps) {
               <p className="text-xs font-medium text-[#6B7280]">Estimasi Laba Kotor (Owner)</p>
               <TrendingUp className="h-4 w-4 text-[#109A58]" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-[#109A58] tabular-nums">
+            <p
+              data-testid="dashboard-estimated-gross-profit"
+              className={`mt-2 text-2xl font-bold tabular-nums ${
+                estimatedGrossProfit >= 0 ? 'text-[#109A58]' : 'text-[#EF4444]'
+              }`}
+            >
               {formatRupiah(estimatedGrossProfit)}
             </p>
             <p className="mt-1.5 text-xs text-[#6B7280] tabular-nums">
-              Margin {formatPercent(grossMarginPercent)} berbasis resep HPP
+              Margin {formatPercent(grossMarginPercent)} · omzet ex-pajak {formatRupiah(totalRevenueExTax)} − HPP {formatRupiah(totalSalesHpp)}
             </p>
           </div>
         ) : (

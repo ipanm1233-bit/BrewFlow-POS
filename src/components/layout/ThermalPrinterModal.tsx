@@ -29,6 +29,7 @@ import {
 } from '../../services/thermalPrinterService';
 import type { OrderRecord, StoreSettings, ThermalPrinterConnectionType } from '../../types';
 import { PrintableReceipt } from '../common/PrintableReceipt';
+import { PrintTargetPortal } from '../common/PrintTargetPortal';
 import { ModalPortal } from '../common/ModalPortal';
 import { SearchableSelect } from '../common/SearchableSelect';
 
@@ -655,8 +656,8 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
               </div>
             )}
 
-            {/* Hidden print target for browser test print */}
-            <div className="sr-only print:not-sr-only">
+            {/* Hidden print target for browser test print (portaled outside the modal) */}
+            <PrintTargetPortal>
               <PrintableReceipt
                 settings={draftSettings}
                 order={sampleTestOrder}
@@ -664,7 +665,7 @@ export function ThermalPrinterModal({ onClose }: ThermalPrinterModalProps) {
                 cashChange={Math.max(0, 100000 - sampleTotal)}
                 isPrintTarget
               />
-            </div>
+            </PrintTargetPortal>
 
             {/* Footer Buttons */}
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E5E7EB] pt-4">

@@ -14,6 +14,7 @@ import {
   isIsoDateInRange,
   resolvePeriodDateRange,
 } from './excelExport';
+import { calculateFinanceDashboardMetrics } from './financeAnalytics';
 import {
   TEST_CATEGORIES as INITIAL_CATEGORIES,
   TEST_INVENTORY as INITIAL_INVENTORY,
@@ -329,4 +330,166 @@ test('laporan bulanan tidak menghitung petty cash dua kali dan tidak memasukkan 
   // Kas keluar = purchase lunas yang dibayar bulan ini (60.000) + petty cash (40.000).
   // Tempo belum lunas (100.000) tidak dihitung.
   assert.equal(report.metrics.totalCashOutflow, 100_000);
+});
+
+test('laporan bulanan dan Dashboard Keuangan menghasilkan HPP, laba, dan kas yang sama (termasuk jatah POS & petty cash)', () => {
+  const iso = new Date(2026, 10, 15, 10, 0, 0).toISOString();
+  const orderNumber = 'BF-261115-001';
+  const order = {
+    ...INITIAL_ORDERS[0],
+    id: 'ord-consistency-1',
+    order_number: orderNumber,
+    customer_name: 'Walk-in Guest',
+    cashier_name: 'Dimas',
+    subtotal: 56000,
+    discount_amount: 28000, // 1 porsi ditanggung jatah karyawan
+    voucher_code: null,
+    voucher_discount_amount: 0,
+    tax_amount: 2800,
+    total_amount: 30800,
+    payment_method: 'cash' as const,
+    status: 'completed' as const,
+    notes: '[Jatah Karyawan · Dimas]',
+    items: [
+      {
+        id: 'oi-consistency-1',
+        menu_id: INITIAL_MENUS[0].id,
+        menu_name: INITIAL_MENUS[0].name,
+        quantity: 2,
+        unit_price: 28000,
+        unit_hpp: 5000,
+        subtotal: 56000,
+      },
+    ],
+    created_at: iso,
+  };
+  const purchases = [
+    {
+      id: 'po-consistency-paid',
+      expense_category: 'pembelian_bahan_baku' as const,
+      supplier_name: 'Roastery',
+      invoice_number: 'INV-CONS-01',
+      total_cost: 480000,
+      payment_method: 'transfer' as const,
+      payment_term: 'cash_immediate' as const,
+      payment_status: 'paid' as const,
+      paid_at: iso,
+      purchased_by_name: 'Owner',
+      purchase_date: iso,
+      items: [],
+    },
+    {
+      id: 'po-consistency-unpaid',
+      expense_category: 'pembelian_bahan_baku' as const,
+      supplier_name: 'Roastery Tempo',
+      invoice_number: 'INV-CONS-02',
+      total_cost: 100000,
+      payment_method: 'transfer' as const,
+      payment_term: 'tempo' as const,
+      payment_status: 'unpaid' as const,
+      due_date: '2026-11-20',
+      purchased_by_name: 'Owner',
+      purchase_date: iso,
+      items: [],
+    },
+    {
+      // Pembelian otomatis hasil konfirmasi petty cash (tidak boleh dihitung dua kali).
+      id: 'po-consistency-petty',
+      expense_category: 'gas_kebersihan' as const,
+      supplier_name: 'Petty Cash Operasional',
+      invoice_number: 'PC-261115-001',
+      total_cost: 40000,
+      payment_method: 'cash' as const,
+      payment_term: 'cash_immediate' as const,
+      payment_status: 'paid' as const,
+      paid_at: iso,
+      purchased_by_name: 'Kasir',
+      purchase_date: iso,
+      items: [],
+    },
+  ];
+  const financeIncomes = [
+    {
+      id: 'inc-consistency-1',
+      category: 'catering_event' as const,
+      source_name: 'Kantor',
+      reference_number: 'INC-CONS-01',
+      amount: 300000,
+      payment_method: 'transfer' as const,
+      recorded_by_name: 'Owner',
+      income_date: iso,
+    },
+  ];
+  const pettyCashTransactions = [
+    {
+      id: 'pc-consistency-1',
+      reference_number: 'PC-261115-001',
+      entry_type: 'expense' as const,
+      category: 'kebersihan_operasional' as const,
+      title: 'Sapu',
+      amount: 40000,
+      transaction_date: iso,
+      recorded_by_id: 'cashier-1',
+      recorded_by_name: 'Kasir',
+      recorded_by_role: 'cashier' as const,
+    },
+  ];
+  const employeeAllowances = [
+    {
+      id: 'alw-consistency-1',
+      employee_id: 'emp-1',
+      employee_name: 'Dimas',
+      menu_id: INITIAL_MENUS[0].id,
+      menu_name: INITIAL_MENUS[0].name,
+      category_kind: 'drink' as const,
+      quantity: 1,
+      unit_hpp: 5000,
+      total_hpp: 5000,
+      selling_price_value: 28000,
+      notes: `Klaim via POS · Order ${orderNumber}`,
+      recorded_by_name: 'Owner',
+      consumed_at: iso,
+    },
+  ];
+
+  const report = buildMonthlyOwnerReportData({
+    yearMonth: '2026-11',
+    orders: [order],
+    menus: INITIAL_MENUS,
+    inventory: INITIAL_INVENTORY,
+    purchases,
+    financeIncomes,
+    pettyCashTransactions,
+    pettyCashWeeklyBudgets: [],
+    opnameLogs: [],
+    employeeAllowances,
+  });
+  const finance = calculateFinanceDashboardMetrics({
+    orders: [order],
+    purchases,
+    financeIncomes,
+    inventory: INITIAL_INVENTORY,
+    menus: INITIAL_MENUS,
+    employeeAllowances,
+    pettyCashTransactions,
+    periodFilter: { preset: 'custom_month', customMonth: '2026-11' },
+  });
+
+  assert.equal(report.metrics.soldHppCost, finance.salesHppCost);
+  assert.equal(report.metrics.grossProfit, finance.grossSalesProfit);
+  assert.equal(
+    report.metrics.totalOperatingExpensesAll,
+    finance.operatingExpenses + finance.employeeAllowanceHpp
+  );
+  assert.equal(report.metrics.operatingNetProfit, finance.operatingNetProfit);
+  assert.equal(report.metrics.totalCashInflow, finance.totalCashInflow);
+  assert.equal(report.metrics.totalCashOutflow, finance.totalCashOutflow);
+
+  // Angka spesifik: penjualan ex-pajak 28.000, HPP penjualan 5.000, jatah 5.000, petty 40.000, income 300.000.
+  assert.equal(report.metrics.soldHppCost, 5000);
+  assert.equal(report.metrics.grossProfit, 23000);
+  assert.equal(report.metrics.totalOperatingExpensesAll, 45000);
+  assert.equal(report.metrics.operatingNetProfit, 28000 + 300000 - 5000 - 45000);
+  // Kas keluar = pembelian lunas 480.000 + petty 40.000; tempo belum lunas tidak dihitung.
+  assert.equal(report.metrics.totalCashOutflow, 520000);
 });

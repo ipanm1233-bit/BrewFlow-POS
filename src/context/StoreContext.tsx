@@ -284,6 +284,8 @@ import {
   mapPettyCashWeeklyBudgetRow,
   mapRestockRequestRow,
   markOperationalNotificationReadInSupabase,
+  mergeHydratedOrders,
+  mergeHydratedPurchases,
   mergeIncomingCashierShifts,
   mergeIncomingPettyCashTransactions,
   mergeIncomingPettyCashWeeklyBudgets,
@@ -6515,20 +6517,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         if (hydrated.customers) setCustomers(hydrated.customers);
         if (hydrated.orders) {
-          setOrders((prev) => {
-            const remoteOrders = hydrated.orders ?? [];
-            const remoteIds = new Set(remoteOrders.map((o) => o.id));
-            const remoteNumbers = new Set(remoteOrders.map((o) => o.order_number));
-            const unsyncedLocal = prev.filter(
-              (o) =>
-                (o.sync_status === 'pending_sync' || o.sync_status === 'local') &&
-                !remoteIds.has(o.id) &&
-                !remoteNumbers.has(o.order_number)
-            );
-            return unsyncedLocal.length > 0 ? [...unsyncedLocal, ...remoteOrders] : remoteOrders;
-          });
+          setOrders((prev) => mergeHydratedOrders(prev, hydrated.orders ?? []));
         }
-        if (hydrated.purchases) setPurchases(applyPurchaseMeta(hydrated.purchases));
+        if (hydrated.purchases) {
+          setPurchases((prev) =>
+            applyPurchaseMeta(mergeHydratedPurchases(prev, hydrated.purchases ?? []))
+          );
+        }
         if (hydrated.opnameSchedules) setOpnameSchedules(hydrated.opnameSchedules);
         if (hydrated.opnameLogs) setOpnameLogs(hydrated.opnameLogs);
         if (hydrated.settings) {

@@ -6,12 +6,14 @@ import type {
   InventoryItem,
   MenuItem,
   OrderRecord,
+  PettyCashTransaction,
   PurchaseItemRecord,
   PurchaseRecord,
 } from '../types';
 import { getExpenseCategory, getExpenseCategoryLabel } from './expenseCategories';
 import { resolvePurchasePaymentStatus } from './expenseTempo';
-import { calculateMenuHpp } from './posCalculations';
+import { resolvePettyCashApprovalStatus } from './pettyCash';
+import { resolveOrderItemUnitHpp } from './posCalculations';
 import {
   getEffectiveStockQuantity,
   getPurchaseLineNetTotal,
@@ -211,7 +213,10 @@ export interface FinanceDashboardMetrics {
   packagingPurchases: number;
   assetPurchases: number;
   stockAndAssetPurchases: number; // raw + packaging + asset
-  operatingExpenses: number; // gaji, sewa, listrik, promo, perawatan, dll.
+  operatingExpenses: number; // gaji, sewa, listrik, promo, perawatan, dll. + pengeluaran petty cash
+  /** Total pengeluaran petty cash non-ditolak pada periode (semua status konfirmasi). */
+  pettyCashExpenseTotal: number;
+  pettyCashExpenseCount: number;
   totalPurchaseDiscountSaved: number;
   /** Total pembelian (stok + aset + opex) apa pun status bayarnya — dasar Laba Rugi akrual. */
   totalPurchaseAccrual: number;
@@ -434,6 +439,77 @@ export function calculateFinanceGroundedValuation(
   };
 }
 
+/**
+ * Referensi petty cash (nomor referensi transaksi) yang dipakai untuk mendeteksi
+ * `purchases` hasil konfirmasi petty cash. Pembelian itu TIDAK boleh dihitung dua
+ * kali: laporan memakai ringkasan petty cash (sama seperti Laporan Bulanan).
+ */
+export function buildPettyCashReferenceSet(
+  pettyCashTransactions: PettyCashTransaction[]
+): Set<string> {
+  return new Set(
+    pettyCashTransactions
+      .map((tx) => (tx.reference_number ?? '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+}
+
+export function isPettyCashLinkedPurchaseRecord(
+  purchase: Pick<PurchaseRecord, 'invoice_number'>,
+  pettyCashRefSet: Set<string>
+): boolean {
+  const ref = (purchase.invoice_number ?? '').trim().toUpperCase();
+  return Boolean(ref) && pettyCashRefSet.has(ref);
+}
+
+export function summarizePettyCashExpensesForPeriod(
+  pettyCashTransactions: PettyCashTransaction[],
+  filter: FinancePeriodFilter
+): { total: number; count: number } {
+  let total = 0;
+  let count = 0;
+  for (const tx of pettyCashTransactions) {
+    if (tx.entry_type !== 'expense') continue;
+    if (resolvePettyCashApprovalStatus(tx) === 'rejected') continue;
+    if (!isTimestampInFinancePeriod(tx.transaction_date, filter)) continue;
+    total += Math.max(0, Math.round(Number(tx.amount) || 0));
+    count += 1;
+  }
+  return { total, count };
+}
+
+const POS_ALLOWANCE_ORDER_REF_PATTERN = /Order\s+([A-Z0-9-]+)/i;
+
+/**
+ * Klaim jatah karyawan yang dibuat lewat POS menyimpan nomor order di `notes`
+ * (format `Klaim via POS · Order BF-...`). HPP item yang ditanggung jatah sudah
+ * ikut masuk ke HPP order POS, jadi harus dipisahkan agar tidak dihitung dua kali:
+ * - HPP order penjualan = HPP item yang benar-benar dibayar pelanggan
+ * - Beban jatah karyawan = seluruh HPP klaim jatah
+ */
+export function summarizePosLinkedAllowanceHpp(
+  allowances: EmployeeAllowanceLog[],
+  completedOrderNumbers: Iterable<string>
+): { totalHpp: number; hppByOrderNumber: Map<string, number> } {
+  const orderNumberSet = new Set(
+    Array.from(completedOrderNumbers, (num) => String(num).trim().toUpperCase()).filter(Boolean)
+  );
+  let totalHpp = 0;
+  const hppByOrderNumber = new Map<string, number>();
+
+  for (const alw of allowances) {
+    const match = (alw.notes || '').match(POS_ALLOWANCE_ORDER_REF_PATTERN);
+    if (!match) continue;
+    const orderNumber = match[1].trim().toUpperCase();
+    if (!orderNumberSet.has(orderNumber)) continue;
+    const hpp = Math.max(0, Number(alw.total_hpp) || 0);
+    totalHpp += hpp;
+    hppByOrderNumber.set(orderNumber, (hppByOrderNumber.get(orderNumber) ?? 0) + hpp);
+  }
+
+  return { totalHpp, hppByOrderNumber };
+}
+
 export function calculateFinanceDashboardMetrics(params: {
   orders: OrderRecord[];
   purchases: PurchaseRecord[];
@@ -441,10 +517,14 @@ export function calculateFinanceDashboardMetrics(params: {
   inventory: InventoryItem[];
   menus: MenuItem[];
   employeeAllowances?: EmployeeAllowanceLog[];
+  pettyCashTransactions?: PettyCashTransaction[];
   periodFilter?: FinancePeriodFilter;
 }): FinanceDashboardMetrics {
   const filter: FinancePeriodFilter = params.periodFilter ?? { preset: 'month' };
   const allowances = params.employeeAllowances ?? [];
+  const pettyCashTransactions = params.pettyCashTransactions ?? [];
+  const pettyCashRefSet = buildPettyCashReferenceSet(pettyCashTransactions);
+  const pettyCashExpense = summarizePettyCashExpensesForPeriod(pettyCashTransactions, filter);
 
   const cancelledOrderNumbers = new Set(
     params.orders
@@ -456,8 +536,12 @@ export function calculateFinanceDashboardMetrics(params: {
   const completedOrders = params.orders.filter(
     (o) => isOrderRevenueEligible(o) && isTimestampInFinancePeriod(o.created_at, filter)
   );
-  const periodPurchases = params.purchases.filter((p) =>
-    isTimestampInFinancePeriod(p.purchase_date, filter)
+  // Pembelian hasil konfirmasi petty cash dikecualikan dari rekap purchase dan
+  // dihitung lewat ringkasan petty cash (mencegah dobel hitung seperti Laporan Bulanan).
+  const periodPurchases = params.purchases.filter(
+    (p) =>
+      isTimestampInFinancePeriod(p.purchase_date, filter) &&
+      !isPettyCashLinkedPurchaseRecord(p, pettyCashRefSet)
   );
   const periodIncomes = params.financeIncomes.filter((inc) => {
     if (!isTimestampInFinancePeriod(inc.income_date, filter)) return false;
@@ -469,14 +553,8 @@ export function calculateFinanceDashboardMetrics(params: {
     isTimestampInFinancePeriod(a.consumed_at, filter)
   );
 
-  // Build menu HPP lookup map (fallback when order item lacks unit_hpp snapshot)
-  const menuHppMap = new Map<string, number>();
-  for (const menu of params.menus) {
-    menuHppMap.set(
-      menu.id,
-      calculateMenuHpp(menu.selling_price, menu.recipes, params.inventory).totalHpp
-    );
-  }
+  // Menu lookup untuk fallback HPP item yang tidak punya snapshot `unit_hpp` valid.
+  const menuById = new Map(params.menus.map((menu) => [menu.id, menu]));
 
   const completedOrderNumbers = new Set(completedOrders.map((o) => o.order_number));
 
@@ -508,24 +586,21 @@ export function calculateFinanceDashboardMetrics(params: {
     incomeByPaymentMethod[methodLabel] = (incomeByPaymentMethod[methodLabel] ?? 0) + totalAmt;
 
     for (const item of order.items) {
-      const unitHpp =
-        typeof item.unit_hpp === 'number' && Number.isFinite(item.unit_hpp)
-          ? item.unit_hpp
-          : menuHppMap.get(item.menu_id) ?? 0;
+      const unitHpp = resolveOrderItemUnitHpp(
+        item,
+        menuById.get(item.menu_id),
+        params.inventory
+      );
       salesHppCost += unitHpp * (Number(item.quantity) || 0);
     }
   }
 
   // Prevent double-counting HPP when a POS employee allowance claim is also recorded as an Order
-  let posLinkedAllowanceHpp = 0;
-  for (const alw of periodAllowances) {
-    const notesStr = alw.notes || '';
-    const match = notesStr.match(/Order\s+([A-Z0-9-]+)/i);
-    if (match && completedOrderNumbers.has(match[1])) {
-      posLinkedAllowanceHpp += Math.max(0, Number(alw.total_hpp) || 0);
-    }
-  }
-  salesHppCost = Math.max(0, salesHppCost - posLinkedAllowanceHpp);
+  const posLinkedAllowance = summarizePosLinkedAllowanceHpp(
+    periodAllowances,
+    completedOrderNumbers
+  );
+  salesHppCost = Math.max(0, salesHppCost - posLinkedAllowance.totalHpp);
 
   let manualOperatingIncome = 0;
   let manualCapitalIncome = 0;
@@ -604,16 +679,20 @@ export function calculateFinanceDashboardMetrics(params: {
   }
 
   const stockAndAssetPurchases = rawMaterialPurchases + packagingPurchases + assetPurchases;
+  // Pengeluaran petty cash kasir (semua status kecuali ditolak) adalah beban operasional
+  // dan kas keluar, sama seperti perlakuan di Laporan Bulanan.
+  operatingExpenses += pettyCashExpense.total;
   // Arus kas memakai tanggal pembayaran (`paid_at`), bukan tanggal nota. Dengan begitu:
   // - pembelian tempo yang dibayar bulan berikutnya masuk kas pada bulan pembayaran;
   // - pembelian tempo yang belum dibayar tidak mengurangi kas sama sekali.
   // Data lama tanpa `paid_at` memakai `purchase_date` sebagai fallback.
   for (const p of params.purchases) {
+    if (isPettyCashLinkedPurchaseRecord(p, pettyCashRefSet)) continue;
     if (resolvePurchasePaymentStatus(p) !== 'paid') continue;
     if (!isTimestampInFinancePeriod(p.paid_at || p.purchase_date, filter)) continue;
     totalCashOutflowFromPaidPurchases += Math.max(0, Number(p.total_cost) || 0);
   }
-  const totalCashOutflow = totalCashOutflowFromPaidPurchases;
+  const totalCashOutflow = totalCashOutflowFromPaidPurchases + pettyCashExpense.total;
 
   const employeeAllowanceHpp = Math.round(
     periodAllowances.reduce((acc, a) => acc + Math.max(0, Number(a.total_hpp) || 0), 0)
@@ -657,6 +736,8 @@ export function calculateFinanceDashboardMetrics(params: {
     assetPurchases: Math.round(assetPurchases),
     stockAndAssetPurchases: Math.round(stockAndAssetPurchases),
     operatingExpenses: Math.round(operatingExpenses),
+    pettyCashExpenseTotal: Math.round(pettyCashExpense.total),
+    pettyCashExpenseCount: pettyCashExpense.count,
     totalPurchaseDiscountSaved: Math.round(totalPurchaseDiscountSaved),
     totalPurchaseAccrual: Math.round(stockAndAssetPurchases + operatingExpenses),
     unpaidPurchaseTotal: Math.round(unpaidPurchaseTotal),

@@ -34,6 +34,7 @@ import {
 } from './expenseTempo';
 import { summarizeMonthlyEmployeeAllowances } from './employeeAllowance';
 import {
+  buildPettyCashReferenceSet,
   calculateFinanceDashboardMetrics,
   calculateFinanceGroundedValuation,
   computeSafeInventoryItemValuation,
@@ -41,7 +42,9 @@ import {
   getFinanceIncomeCategoryLabel,
   isOrderCancelled,
   isOrderRevenueEligible,
+  isPettyCashLinkedPurchaseRecord,
   normalizeOrderStatus,
+  summarizePosLinkedAllowanceHpp,
 } from './financeAnalytics';
 import {
   calculateMonthlyPettyCashSummary,
@@ -49,7 +52,7 @@ import {
   type MonthlyPettyCashWeekSlice,
   type PettyCashCategorySummary,
 } from './pettyCash';
-import { calculateMenuHpp } from './posCalculations';
+import { calculateMenuHpp, resolveOrderItemUnitHpp } from './posCalculations';
 
 export type ExportPeriodPreset =
   | 'today'
@@ -769,6 +772,7 @@ export function buildFinanceExcelData(params: {
   inventory: InventoryItem[];
   menus: MenuItem[];
   employeeAllowances?: EmployeeAllowanceLog[];
+  pettyCashTransactions?: PettyCashTransaction[];
   startDate: string;
   endDate: string;
   categoryFilter?: ExpenseCategoryId | 'all';
@@ -781,34 +785,53 @@ export function buildFinanceExcelData(params: {
     inventory,
     menus,
     employeeAllowances = [],
+    pettyCashTransactions = [],
     startDate,
     endDate,
     categoryFilter = 'all',
     shopName,
   } = params;
 
-  const filteredOrders = orders.filter(
-    (o) => isOrderRevenueEligible(o) && isIsoDateInRange(o.created_at, startDate, endDate)
+  // Semua order dalam rentang (termasuk batal) dipakai untuk mendeteksi referensi
+  // pemasukan manual yang menempel ke order batal, sama seperti Dashboard Keuangan.
+  const rangeOrders = orders.filter((o) => isIsoDateInRange(o.created_at, startDate, endDate));
+  const filteredOrders = rangeOrders.filter((o) => isOrderRevenueEligible(o));
+  const cancelledOrderNumbers = new Set(
+    rangeOrders
+      .filter((o) => isOrderCancelled(o))
+      .map((o) => o.order_number.trim().toUpperCase())
+      .filter(Boolean)
   );
-  const filteredIncomes = financeIncomes.filter((inc) =>
-    isIsoDateInRange(inc.income_date, startDate, endDate)
-  );
-  const filteredPurchases = purchases.filter((p) => {
-    if (!isIsoDateInRange(p.purchase_date, startDate, endDate)) return false;
-    if (categoryFilter !== 'all' && p.expense_category !== categoryFilter) return false;
+  const filteredIncomes = financeIncomes.filter((inc) => {
+    if (!isIsoDateInRange(inc.income_date, startDate, endDate)) return false;
+    const refKey = (inc.reference_number ?? '').trim().toUpperCase();
+    if (refKey && cancelledOrderNumbers.has(refKey)) return false;
     return true;
   });
+  const pettyCashRefSet = buildPettyCashReferenceSet(pettyCashTransactions);
+  // Pembelian hasil konfirmasi petty cash tidak dimasukkan ke rekap pembelian
+  // (dihitung lewat ringkasan petty cash agar tidak dobel).
+  const rangePurchases = purchases.filter(
+    (p) =>
+      isIsoDateInRange(p.purchase_date, startDate, endDate) &&
+      !isPettyCashLinkedPurchaseRecord(p, pettyCashRefSet)
+  );
+  // Metrik keuangan TIDAK boleh terpengaruh filter kategori tampilan riwayat.
+  const filteredPurchases = rangePurchases.filter(
+    (p) => categoryFilter === 'all' || p.expense_category === categoryFilter
+  );
   const filteredAllowances = employeeAllowances.filter((a) =>
     isIsoDateInRange(a.consumed_at, startDate, endDate)
   );
 
   const metrics = calculateFinanceDashboardMetrics({
-    orders: filteredOrders,
-    purchases: filteredPurchases,
+    orders: rangeOrders,
+    purchases: rangePurchases,
     financeIncomes: filteredIncomes,
     inventory,
     menus,
     employeeAllowances: filteredAllowances,
+    pettyCashTransactions,
     periodFilter: { preset: 'all' },
   });
 
@@ -830,7 +853,16 @@ export function buildFinanceExcelData(params: {
     { Bagian: 'PENGELUARAN', Keterangan: 'Pembelian Bahan Baku (Rp)', Nilai: metrics.rawMaterialPurchases },
     { Bagian: 'PENGELUARAN', Keterangan: 'Pembelian Kemasan & Perlengkapan (Rp)', Nilai: metrics.packagingPurchases },
     { Bagian: 'PENGELUARAN', Keterangan: 'Pembelian Asset (Rp)', Nilai: metrics.assetPurchases },
-    { Bagian: 'PENGELUARAN', Keterangan: 'Biaya Operasional (Gaji, Sewa, Utilitas, dll.) (Rp)', Nilai: metrics.operatingExpenses },
+    {
+      Bagian: 'PENGELUARAN',
+      Keterangan: 'Biaya Operasional (Gaji, Sewa, Utilitas, dll.) (Rp)',
+      Nilai: Math.max(0, metrics.operatingExpenses - metrics.pettyCashExpenseTotal),
+    },
+    {
+      Bagian: 'PENGELUARAN',
+      Keterangan: 'Pengeluaran Petty Cash Kasir (Rp)',
+      Nilai: metrics.pettyCashExpenseTotal,
+    },
     { Bagian: 'PENGELUARAN', Keterangan: 'Penghematan Diskon & Voucher Pembelian (Rp)', Nilai: metrics.totalPurchaseDiscountSaved },
     { Bagian: 'PENGELUARAN', Keterangan: 'Tagihan Tempo Belum Lunas (Rp)', Nilai: calculateTempoPayablesSummary(filteredPurchases).unpaidTotal },
     { Bagian: 'PENGELUARAN', Keterangan: 'TOTAL KAS KELUAR (Rp)', Nilai: metrics.totalCashOutflow },
@@ -1113,21 +1145,23 @@ export function buildMonthlyOwnerReportData(params: {
   // Pembelian yang berasal dari konfirmasi Petty Cash dibuat otomatis sebagai purchase
   // dengan nomor nota = reference_number petty cash. Catatan itu sudah dihitung lewat
   // ringkasan Petty Cash, jadi harus dikeluarkan dari rekap purchase agar tidak dobel.
-  const pettyCashRefSet = new Set(
-    pettyCashTransactions
-      .map((tx) => (tx.reference_number ?? '').trim().toUpperCase())
-      .filter(Boolean)
-  );
-  const isPettyCashLinkedPurchase = (po: PurchaseRecord): boolean => {
-    const ref = (po.invoice_number ?? '').trim().toUpperCase();
-    return Boolean(ref) && pettyCashRefSet.has(ref);
-  };
+  const pettyCashRefSet = buildPettyCashReferenceSet(pettyCashTransactions);
+  const isPettyCashLinkedPurchase = (po: PurchaseRecord): boolean =>
+    isPettyCashLinkedPurchaseRecord(po, pettyCashRefSet);
 
   const monthOrders = orders.filter((o) => isIsoDateInRange(o.created_at, startDate, endDate));
   const completedOrders = monthOrders.filter((o) => isOrderRevenueEligible(o));
   const cancelledOrders = monthOrders.filter((o) => isOrderCancelled(o));
 
   const menuById = new Map(menus.map((m) => [m.id, m]));
+  // Employee Meal & Drink Allowances in month (dihitung lebih awal agar HPP item
+  // yang ditanggung jatah pada order POS bisa dipisahkan dari HPP penjualan).
+  const allowanceSummary = summarizeMonthlyEmployeeAllowances(employeeAllowances, yearMonth);
+  const posLinkedAllowance = summarizePosLinkedAllowanceHpp(
+    allowanceSummary.filteredLogs,
+    completedOrders.map((o) => o.order_number)
+  );
+
   let grossSales = 0;
   let memberDiscounts = 0;
   let voucherDiscounts = 0;
@@ -1155,19 +1189,17 @@ export function buildMonthlyOwnerReportData(params: {
 
     let orderHpp = 0;
     for (const item of order.items) {
-      if (typeof item.unit_hpp === 'number' && Number.isFinite(item.unit_hpp) && item.unit_hpp > 0) {
-        orderHpp += item.unit_hpp * item.quantity;
-      } else {
-        const foundMenu = menuById.get(item.menu_id);
-        if (foundMenu) {
-          orderHpp +=
-            calculateMenuHpp(foundMenu.selling_price, foundMenu.recipes, inventory).totalHpp *
-            item.quantity;
-        }
-      }
+      orderHpp +=
+        resolveOrderItemUnitHpp(item, menuById.get(item.menu_id), inventory) *
+        (Number(item.quantity) || 0);
     }
     orderHpp = Math.round(orderHpp);
-    soldHppCost += orderHpp;
+    // HPP yang ditanggung jatah karyawan dibebankan lewat employeeAllowanceHppCost,
+    // bukan sebagai HPP penjualan (mencegah dobel hitung seperti Dashboard Keuangan).
+    const linkedAllowanceHpp =
+      posLinkedAllowance.hppByOrderNumber.get(order.order_number.trim().toUpperCase()) ?? 0;
+    const salesOrderHpp = Math.max(0, orderHpp - linkedAllowanceHpp);
+    soldHppCost += salesOrderHpp;
 
     salesRows.push({
       'Tanggal & Jam': formatDateTimeId(order.created_at),
@@ -1179,15 +1211,23 @@ export function buildMonthlyOwnerReportData(params: {
       'Total Diskon (Rp)': order.discount_amount,
       'Pajak (Rp)': order.tax_amount,
       'Total Netto (Rp)': order.total_amount,
-      'Estimasi HPP (Rp)': orderHpp,
-      'Laba Kotor (Rp)': order.total_amount - order.tax_amount - orderHpp,
+      'Estimasi HPP (Rp)': salesOrderHpp,
+      'Laba Kotor (Rp)': Math.max(0, order.total_amount - order.tax_amount) - salesOrderHpp,
     });
   }
 
-  // Non-sales incomes in month
-  const monthIncomes = financeIncomes.filter((inc) =>
-    isIsoDateInRange(inc.income_date, startDate, endDate)
+  // Non-sales incomes in month (referensi yang menempel ke order batal diabaikan)
+  const cancelledOrderNumbers = new Set(
+    cancelledOrders
+      .map((o) => o.order_number.trim().toUpperCase())
+      .filter(Boolean)
   );
+  const monthIncomes = financeIncomes.filter((inc) => {
+    if (!isIsoDateInRange(inc.income_date, startDate, endDate)) return false;
+    const refKey = (inc.reference_number ?? '').trim().toUpperCase();
+    if (refKey && cancelledOrderNumbers.has(refKey)) return false;
+    return true;
+  });
   let nonSalesOperatingIncome = 0;
   let capitalInjectionIncome = 0;
   for (const inc of monthIncomes) {
@@ -1348,8 +1388,7 @@ export function buildMonthlyOwnerReportData(params: {
     defaultWeeklyBudget: defaultWeeklyPettyCashBudget,
   });
 
-  // Employee Meal & Drink Allowances in month
-  const allowanceSummary = summarizeMonthlyEmployeeAllowances(employeeAllowances, yearMonth);
+  // Employee Meal & Drink Allowances in month (allowanceSummary sudah dihitung di atas)
   const allowanceRows: Array<Record<string, string | number>> = allowanceSummary.filteredLogs.map(
     (log) => ({
       'Tanggal & Jam': formatDateTimeId(log.consumed_at),

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { ModalPortal } from '../common/ModalPortal';
+import { PrintTargetPortal } from '../common/PrintTargetPortal';
 import { PrintableShiftReportReceipt } from './PrintableShiftReportReceipt';
 import { printShiftReportReceipt } from '../../services/thermalPrinterService';
 import type {
@@ -495,9 +496,16 @@ export function EndShiftModal({
               <PrintableShiftReportReceipt
                 settings={settings}
                 shift={closedShift}
-                isPrintTarget={true}
               />
             </div>
+
+            <PrintTargetPortal>
+              <PrintableShiftReportReceipt
+                settings={settings}
+                shift={closedShift}
+                isPrintTarget={true}
+              />
+            </PrintTargetPortal>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E7EB] bg-[#FFFFFF] px-5 py-3.5">
               <button
@@ -1040,9 +1048,16 @@ export function ShiftHistoryModal({
                   <PrintableShiftReportReceipt
                     settings={settings}
                     shift={selectedShift}
-                    isPrintTarget={true}
                   />
                 </div>
+
+                <PrintTargetPortal>
+                  <PrintableShiftReportReceipt
+                    settings={settings}
+                    shift={selectedShift}
+                    isPrintTarget={true}
+                  />
+                </PrintTargetPortal>
               </div>
             ) : closedShifts.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 text-center">

@@ -15,6 +15,7 @@ import {
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { ModuleRefreshButton } from '../components/common/ModuleRefreshButton';
 import { PrintableReceipt } from '../components/common/PrintableReceipt';
+import { PrintTargetPortal } from '../components/common/PrintTargetPortal';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../context/StoreContext';
 import { printOrderReceipt } from '../services/thermalPrinterService';
@@ -774,9 +775,19 @@ export function SettingsPage() {
                   cashReceived={100000}
                   cashChange={Math.max(0, 100000 - sampleTotal)}
                   pointsEarned={Math.floor(sampleTotal / 10000)}
-                  isPrintTarget
                 />
               </div>
+
+              <PrintTargetPortal>
+                <PrintableReceipt
+                  settings={draftPreviewSettings}
+                  order={samplePreviewOrder}
+                  cashReceived={100000}
+                  cashChange={Math.max(0, 100000 - sampleTotal)}
+                  pointsEarned={Math.floor(sampleTotal / 10000)}
+                  isPrintTarget
+                />
+              </PrintTargetPortal>
             </div>
           </div>
         </div>

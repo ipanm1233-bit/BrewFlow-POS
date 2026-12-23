@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { PrintableReceipt } from '../common/PrintableReceipt';
+import { PrintTargetPortal } from '../common/PrintTargetPortal';
 import { ModalPortal } from '../common/ModalPortal';
 import type { CreateOrderResult } from '../../context/StoreContext';
 import { printOrderReceipt } from '../../services/thermalPrinterService';
@@ -326,23 +327,18 @@ export function PaymentModal({
                 </div>
               )}
 
-              {/* Hidden or Expanded Printable Receipt Target */}
-              <div
-                className={
-                  showReceiptPreview
-                    ? 'mt-4 max-h-72 overflow-y-auto rounded-xl bg-[#F4F6F5] p-3'
-                    : 'sr-only print:not-sr-only'
-                }
-              >
-                <PrintableReceipt
-                  settings={settings}
-                  order={completedResult.order}
-                  cashReceived={confirmedCashReceived}
-                  cashChange={confirmedCashChange}
-                  pointsEarned={completedResult.pointsEarned}
-                  isPrintTarget
-                />
-              </div>
+              {/* Visible receipt preview (print target lives in PrintTargetPortal below) */}
+              {showReceiptPreview && (
+                <div className="mt-4 max-h-72 overflow-y-auto rounded-xl bg-[#F4F6F5] p-3">
+                  <PrintableReceipt
+                    settings={settings}
+                    order={completedResult.order}
+                    cashReceived={confirmedCashReceived}
+                    cashChange={confirmedCashChange}
+                    pointsEarned={completedResult.pointsEarned}
+                  />
+                </div>
+              )}
 
               <div className="mt-4 flex items-center justify-center">
                 <button
@@ -354,6 +350,18 @@ export function PaymentModal({
                 </button>
               </div>
             </div>
+
+            {/* Print-only receipt portaled to document.body so modal overflow/backdrop-filter never clips it */}
+            <PrintTargetPortal>
+              <PrintableReceipt
+                settings={settings}
+                order={completedResult.order}
+                cashReceived={confirmedCashReceived}
+                cashChange={confirmedCashChange}
+                pointsEarned={completedResult.pointsEarned}
+                isPrintTarget
+              />
+            </PrintTargetPortal>
 
             {/* Pinned Post-Payment Action Footer */}
             <div className="flex shrink-0 items-center gap-2.5 border-t border-[#E5E7EB] bg-[#FFFFFF] px-5 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4">
