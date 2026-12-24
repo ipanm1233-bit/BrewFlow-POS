@@ -10,7 +10,6 @@ import type {
   OrderRecord,
   OrderStatus,
   PettyCashTransaction,
-  PettyCashWeeklyBudget,
   PurchaseRecord,
   StockOpnameLog,
 } from '../types';
@@ -49,6 +48,7 @@ import {
 import {
   calculateMonthlyPettyCashSummary,
   getPettyCashCategoryLabel,
+  isShiftOpeningPettyCashTransaction,
   type MonthlyPettyCashWeekSlice,
   type PettyCashCategorySummary,
 } from './pettyCash';
@@ -1057,9 +1057,10 @@ export interface MonthlyOwnerReportMetrics {
   unpaidExpenseCount: number;
   totalMarketplaceDiscounts: number;
   totalShippingAndFees: number;
-  // Petty Cash (Kas Kecil yang ditentukan Kasir)
-  pettyCashAllocatedBudget: number;
+  // Petty Cash (saldo berjalan: top-up + modal awal shift − pengeluaran)
+  pettyCashOpeningBalance: number;
   pettyCashTopUp: number;
+  pettyCashShiftOpening: number;
   pettyCashExpenseTotal: number;
   pettyCashExpenseCount: number;
   pettyCashRemainingBalance: number;
@@ -1120,8 +1121,6 @@ export function buildMonthlyOwnerReportData(params: {
   purchases: PurchaseRecord[];
   financeIncomes?: FinanceIncomeRecord[];
   pettyCashTransactions?: PettyCashTransaction[];
-  pettyCashWeeklyBudgets?: PettyCashWeeklyBudget[];
-  defaultWeeklyPettyCashBudget?: number;
   opnameLogs: StockOpnameLog[];
   employeeAllowances: EmployeeAllowanceLog[];
   shopName?: string;
@@ -1134,8 +1133,6 @@ export function buildMonthlyOwnerReportData(params: {
     purchases,
     financeIncomes = [],
     pettyCashTransactions = [],
-    pettyCashWeeklyBudgets = [],
-    defaultWeeklyPettyCashBudget,
     opnameLogs,
     employeeAllowances,
     shopName,
@@ -1384,8 +1381,6 @@ export function buildMonthlyOwnerReportData(params: {
   const pettyCashSummary = calculateMonthlyPettyCashSummary({
     yearMonth,
     transactions: pettyCashTransactions,
-    weeklyBudgets: pettyCashWeeklyBudgets,
-    defaultWeeklyBudget: defaultWeeklyPettyCashBudget,
   });
 
   // Employee Meal & Drink Allowances in month (allowanceSummary sudah dihitung di atas)
@@ -1514,8 +1509,9 @@ export function buildMonthlyOwnerReportData(params: {
     unpaidExpenseCount: tempoSummary.unpaidCount,
     totalMarketplaceDiscounts,
     totalShippingAndFees,
-    pettyCashAllocatedBudget: pettyCashSummary.totalAllocatedBudget,
+    pettyCashOpeningBalance: pettyCashSummary.openingBalance,
     pettyCashTopUp: pettyCashSummary.totalTopUp,
+    pettyCashShiftOpening: pettyCashSummary.shiftOpeningTotal,
     pettyCashExpenseTotal: pettyCashSummary.totalExpense,
     pettyCashExpenseCount: pettyCashSummary.expenseCount,
     pettyCashRemainingBalance: pettyCashSummary.remainingBalance,
@@ -1564,11 +1560,12 @@ export function buildMonthlyOwnerReportData(params: {
       Keterangan: `  • ${item.label} (${item.count}x) (Rp)`,
       Nilai: item.total,
     })),
-    { Bagian: 'PETTY CASH', Keterangan: 'Total Alokasi Petty Cash Bulanan (Rp)', Nilai: pettyCashSummary.totalAllocatedBudget },
-    { Bagian: 'PETTY CASH', Keterangan: 'Total Top-Up Petty Cash (Rp)', Nilai: pettyCashSummary.totalTopUp },
+    { Bagian: 'PETTY CASH', Keterangan: 'Saldo Awal / Saldo Berjalan Sebelum Bulan Ini (Rp)', Nilai: pettyCashSummary.openingBalance },
+    { Bagian: 'PETTY CASH', Keterangan: 'Total Penambahan Saldo / Top-Up Termasuk Modal Awal Shift (Rp)', Nilai: pettyCashSummary.totalTopUp },
+    { Bagian: 'PETTY CASH', Keterangan: '  Termasuk Modal Awal Buka Shift (Rp)', Nilai: pettyCashSummary.shiftOpeningTotal },
     { Bagian: 'PETTY CASH', Keterangan: 'Total Penggunaan Petty Cash Bulanan (Rp)', Nilai: pettyCashSummary.totalExpense },
     { Bagian: 'PETTY CASH', Keterangan: 'Jumlah Transaksi Pengeluaran Petty Cash', Nilai: pettyCashSummary.expenseCount },
-    { Bagian: 'PETTY CASH', Keterangan: 'Sisa Saldo Petty Cash Bulanan (Rp)', Nilai: pettyCashSummary.remainingBalance },
+    { Bagian: 'PETTY CASH', Keterangan: 'Sisa Saldo Berjalan Petty Cash (Rp)', Nilai: pettyCashSummary.remainingBalance },
     { Bagian: 'JATAH KARYAWAN', Keterangan: 'Jumlah Klaim Jatah Makan & Minum', Nilai: allowanceSummary.totalClaims },
     { Bagian: 'JATAH KARYAWAN', Keterangan: 'Total Beban HPP Jatah Karyawan (Rp)', Nilai: allowanceSummary.totalHppCost },
     { Bagian: 'LABA BERSIH STORE', Keterangan: 'Total Seluruh Beban Operasional (Ops + Petty Cash + Jatah HPP) (Rp)', Nilai: totalOperatingExpensesAll },
@@ -1640,25 +1637,37 @@ export function buildMonthlyOwnerReportData(params: {
       Bagian: `Rekap Minggu ${wk.weekNumber}`,
       'Tanggal / Periode': wk.periodLabel,
       'No. Ref': '-',
-      Jenis: 'Rekap Mingguan',
-      Kategori: `Ditentukan oleh: ${wk.budgetSetByName}`,
-      'Deskripsi / Keperluan': `Alokasi Rp ${wk.allocatedBudget.toLocaleString('id-ID')} · Top-Up Rp ${wk.totalTopUp.toLocaleString('id-ID')} · Sisa Rp ${wk.remainingBalance.toLocaleString('id-ID')}`,
+      Jenis: 'Rekap Mingguan (Saldo Berjalan)',
+      Kategori: '-',
+      'Deskripsi / Keperluan': `Saldo Awal Rp ${wk.openingBalance.toLocaleString('id-ID')} · Penambahan Rp ${wk.totalTopUp.toLocaleString('id-ID')} (Modal Awal Shift Rp ${wk.shiftOpeningTotal.toLocaleString('id-ID')}) · Sisa Rp ${wk.remainingBalance.toLocaleString('id-ID')}`,
       'Nominal (Rp)': wk.totalExpense,
-      'Kasir / Pencatat': wk.budgetSetByName,
-      Catatan: `${wk.expenseCount} pengeluaran (${wk.usagePercent}% terpakai)`,
+      'Kasir / Pencatat': '-',
+      Catatan: `${wk.expenseCount} pengeluaran (${wk.usagePercent}% dari dana tersedia)`,
     })),
-    ...pettyCashSummary.transactions.map((tx) => ({
-      Bagian: 'Detail Transaksi',
-      'Tanggal / Periode': formatDateTimeId(tx.transaction_date),
-      'No. Ref': tx.reference_number,
-      Jenis: tx.entry_type === 'topup' ? 'Top-Up / Isi Ulang' : 'Pengeluaran Petty Cash',
-      Kategori:
-        tx.entry_type === 'topup' ? 'Isi Ulang Kas Kecil' : getPettyCashCategoryLabel(tx.category),
-      'Deskripsi / Keperluan': tx.recipient ? `${tx.title} (${tx.recipient})` : tx.title,
-      'Nominal (Rp)': tx.amount,
-      'Kasir / Pencatat': tx.recorded_by_name,
-      Catatan: tx.notes || tx.receipt_note || '-',
-    })),
+    ...pettyCashSummary.transactions.map((tx) => {
+      const isShiftOpening = isShiftOpeningPettyCashTransaction(tx);
+      return {
+        Bagian: 'Detail Transaksi',
+        'Tanggal / Periode': formatDateTimeId(tx.transaction_date),
+        'No. Ref': tx.reference_number,
+        Jenis:
+          tx.entry_type === 'topup'
+            ? isShiftOpening
+              ? 'Modal Awal Shift'
+              : 'Top-Up / Isi Ulang'
+            : 'Pengeluaran Petty Cash',
+        Kategori:
+          tx.entry_type === 'topup'
+            ? isShiftOpening
+              ? 'Modal Awal Buka Shift'
+              : 'Isi Ulang Kas Kecil'
+            : getPettyCashCategoryLabel(tx.category),
+        'Deskripsi / Keperluan': tx.recipient ? `${tx.title} (${tx.recipient})` : tx.title,
+        'Nominal (Rp)': tx.amount,
+        'Kasir / Pencatat': tx.recorded_by_name,
+        Catatan: tx.notes || tx.receipt_note || '-',
+      };
+    }),
   ];
 
   const payload: ExcelExportPayload = {

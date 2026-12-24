@@ -6,7 +6,6 @@ import type {
   OrderItemRecord,
   OrderRecord,
   PettyCashTransaction,
-  PettyCashWeeklyBudget,
   PurchaseItemRecord,
   PurchaseRecord,
   StockOpnameDetailItem,
@@ -18,7 +17,6 @@ import {
   mapFinanceIncomeRow,
   mapOrderRow,
   mapPettyCashTransactionRow,
-  mapPettyCashWeeklyBudgetRow,
   mapStockOpnameDetailRow,
   mapStockOpnameLogRow,
 } from './supabaseHydrationService';
@@ -35,7 +33,6 @@ export interface FinanceReportRangeData {
   purchases: PurchaseRecord[];
   financeIncomes: FinanceIncomeRecord[];
   pettyCashTransactions: PettyCashTransaction[];
-  pettyCashWeeklyBudgets: PettyCashWeeklyBudget[];
   employeeAllowances: EmployeeAllowanceLog[];
   opnameLogs: StockOpnameLog[];
 }
@@ -87,15 +84,6 @@ function localDateBounds(startDate: string, endDate: string): { startIso: string
   const start = new Date(`${startDate}T00:00:00`);
   const end = new Date(`${endDate}T23:59:59.999`);
   return { startIso: start.toISOString(), endIso: end.toISOString() };
-}
-
-function shiftYmd(ymd: string, days: number): string {
-  const d = new Date(`${ymd}T00:00:00`);
-  d.setDate(d.getDate() + days);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
 }
 
 /**
@@ -231,25 +219,16 @@ export async function fetchFinanceReportRange(params: {
         .order('income_date', { ascending: true })
         .order('id', { ascending: true })
     );
+    // Ambil semua transaksi petty cash sampai akhir periode (tanpa batas bawah)
+    // agar saldo berjalan sebelum periode terhitung dari top-up/modal awal shift
+    // dan pengeluaran sebelumnya. Volume petty cash kecil sehingga aman.
     const pettyCashRes = await fetchAllPages<Record<string, unknown>>(() =>
       client
         .from('petty_cash_transactions')
         .select('*')
-        .gte('transaction_date', startIso)
         .lte('transaction_date', endIso)
         .order('transaction_date', { ascending: true })
         .order('id', { ascending: true })
-    );
-
-    // Anggaran minimal mencakup minggu yang menyeberang dari bulan sebelumnya
-    // (minggu pertama bisa mulai hingga 6 hari sebelum tanggal 1).
-    const budgetsRes = await fetchAllPages<Record<string, unknown>>(() =>
-      client
-        .from('petty_cash_weekly_budgets')
-        .select('*')
-        .gte('week_start', shiftYmd(params.startDate, -7))
-        .lte('week_start', params.endDate)
-        .order('week_start', { ascending: true })
     );
 
     const allowancesRes = await fetchAllPages<Record<string, unknown>>(() =>
@@ -321,9 +300,6 @@ export async function fetchFinanceReportRange(params: {
         pettyCashTransactions: pettyCashRes.error
           ? []
           : pettyCashRes.rows.map(mapPettyCashTransactionRow),
-        pettyCashWeeklyBudgets: budgetsRes.error
-          ? []
-          : budgetsRes.rows.map(mapPettyCashWeeklyBudgetRow),
         employeeAllowances: allowancesRes.error
           ? []
           : allowancesRes.rows.map(mapEmployeeAllowanceLogRow),

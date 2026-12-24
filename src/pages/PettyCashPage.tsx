@@ -15,7 +15,6 @@ import {
   Plus,
   Printer,
   Search,
-  Settings2,
   Trash2,
   UserCheck,
   X,
@@ -41,6 +40,7 @@ import {
   calculateWeeklyPettyCashReport,
   getMondayOfWeek,
   getPettyCashCategoryLabel,
+  isShiftOpeningPettyCashTransaction,
   resolvePettyCashApprovalStatus,
   shiftWeekStart,
 } from '../utils/pettyCash';
@@ -58,9 +58,6 @@ export function PettyCashPage() {
   const { user } = useAuth();
   const {
     pettyCashTransactions,
-    pettyCashWeeklyBudgets,
-    defaultWeeklyPettyCashBudget,
-    setWeeklyPettyCashBudget,
     addPettyCashTransaction,
     deletePettyCashTransaction,
     settings,
@@ -69,16 +66,14 @@ export function PettyCashPage() {
   const currentWeekMonday = useMemo(() => getMondayOfWeek(new Date()), []);
   const [selectedWeekStart, setSelectedWeekStart] = useState<string>(currentWeekMonday);
 
-  // Weekly report calculation
+  // Weekly report calculation (saldo berjalan: top-up + modal awal shift − pengeluaran)
   const weeklyReport = useMemo(
     () =>
       calculateWeeklyPettyCashReport({
         weekStart: selectedWeekStart,
         transactions: pettyCashTransactions,
-        weeklyBudgets: pettyCashWeeklyBudgets,
-        defaultWeeklyBudget: defaultWeeklyPettyCashBudget,
       }),
-    [selectedWeekStart, pettyCashTransactions, pettyCashWeeklyBudgets, defaultWeeklyPettyCashBudget]
+    [selectedWeekStart, pettyCashTransactions]
   );
 
   // Filters for transaction ledger
@@ -89,11 +84,6 @@ export function PettyCashPage() {
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
 
   // Modals & forms
-  const [budgetModalOpen, setBudgetModalOpen] = useState(false);
-  const [budgetAmountInput, setBudgetAmountInput] = useState('');
-  const [openingBalanceInput, setOpeningBalanceInput] = useState('');
-  const [budgetNotesInput, setBudgetNotesInput] = useState('');
-
   const [txModalType, setTxModalType] = useState<PettyCashEntryType | null>(null);
   const [txCategory, setTxCategory] = useState<PettyCashCategoryId>('es_batu_air');
   const [txTitle, setTxTitle] = useState('');
@@ -136,40 +126,6 @@ export function PettyCashPage() {
     setStatusNotice(msg);
     setErrorMsg(null);
     window.setTimeout(() => setStatusNotice(null), 6000);
-  };
-
-  const openBudgetModal = () => {
-    setBudgetAmountInput(String(weeklyReport.allocatedBudget));
-    setOpeningBalanceInput(String(weeklyReport.openingBalance));
-    setBudgetNotesInput(weeklyReport.budgetNotes ?? '');
-    setErrorMsg(null);
-    setBudgetModalOpen(true);
-  };
-
-  const handleSaveWeeklyBudget = (e: React.FormEvent) => {
-    e.preventDefault();
-    const numericBudget = Number(budgetAmountInput.replace(/[^\d]/g, ''));
-    const numericOpening = Number(openingBalanceInput.replace(/[^\d]/g, '') || '0');
-    if (!Number.isFinite(numericBudget) || numericBudget < 0) {
-      setErrorMsg('Masukkan nominal alokasi petty cash yang valid.');
-      return;
-    }
-
-    const res = setWeeklyPettyCashBudget({
-      weekStart: weeklyReport.weekStart,
-      allocatedAmount: numericBudget,
-      openingBalance: numericOpening,
-      notes: budgetNotesInput,
-      actor,
-    });
-    if (!res.ok) {
-      setErrorMsg(res.error ?? 'Gagal menyimpan anggaran petty cash mingguan.');
-      return;
-    }
-    setBudgetModalOpen(false);
-    flashNotice(
-      `Petty cash minggu ${weeklyReport.weekLabel} berhasil ditetapkan sebesar ${formatRupiah(numericBudget)} oleh ${user.full_name}.`
-    );
   };
 
   const openTxModal = (entryType: PettyCashEntryType) => {
@@ -412,15 +368,6 @@ export function PettyCashPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            data-testid="petty-cash-set-budget-btn"
-            onClick={openBudgetModal}
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#1A2E26]/15 bg-[#F4F6F5] px-3.5 text-xs font-semibold text-[#1A2E26] transition-colors hover:bg-[#E6F5EE] hover:text-[#109A58] whitespace-nowrap"
-          >
-            <Settings2 className="h-4 w-4" />
-            <span>Tentukan Petty Cash</span>
-          </button>
-          <button
-            type="button"
             data-testid="petty-cash-add-topup-btn"
             onClick={() => openTxModal('topup')}
             className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#109A58] bg-white px-3.5 text-xs font-semibold text-[#109A58] transition-colors hover:bg-[#E6F5EE] whitespace-nowrap"
@@ -446,19 +393,20 @@ export function PettyCashPage() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-[#6B7280]">Alokasi Petty Cash Mingguan</p>
+              <p className="text-xs font-medium text-[#6B7280]">Penambahan Saldo Minggu Ini</p>
               <Banknote className="h-4 w-4 text-[#109A58]" />
             </div>
             <p
-              data-testid="petty-cash-kpi-budget"
-              className="mt-2 text-2xl font-bold text-[#1A2E26] tabular-nums"
+              data-testid="petty-cash-kpi-topup"
+              className="mt-2 text-2xl font-bold text-[#109A58] tabular-nums"
             >
-              {formatRupiah(weeklyReport.allocatedBudget)}
+              +{formatRupiah(weeklyReport.totalTopUp)}
             </p>
-            <p className="mt-1.5 flex items-center gap-1 text-[11px] text-[#6B7280]">
+            <p className="mt-1.5 flex items-center gap-1 text-[11px] text-[#6B7280] tabular-nums">
               <UserCheck className="h-3.5 w-3.5 text-[#109A58]" />
               <span>
-                Ditentukan: <strong className="text-[#1A2E26]">{weeklyReport.budgetSetByName}</strong>
+                Modal awal shift {formatRupiah(weeklyReport.shiftOpeningTotal)} · Top-up{' '}
+                {formatRupiah(Math.max(0, weeklyReport.totalTopUp - weeklyReport.shiftOpeningTotal))}
               </span>
             </p>
           </div>
@@ -472,7 +420,7 @@ export function PettyCashPage() {
               {formatRupiah(weeklyReport.totalAvailableFunds)}
             </p>
             <p className="mt-1.5 text-[11px] text-[#6B7280] tabular-nums">
-              Saldo awal {formatRupiah(weeklyReport.openingBalance)} · Top-up{' '}
+              Saldo awal {formatRupiah(weeklyReport.openingBalance)} · Penambahan{' '}
               {formatRupiah(weeklyReport.totalTopUp)}
             </p>
           </div>
@@ -530,7 +478,7 @@ export function PettyCashPage() {
               }`}
             >
               {weeklyReport.isOverBudget
-                ? 'Melebihi anggaran minggu ini — perlu top-up'
+                ? 'Saldo minus — perlu top-up kas kecil'
                 : `Rata-rata ${formatRupiah(weeklyReport.averageDailyExpense)}/hari aktif`}
             </p>
           </div>
@@ -626,14 +574,6 @@ export function PettyCashPage() {
               </div>
             )}
 
-            {weeklyReport.budgetNotes && (
-              <div className="mt-4 rounded-xl bg-[#F4F6F5] px-3.5 py-2.5 text-xs text-[#4B5563]">
-                <p className="text-[11px] font-semibold text-[#1A2E26]">
-                  Catatan Alokasi Kasir ({weeklyReport.budgetSetByName}):
-                </p>
-                <p className="mt-0.5">{weeklyReport.budgetNotes}</p>
-              </div>
-            )}
           </div>
         </div>
 
@@ -706,12 +646,14 @@ export function PettyCashPage() {
               <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="petty-cash-mobile-list">
                 {paginated.items.map((tx) => {
                   const isTopUp = tx.entry_type === 'topup';
+                  const isShiftOpening = isShiftOpeningPettyCashTransaction(tx);
                   const approvalStatus = resolvePettyCashApprovalStatus(tx);
                   const canDelete =
-                    user.role === 'owner' ||
-                    user.role === 'manager' ||
-                    tx.recorded_by_id === user.id ||
-                    tx.recorded_by_id === 'cashier-seed';
+                    !isShiftOpening &&
+                    (user.role === 'owner' ||
+                      user.role === 'manager' ||
+                      tx.recorded_by_id === user.id ||
+                      tx.recorded_by_id === 'cashier-seed');
                   return (
                     <div key={tx.id} className="space-y-1.5 px-4 py-3.5 text-xs">
                       <div className="flex items-start justify-between gap-2">
@@ -719,7 +661,11 @@ export function PettyCashPage() {
                           <p className="font-semibold text-[#1A2E26]">{tx.title}</p>
                           <p className="mt-0.5 text-[11px] text-[#6B7280] tabular-nums">
                             <span className={isTopUp ? 'font-semibold text-[#109A58]' : 'font-semibold text-[#B45309]'}>
-                              {isTopUp ? 'Top-Up' : getPettyCashCategoryLabel(tx.category)}
+                              {isShiftOpening
+                                ? 'Modal Awal Shift'
+                                : isTopUp
+                                  ? 'Top-Up'
+                                  : getPettyCashCategoryLabel(tx.category)}
                             </span>{' '}
                             · {tx.reference_number} · {formatDateTime(tx.transaction_date)}
                           </p>
@@ -815,12 +761,14 @@ export function PettyCashPage() {
                 <tbody className="divide-y divide-[#E5E7EB]">
                   {paginated.items.map((tx) => {
                     const isTopUp = tx.entry_type === 'topup';
+                    const isShiftOpening = isShiftOpeningPettyCashTransaction(tx);
                     const approvalStatus = resolvePettyCashApprovalStatus(tx);
                     const canDelete =
-                      user.role === 'owner' ||
-                      user.role === 'manager' ||
-                      tx.recorded_by_id === user.id ||
-                      tx.recorded_by_id === 'cashier-seed';
+                      !isShiftOpening &&
+                      (user.role === 'owner' ||
+                        user.role === 'manager' ||
+                        tx.recorded_by_id === user.id ||
+                        tx.recorded_by_id === 'cashier-seed');
                     return (
                       <tr key={tx.id} className="hover:bg-[#F9FAFB]">
                         <td className="px-4 py-3 align-top">
@@ -837,7 +785,11 @@ export function PettyCashPage() {
                                 : 'bg-[#FFFBEB] text-[#B45309]'
                             }`}
                           >
-                            {isTopUp ? 'Top-Up Kas Kecil' : getPettyCashCategoryLabel(tx.category)}
+                            {isShiftOpening
+                              ? 'Modal Awal Shift'
+                              : isTopUp
+                                ? 'Top-Up Kas Kecil'
+                                : getPettyCashCategoryLabel(tx.category)}
                           </span>
                           {tx.receipt_note && (
                             <p className="mt-1 text-[11px] text-[#6B7280]">
@@ -945,140 +897,7 @@ export function PettyCashPage() {
         </div>
       </div>
 
-      {/* Modal 1: Tentukan Alokasi Petty Cash Mingguan oleh Kasir */}
-      {budgetModalOpen && (
-        <ModalPortal>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="petty-cash-budget-modal-title"
-            data-testid="petty-cash-budget-modal"
-            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
-          >
-            <form
-              onSubmit={handleSaveWeeklyBudget}
-              className="w-full max-w-md overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-2xl"
-            >
-              <div className="flex items-center justify-between border-b border-[#E5E7EB] px-5 py-4">
-                <div>
-                  <h2
-                    id="petty-cash-budget-modal-title"
-                    className="text-sm font-bold text-[#1A2E26]"
-                  >
-                    Tentukan Petty Cash Mingguan
-                  </h2>
-                  <p className="text-xs text-[#6B7280]">Periode: {weeklyReport.weekLabel}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setBudgetModalOpen(false)}
-                  aria-label="Tutup modal alokasi petty cash"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F4F6F5]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="space-y-4 p-5">
-                <div>
-                  <label
-                    htmlFor="pc-budget-amount"
-                    className="block text-xs font-semibold text-[#1A2E26]"
-                  >
-                    Nominal Alokasi Petty Cash Mingguan (Rp) *
-                  </label>
-                  <input
-                    id="pc-budget-amount"
-                    data-testid="petty-cash-budget-input"
-                    type="number"
-                    min={0}
-                    step={1000}
-                    required
-                    value={budgetAmountInput}
-                    onChange={(e) => setBudgetAmountInput(e.target.value)}
-                    placeholder="Contoh: 500000"
-                    className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] px-3 text-sm font-semibold text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                  />
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {[300000, 500000, 750000, 1000000].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setBudgetAmountInput(String(preset))}
-                        className="rounded-lg border border-[#E5E7EB] bg-[#F4F6F5] px-2.5 py-1 text-[11px] font-semibold text-[#1A2E26] hover:border-[#109A58] hover:bg-[#E6F5EE] hover:text-[#109A58]"
-                      >
-                        {formatRupiah(preset)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="pc-opening-balance"
-                    className="block text-xs font-semibold text-[#1A2E26]"
-                  >
-                    Saldo Sisa Minggu Lalu / Saldo Awal (Opsional)
-                  </label>
-                  <input
-                    id="pc-opening-balance"
-                    type="number"
-                    min={0}
-                    step={1000}
-                    value={openingBalanceInput}
-                    onChange={(e) => setOpeningBalanceInput(e.target.value)}
-                    placeholder="0"
-                    className="mt-1.5 h-10 w-full rounded-xl border border-[#E5E7EB] px-3 text-sm text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="pc-budget-notes"
-                    className="block text-xs font-semibold text-[#1A2E26]"
-                  >
-                    Catatan Penentuan Kasir
-                  </label>
-                  <textarea
-                    id="pc-budget-notes"
-                    rows={2}
-                    value={budgetNotesInput}
-                    onChange={(e) => setBudgetNotesInput(e.target.value)}
-                    placeholder="Contoh: Tambah anggaran es batu untuk promo akhir pekan"
-                    className="mt-1.5 w-full rounded-xl border border-[#E5E7EB] px-3 py-2 text-xs text-[#1A2E26] focus:border-[#109A58] focus:outline-none"
-                  />
-                </div>
-
-                <div className="rounded-xl bg-[#F4F6F5] px-3.5 py-2.5 text-[11px] text-[#4B5563]">
-                  Ditetapkan oleh:{' '}
-                  <strong className="text-[#1A2E26]">
-                    {user.full_name} ({getRoleDisplayLabel(user.role)})
-                  </strong>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 border-t border-[#E5E7EB] bg-[#F9FAFB] px-5 py-3.5">
-                <button
-                  type="button"
-                  onClick={() => setBudgetModalOpen(false)}
-                  className="h-9 rounded-xl border border-[#E5E7EB] bg-white px-4 text-xs font-semibold text-[#6B7280] hover:bg-[#F4F6F5]"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  data-testid="petty-cash-save-budget-btn"
-                  className="h-9 rounded-xl bg-[#109A58] px-4 text-xs font-semibold text-white hover:bg-[#0D8A4E]"
-                >
-                  Simpan Alokasi Mingguan
-                </button>
-              </div>
-            </form>
-          </div>
-        </ModalPortal>
-      )}
-
-      {/* Modal 2: Catat Pengeluaran atau Top-Up Petty Cash */}
+      {/* Modal: Catat Pengeluaran atau Top-Up Petty Cash */}
       {txModalType && (
         <ModalPortal>
           <div

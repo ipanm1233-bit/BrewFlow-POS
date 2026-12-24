@@ -5,10 +5,15 @@ import {
   applyUnitConversionsToPurchasesAndInventory,
   getEffectiveStockQuantity,
   getEffectiveStockUnitPrice,
+  hasPurchaseItemConversion,
   inferRealisticUnitConversion,
   parseExplicitSizeFromName,
   scanPurchasesForUnitConversion,
 } from './purchaseUnitConversion';
+import {
+  encodePurchaseNotesPreservingConversions,
+  hydratePurchaseRowFromDb,
+} from './purchaseMetaSync';
 
 const SAMPLE_INVENTORY: InventoryItem[] = [
   {
@@ -288,4 +293,138 @@ test('applyUnitConversionsToPurchasesAndInventory keeps original Qty & total_cos
   );
   assert.equal(reapplied.appliedLinesCount, 0);
   assert.equal(reapplied.nextInventory.find((i) => i.id === 'inv-susu')!.current_stock, 12000);
+});
+
+test('barang baru dengan konversi identitas (faktor 1, satuan sama) tidak pending berulang dan bertahan setelah round-trip BFMETA', () => {
+  const newGalonInventory: InventoryItem = {
+    id: 'inv-galon-baru',
+    name: 'Galon Air Mineral',
+    sku: 'BB-GL-NEW',
+    category_type: 'raw_material',
+    expense_category: 'pembelian_bahan_baku',
+    unit: 'pcs',
+    current_stock: 2,
+    min_stock_threshold: 1,
+    last_purchase_price: 20000,
+    updated_at: '2026-12-01T08:00:00.000Z',
+  };
+  const purchase: PurchaseRecord = {
+    id: 'po-new-1',
+    expense_category: 'pembelian_bahan_baku',
+    supplier_name: 'Depot Air',
+    invoice_number: 'INV-NEW-1',
+    total_cost: 40000,
+    purchased_by_name: 'Owner',
+    purchase_date: '2026-12-01T09:00:00.000Z',
+    items: [
+      {
+        inventory_item_id: 'inv-galon-baru',
+        item_name: 'Galon Air Mineral',
+        unit: 'pcs',
+        quantity: 2,
+        unit_price: 20000,
+        package_count: 2,
+        package_size: 1,
+        package_label: 'Pack / Unit',
+        net_line_total: 40000,
+      },
+    ],
+  };
+
+  const before = scanPurchasesForUnitConversion([purchase], [newGalonInventory], []);
+  assert.equal(before.pendingProposals.length, 1);
+  assert.equal(before.pendingProposals[0].suggestedStockUnit, 'ml');
+  assert.equal(before.pendingProposals[0].suggestedConversionFactor, 19000);
+
+  // User adjusts qty/factor to 1 and keeps the invoice unit (pcs).
+  const decision = [
+    {
+      purchaseId: 'po-new-1',
+      lineIndex: 0,
+      targetInventoryItemId: 'inv-galon-baru',
+      stockUnit: 'pcs',
+      conversionFactor: 1,
+    },
+  ];
+  const applied = applyUnitConversionsToPurchasesAndInventory(
+    [purchase],
+    [newGalonInventory],
+    decision,
+    '2026-12-01T10:00:00.000Z'
+  );
+  assert.equal(applied.appliedLinesCount, 1);
+  const appliedPo = applied.nextPurchases[0];
+  const appliedItem = appliedPo.items[0];
+  assert.equal(appliedPo.total_cost, 40000);
+  assert.equal(appliedItem.quantity, 2);
+  assert.equal(appliedItem.unit, 'pcs');
+  assert.equal(appliedItem.net_line_total, 40000);
+  assert.equal(appliedItem.stock_unit, 'pcs');
+  assert.equal(appliedItem.stock_conversion_factor, 1);
+  assert.equal(appliedItem.stock_quantity, 2);
+  assert.equal(appliedItem.stock_unit_price, 20000);
+  assert.equal(hasPurchaseItemConversion(appliedItem), true);
+
+  const invAfter = applied.nextInventory.find((i) => i.id === 'inv-galon-baru')!;
+  assert.equal(invAfter.unit, 'pcs');
+  assert.equal(invAfter.current_stock, 2);
+  assert.equal(invAfter.last_purchase_price, 20000);
+
+  // Scanner stops proposing the same line; re-applying is a no-op.
+  const rescanned = scanPurchasesForUnitConversion(applied.nextPurchases, applied.nextInventory, []);
+  assert.equal(rescanned.pendingProposals.length, 0);
+  assert.equal(rescanned.proposals.length, 1);
+  assert.equal(rescanned.proposals[0].needsConversion, false);
+  assert.equal(rescanned.proposals[0].alreadyConverted, true);
+  assert.equal(rescanned.alreadyConvertedCount, 1);
+
+  const reapplied = applyUnitConversionsToPurchasesAndInventory(
+    applied.nextPurchases,
+    applied.nextInventory,
+    [{ ...decision[0], stockUnit: 'PCS' }],
+    '2026-12-01T10:05:00.000Z'
+  );
+  assert.equal(reapplied.appliedLinesCount, 0);
+  assert.equal(reapplied.nextInventory.find((i) => i.id === 'inv-galon-baru')!.current_stock, 2);
+
+  // Persisted via Supabase BFMETA notes (purchase_items has no stock columns)
+  const encodedNotes = encodePurchaseNotesPreservingConversions(appliedPo);
+  const hydrated = hydratePurchaseRowFromDb(
+    {
+      id: 'po-new-1',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Depot Air',
+      invoice_number: 'INV-NEW-1',
+      total_cost: 40000,
+      payment_method: 'transfer',
+      payment_status: 'paid',
+      notes: encodedNotes,
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-12-01T09:00:00.000Z',
+    },
+    [
+      {
+        inventory_item_id: 'inv-galon-baru',
+        item_name: 'Galon Air Mineral',
+        unit: 'pcs',
+        quantity: 2,
+        unit_price: 20000,
+      },
+    ]
+  );
+  assert.equal(hydrated.notes, undefined);
+  assert.equal(hydrated.items[0].quantity, 2);
+  assert.equal(hydrated.items[0].unit, 'pcs');
+  assert.equal(hydrated.items[0].stock_unit, 'pcs');
+  assert.equal(hydrated.items[0].stock_conversion_factor, 1);
+  assert.equal(hydrated.items[0].stock_quantity, 2);
+  assert.equal(hydrated.items[0].stock_unit_price, 20000);
+
+  const rescannedAfterReload = scanPurchasesForUnitConversion(
+    [hydrated],
+    applied.nextInventory,
+    []
+  );
+  assert.equal(rescannedAfterReload.pendingProposals.length, 0);
+  assert.equal(rescannedAfterReload.alreadyConvertedCount, 1);
 });

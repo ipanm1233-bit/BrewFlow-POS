@@ -161,9 +161,10 @@ export function hasPurchaseItemConversion(item: PurchaseItemRecord): boolean {
     item.stock_quantity > 0;
   if (!hasFactor && !hasStockQty) return false;
 
-  const origUnit = normalizeUnitToken(item.unit);
-  const stockUnit = normalizeUnitToken(item.stock_unit || item.unit);
-  return (item.stock_conversion_factor ?? 1) !== 1 || origUnit !== stockUnit;
+  // Explicit conversion metadata is authoritative even for an identity conversion
+  // (factor 1, same unit). Users often adjust a new item back to its invoice unit
+  // (e.g. "pcs") and the scanner must stop proposing the same line again.
+  return true;
 }
 
 /**
@@ -1059,12 +1060,18 @@ export function applyUnitConversionsToPurchasesAndInventory(
         prevInv ??
         invByLowerName.get(item.item_name.trim().toLowerCase());
 
-      // Check whether anything actually changed
+      // Check whether anything actually changed (normalize units and tolerate cent rounding)
+      const sameStockUnit =
+        normalizeUnitToken(item.stock_unit || '') === normalizeUnitToken(dec.stockUnit);
+      const sameStockUnitPrice =
+        typeof item.stock_unit_price === 'number' &&
+        Math.abs(item.stock_unit_price - newStockUnitPrice) < 0.01;
       const alreadySameConversion =
-        item.stock_unit === dec.stockUnit &&
+        Boolean(item.stock_unit) &&
+        sameStockUnit &&
         item.stock_conversion_factor === dec.conversionFactor &&
         item.stock_quantity === newStockQty &&
-        item.stock_unit_price === newStockUnitPrice &&
+        sameStockUnitPrice &&
         (targetInv ? item.inventory_item_id === targetInv.id : true) &&
         (!targetInv || normalizeUnitToken(targetInv.unit) === normalizeUnitToken(dec.stockUnit));
 

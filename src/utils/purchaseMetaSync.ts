@@ -216,7 +216,9 @@ function extractCompactItemConversions(
     const sq = Number(item.stock_quantity);
     const su = item.stock_unit?.trim();
     if (!su || !Number.isFinite(cf) || cf <= 0 || !Number.isFinite(sq) || sq <= 0) return;
-    if (cf === 1 && su.toLowerCase() === (item.unit || '').trim().toLowerCase()) return;
+    // Keep identity conversions (factor 1, same unit) too: they mark a line the
+    // user explicitly decided to keep in its invoice unit so the HPP scanner
+    // stops suggesting a different conversion after reload/hydration.
     result.push({
       i: idx,
       su,
