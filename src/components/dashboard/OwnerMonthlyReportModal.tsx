@@ -6,11 +6,14 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
+  Loader2,
+  Mail,
   Printer,
   TrendingDown,
   TrendingUp,
   X,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useStore } from '../../context/StoreContext';
 import {
   buildMonthlyOwnerReportData,
@@ -20,8 +23,13 @@ import {
   getMonthDateBounds,
 } from '../../utils/excelExport';
 import { formatPercent, formatRupiah } from '../../utils/format';
+import { canSendOwnerReportEmail } from '../../utils/rbac';
 import { fetchFinanceReportRange } from '../../services/financeReportService';
 import type { FinanceReportRangeData } from '../../services/financeReportService';
+import {
+  buildOwnerReportEmailPayload,
+  sendOwnerReportEmail,
+} from '../../services/ownerReportEmailService';
 import { ModalPortal } from '../common/ModalPortal';
 
 interface OwnerMonthlyReportModalProps {
@@ -29,6 +37,7 @@ interface OwnerMonthlyReportModalProps {
 }
 
 export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProps) {
+  const { user } = useAuth();
   const {
     orders,
     purchases,
@@ -48,6 +57,11 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
     return `${y}-${m}`;
   });
   const [downloadedNotice, setDownloadedNotice] = useState<string | null>(null);
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailNotice, setEmailNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [rangeData, setRangeData] = useState<FinanceReportRangeData | null>(null);
   const [rangeLoading, setRangeLoading] = useState(false);
   const [rangeError, setRangeError] = useState<string | null>(null);
@@ -149,6 +163,42 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
     window.print();
   };
 
+  const canSendReportEmail = Boolean(user && canSendOwnerReportEmail(user.role));
+
+  const handleSendReportEmail = async () => {
+    if (emailSending || rangeLoading) return;
+    setEmailSending(true);
+    setEmailNotice(null);
+    try {
+      const result = await sendOwnerReportEmail(
+        buildOwnerReportEmailPayload({
+          metrics,
+          shopName: settings.shopName,
+          senderName: user?.full_name,
+        })
+      );
+      if (result.sent) {
+        const providerLabel =
+          result.provider === 'gmail_smtp'
+            ? 'Gmail SMTP'
+            : result.provider === 'resend'
+              ? 'Resend'
+              : 'email';
+        setEmailNotice({
+          type: 'success',
+          message: `Analisa ${metrics.monthLabel} berhasil dikirim ke Owner (${result.to || 'email terdaftar'}) via ${providerLabel}.`,
+        });
+      } else {
+        setEmailNotice({
+          type: 'error',
+          message: result.error || 'Gagal mengirim analisa ke Owner.',
+        });
+      }
+    } finally {
+      setEmailSending(false);
+    }
+  };
+
   const isProfitable = metrics.operatingNetProfit >= 0;
 
   return (
@@ -191,6 +241,7 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                     if (e.target.value) {
                       setMonthKey(e.target.value);
                       setDownloadedNotice(null);
+                      setEmailNotice(null);
                     }
                   }}
                   className="bg-transparent font-semibold text-[#1A2E26] focus:outline-none"
@@ -737,6 +788,25 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                 <span>{downloadedNotice}</span>
               </div>
             )}
+
+            {emailNotice && (
+              <div
+                role="status"
+                data-testid="monthly-report-email-status"
+                className={`flex items-start gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+                  emailNotice.type === 'success'
+                    ? 'border-[#109A58]/30 bg-[#E6F5EE] text-[#109A58]'
+                    : 'border-[#EF4444]/30 bg-[#FEF2F2] text-[#B91C1C]'
+                }`}
+              >
+                {emailNotice.type === 'success' ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                ) : (
+                  <Mail className="mt-0.5 h-4 w-4 shrink-0" />
+                )}
+                <span>{emailNotice.message}</span>
+              </div>
+            )}
           </div>
 
           {/* Footer Actions */}
@@ -751,6 +821,27 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
             </button>
 
             <div className="flex flex-wrap items-center gap-2">
+              {canSendReportEmail && (
+                <button
+                  type="button"
+                  onClick={handleSendReportEmail}
+                  disabled={emailSending || rangeLoading}
+                  data-testid="monthly-report-send-email"
+                  title={
+                    rangeLoading
+                      ? 'Menunggu data periode selesai dimuat'
+                      : 'Kirim ringkasan analisa bulan ini ke email Owner aktif'
+                  }
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#1A2E26] bg-white px-4 text-xs font-semibold text-[#1A2E26] hover:bg-[#F4F6F5] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {emailSending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Mail className="h-4 w-4" />
+                  )}
+                  <span>{emailSending ? 'Mengirim…' : 'Kirim Analisa ke Owner'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleDownloadCsv}

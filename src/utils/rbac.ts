@@ -146,6 +146,14 @@ export function canViewFinancialProfit(role: UserRole): boolean {
   return role === 'owner';
 }
 
+/**
+ * Kirim analisa Laporan Bulanan ke email Owner. Role tertinggi di aplikasi
+ * saat ini adalah `owner` (superadmin operasional toko).
+ */
+export function canSendOwnerReportEmail(role: UserRole): boolean {
+  return role === 'owner';
+}
+
 export function canManageInventory(role: UserRole): boolean {
   return role === 'owner' || role === 'manager';
 }

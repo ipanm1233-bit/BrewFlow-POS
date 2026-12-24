@@ -25,6 +25,7 @@ berulang), kecuali disebutkan lain.
 | 4 | `supabase/20261209_p2_finance_incomes.sql` | Tabel `finance_incomes` + RLS (pemasukan manual). | Ya |
 | 5 | `supabase/20261210_p3_report_range_indexes.sql` | Index `purchases.paid_at` & `payment_status` untuk laporan. | Ya |
 | 6 | `supabase/20261211_p3_inventory_prep_components.sql` | Tabel relasi item prep -> bahan induk (stok prep tidak terpecah). | Ya, opsional (aplikasi tetap jalan tanpa tabel ini) |
+| 7 | `supabase/20261224_p4_monthly_archive_purge.sql` | RPC purge arsip bulanan (dipanggil Apps Script tanggal 1/2 WIB setelah backup sukses). | Ya, untuk siklus backup + hapus bulanan |
 
 Catatan: kalau langkah 1 dan 2 sudah pernah dijalankan sebelumnya, boleh
 dilewati. Langkah 3–5 **baru** dan belum ada di database Anda.
@@ -151,6 +152,29 @@ Kalau kosong, jalankan ulang:
 ```sql
 grant select, insert, update, delete on public.inventory_prep_components to anon, authenticated;
 ```
+
+### 3.3d Verifikasi RPC purge arsip bulanan
+
+Setelah menjalankan `20261224_p4_monthly_archive_purge.sql`, cek fungsi dan izinnya:
+
+```sql
+select proname, prosecdef as security_definer
+from pg_proc
+where proname = 'purge_archived_monthly_data';
+
+select grantee, privilege_type
+from information_schema.routine_privileges
+where routine_name = 'purge_archived_monthly_data'
+order by grantee, privilege_type;
+```
+
+- `security_definer` harus `true`.
+- Izin `EXECUTE` harus ada untuk `anon` dan `authenticated` (otorisasi Owner,
+  tanggal 1/2 WIB, dan konfirmasi dicek di dalam fungsi).
+
+Jangan menguji purge di tanggal selain 1/2 karena RPC akan menolak (normal).
+Uji alur lengkap dari Apps Script: `monthlyArchiveAndPurge` (lihat
+`docs/BACKUP_GOOGLE_SHEETS.md`).
 
 ### 3.4 Uji laporan rentang tanggal
 
