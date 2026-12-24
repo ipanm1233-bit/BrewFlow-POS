@@ -312,7 +312,6 @@ function setupMonthlyTriggers_() {
   [1, 2].forEach(function (dayOfMonth) {
     ScriptApp.newTrigger('monthlyArchiveAndPurge')
       .timeBased()
-      .everyMonths(1)
       .onMonthDay(dayOfMonth)
       .atHour(2)
       .inTimezone('Asia/Jakarta')
