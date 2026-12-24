@@ -198,7 +198,6 @@ test('buildMonthlyOwnerReportData produces 7-sheet monthly financial + petty cas
         recorded_by_role: 'cashier',
       },
     ],
-    pettyCashWeeklyBudgets: [],
     opnameLogs: INITIAL_OPNAME_LOGS,
     employeeAllowances: [
       {
@@ -315,7 +314,6 @@ test('laporan bulanan tidak menghitung petty cash dua kali dan tidak memasukkan 
         recorded_by_role: 'cashier',
       },
     ],
-    pettyCashWeeklyBudgets: [],
     opnameLogs: [],
     employeeAllowances: [],
     shopName: 'BrewFlow Coffee',
@@ -460,7 +458,6 @@ test('laporan bulanan dan Dashboard Keuangan menghasilkan HPP, laba, dan kas yan
     purchases,
     financeIncomes,
     pettyCashTransactions,
-    pettyCashWeeklyBudgets: [],
     opnameLogs: [],
     employeeAllowances,
   });

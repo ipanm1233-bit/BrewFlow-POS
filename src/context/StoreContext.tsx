@@ -301,7 +301,6 @@ import {
   upsertEmployeeAllowanceQuotaToSupabase,
   upsertEmployeeShiftScheduleToSupabase,
   upsertEmployeeShiftSchedulesBulkToSupabase,
-  upsertPettyCashWeeklyBudgetToSupabase,
   upsertStoreVideoToSupabase,
   upsertVendorToSupabase,
   upsertVoucherToSupabase,
@@ -322,12 +321,13 @@ import {
   getDefaultShiftLabel,
 } from '../utils/cashierShift';
 import {
-  DEFAULT_WEEKLY_PETTY_CASH_BUDGET,
+  buildShiftOpeningPettyCashTransaction,
   calculateWeeklyPettyCashReport,
   generatePettyCashRefNumber,
   getInitialPettyCashApprovalStatus,
   getPettyCashCategoryLabel,
   getWeekBounds,
+  isShiftOpeningPettyCashTransaction,
   mapPettyCashCategoryToExpenseCategory,
   resolvePettyCashApprovalStatus,
 } from '../utils/pettyCash';
@@ -439,8 +439,8 @@ interface StoreContextValue {
   financeIncomes: FinanceIncomeRecord[];
   financeActivityLogs: FinanceActivityLogEntry[];
   pettyCashTransactions: PettyCashTransaction[];
+  /** @deprecated Alokasi mingguan sudah tidak dipakai; saldo petty cash berasal dari top-up dan modal awal shift. */
   pettyCashWeeklyBudgets: PettyCashWeeklyBudget[];
-  defaultWeeklyPettyCashBudget: number;
   opnameSchedules: StockOpnameSchedule[];
   dueOpnameSchedules: StockOpnameSchedule[];
   opnameLogs: StockOpnameLog[];
@@ -887,13 +887,6 @@ interface StoreContextValue {
     employeeId: string,
     role: UserRole
   ) => Promise<{ ok: boolean; error?: string }>;
-  setWeeklyPettyCashBudget: (input: {
-    weekStart: string;
-    allocatedAmount: number;
-    openingBalance?: number;
-    notes?: string;
-    actor: FinanceAuditActor;
-  }) => { ok: boolean; budget?: PettyCashWeeklyBudget; error?: string };
   addPettyCashTransaction: (input: {
     entryType: PettyCashEntryType;
     category: PettyCashCategoryId;
@@ -1355,23 +1348,6 @@ function buildSeedPettyCashTransactions(): PettyCashTransaction[] {
   ];
 }
 
-function buildSeedPettyCashBudgets(): PettyCashWeeklyBudget[] {
-  const bounds = getWeekBounds(new Date());
-  return [
-    {
-      week_start: bounds.weekStart,
-      week_end: bounds.weekEnd,
-      allocated_amount: DEFAULT_WEEKLY_PETTY_CASH_BUDGET,
-      opening_balance: 0,
-      set_by_id: 'cashier-seed',
-      set_by_name: 'Kasir Shift Pagi',
-      set_by_role: 'cashier',
-      notes: 'Alokasi dana kas kecil mingguan operasional kedai',
-      updated_at: new Date().toISOString(),
-    },
-  ];
-}
-
 function loadInitialPettyCashTransactions(): PettyCashTransaction[] {
   try {
     const raw = window.localStorage.getItem(PETTY_CASH_TX_STORAGE_KEY);
@@ -1384,13 +1360,16 @@ function loadInitialPettyCashTransactions(): PettyCashTransaction[] {
 }
 
 function loadInitialPettyCashBudgets(): PettyCashWeeklyBudget[] {
+  // Legacy weekly budget allocations are no longer seeded or used for balance.
+  // Keep any remaining custom rows read-only for backward compatibility.
   try {
     const raw = window.localStorage.getItem(PETTY_CASH_BUDGETS_STORAGE_KEY);
-    if (raw === null) return buildSeedPettyCashBudgets();
+    if (raw === null) return [];
     const parsed = JSON.parse(raw) as PettyCashWeeklyBudget[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((budget) => budget && budget.set_by_id !== 'cashier-seed');
   } catch {
-    return buildSeedPettyCashBudgets();
+    return [];
   }
 }
 
@@ -7492,6 +7471,42 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         persistCashierShifts(next);
         return next;
       });
+
+      // Modal awal kas drawer yang dibuka menambah saldo petty cash.
+      // Reference deterministik dari shift_number menjaga idempotensi.
+      const shiftOpeningTx = buildShiftOpeningPettyCashTransaction({
+        shiftNumber: created.shift_number,
+        shiftLabel: created.shift_label,
+        openingCash,
+        cashierId: created.cashier_id,
+        cashierName: created.cashier_name,
+        cashierRole: created.cashier_role,
+        startedAtIso: created.started_at,
+      });
+      if (
+        shiftOpeningTx &&
+        !pettyCashTransactions.some((tx) => tx.reference_number === shiftOpeningTx.reference_number)
+      ) {
+        const nextPetty = [shiftOpeningTx, ...pettyCashTransactions].sort(
+          (a, b) => new Date(b.transaction_date).getTime() - new Date(a.transaction_date).getTime()
+        );
+        setPettyCashTransactions(nextPetty);
+        persistPettyCashTransactions(nextPetty);
+        void insertPettyCashTransactionToSupabase(shiftOpeningTx).then((sync) => {
+          if (sync.synced && sync.id) {
+            setPettyCashTransactions((prev) => {
+              const next = prev.map((tx) =>
+                tx.reference_number === shiftOpeningTx.reference_number
+                  ? { ...tx, id: sync.id! }
+                  : tx
+              );
+              persistPettyCashTransactions(next);
+              return next;
+            });
+          }
+        });
+      }
+
       void upsertCashierShiftToSupabase(created).then((sync) => {
         if (sync.synced && sync.id) {
           setCashierShifts((prev) => {
@@ -7522,6 +7537,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [
       cashierShifts,
       persistCashierShifts,
+      pettyCashTransactions,
+      persistPettyCashTransactions,
       sendWhatsAppMessage,
       settings.whatsappAutoShiftAlert,
       settings.whatsappOwnerPhone,
@@ -7652,55 +7669,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
-  const setWeeklyPettyCashBudget = useCallback(
-    (input: {
-      weekStart: string;
-      allocatedAmount: number;
-      openingBalance?: number;
-      notes?: string;
-      actor: FinanceAuditActor;
-    }): { ok: boolean; budget?: PettyCashWeeklyBudget; error?: string } => {
-      const amount = Math.round(Number(input.allocatedAmount) || 0);
-      const opening = Math.max(0, Math.round(Number(input.openingBalance) || 0));
-      if (amount < 0) {
-        return { ok: false, error: 'Nominal alokasi petty cash tidak boleh negatif.' };
-      }
-      const bounds = getWeekBounds(input.weekStart);
-      const budget: PettyCashWeeklyBudget = {
-        week_start: bounds.weekStart,
-        week_end: bounds.weekEnd,
-        allocated_amount: amount,
-        opening_balance: opening,
-        set_by_id: input.actor.id,
-        set_by_name: input.actor.name,
-        set_by_role: input.actor.role,
-        notes: input.notes?.trim() || undefined,
-        updated_at: new Date().toISOString(),
-      };
-
-      setPettyCashWeeklyBudgets((prev) => {
-        const filtered = prev.filter((b) => b.week_start !== bounds.weekStart);
-        const next = [budget, ...filtered].sort((a, b) => b.week_start.localeCompare(a.week_start));
-        persistPettyCashBudgets(next);
-        return next;
-      });
-      void upsertPettyCashWeeklyBudgetToSupabase(budget);
-
-      pushOperationalNotification({
-        title: `Petty Cash Mingguan Ditetapkan · ${bounds.shortLabel}`,
-        message: `${input.actor.name} menetapkan anggaran petty cash mingguan sebesar ${formatRupiah(amount)}${opening > 0 ? ` (saldo awal ${formatRupiah(opening)})` : ''}.`,
-        type: 'info',
-        targetPage: 'petty-cash',
-        targetRoles: ['owner', 'manager'],
-        senderName: input.actor.name,
-        senderRole: input.actor.role,
-      });
-
-      return { ok: true, budget };
-    },
-    [persistPettyCashBudgets, pushOperationalNotification]
-  );
-
   const addPettyCashTransaction = useCallback(
     (input: {
       entryType: PettyCashEntryType;
@@ -7777,21 +7745,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
-      // Alert Owner & Manager if weekly petty cash reaches >= 85% or exceeds budget
+      // Alert Owner & Manager when weekly petty cash spending uses >= 85% of available funds
+      // (saldo berjalan + top-up/modal awal shift) or the balance goes negative.
       if (created.entry_type === 'expense') {
         const bounds = getWeekBounds(safeDate);
         const weekStats = calculateWeeklyPettyCashReport({
           weekStart: bounds.weekStart,
           transactions: nextList,
-          weeklyBudgets: pettyCashWeeklyBudgets,
-          defaultWeeklyBudget: DEFAULT_WEEKLY_PETTY_CASH_BUDGET,
         });
         if (weekStats.isOverBudget || weekStats.usagePercent >= 85) {
           pushOperationalNotification({
             title: weekStats.isOverBudget
-              ? `Petty Cash Melebihi Batas Mingguan (${bounds.shortLabel})`
-              : `Penggunaan Petty Cash Mencapai ${weekStats.usagePercent}%`,
-            message: `${input.actor.name} mencatat ${getPettyCashCategoryLabel(created.category)} sebesar ${formatRupiah(amount)}. Total minggu ini ${formatRupiah(weekStats.totalExpense)} dari dana ${formatRupiah(weekStats.totalAvailableFunds)}.`,
+              ? `Saldo Petty Cash Minus (${bounds.shortLabel})`
+              : `Penggunaan Petty Cash Mencapai ${weekStats.usagePercent}% Saldo`,
+            message: `${input.actor.name} mencatat ${getPettyCashCategoryLabel(created.category)} sebesar ${formatRupiah(amount)}. Total minggu ini ${formatRupiah(weekStats.totalExpense)} dari dana tersedia ${formatRupiah(weekStats.totalAvailableFunds)} (sisa ${formatRupiah(weekStats.remainingBalance)}).`,
             type: weekStats.isOverBudget ? 'owner_message' : 'purchase',
             targetPage: 'petty-cash',
             targetRoles: ['owner', 'manager'],
@@ -7805,7 +7772,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     },
     [
       pettyCashTransactions,
-      pettyCashWeeklyBudgets,
       persistPettyCashTransactions,
       pushOperationalNotification,
     ]
@@ -7917,7 +7883,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           input.decision === 'confirmed' && target.entry_type === 'expense'
             ? ' dan dicatat ke Pengeluaran Keuangan'
             : input.decision === 'confirmed'
-              ? ' sebagai alokasi saldo kas kecil'
+              ? ' sebagai penambahan saldo petty cash'
               : ''
         }${input.note?.trim() ? ` — ${input.note.trim()}` : ''}.`,
         actor: input.actor,
@@ -7966,6 +7932,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!target) {
         return { ok: false, error: 'Transaksi petty cash tidak ditemukan.' };
       }
+      if (isShiftOpeningPettyCashTransaction(target)) {
+        return {
+          ok: false,
+          error: 'Transaksi modal awal shift dibuat otomatis dan tidak dapat dihapus.',
+        };
+      }
       if (
         input.actor.role === 'cashier' &&
         target.recorded_by_id !== input.actor.id &&
@@ -8011,7 +7983,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       financeActivityLogs,
       pettyCashTransactions,
       pettyCashWeeklyBudgets,
-      defaultWeeklyPettyCashBudget: DEFAULT_WEEKLY_PETTY_CASH_BUDGET,
       opnameSchedules,
       dueOpnameSchedules,
       opnameLogs,
@@ -8124,7 +8095,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteEmployee,
       revokeAllEmployeeSessions,
       updateEmployeeRole,
-      setWeeklyPettyCashBudget,
       addPettyCashTransaction,
       confirmPettyCashTransaction,
       deletePettyCashTransaction,
@@ -8263,7 +8233,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       deleteEmployee,
       revokeAllEmployeeSessions,
       updateEmployeeRole,
-      setWeeklyPettyCashBudget,
       addPettyCashTransaction,
       confirmPettyCashTransaction,
       deletePettyCashTransaction,

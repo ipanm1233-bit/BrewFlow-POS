@@ -1,20 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildShiftOpeningPettyCashRef,
+  buildShiftOpeningPettyCashTransaction,
   buildWeeklyPettyCashExcelData,
   calculateMonthlyPettyCashSummary,
+  calculatePettyCashBalanceBefore,
   calculateWeeklyPettyCashReport,
   generatePettyCashRefNumber,
   getInitialPettyCashApprovalStatus,
   getMondayOfWeek,
   getMonthWeekSlices,
   getWeekBounds,
+  isShiftOpeningPettyCashTransaction,
   mapPettyCashCategoryToExpenseCategory,
   resolvePettyCashApprovalStatus,
   shiftWeekStart,
   summarizePettyCashApprovals,
 } from './pettyCash';
-import type { PettyCashTransaction, PettyCashWeeklyBudget } from '../types';
+import type { PettyCashTransaction } from '../types';
 
 test('getMondayOfWeek and getWeekBounds compute Monday-Sunday ranges accurately', () => {
   // 2026-12-01 is Tuesday -> Monday is 2026-11-30, Sunday is 2026-12-06
@@ -31,22 +35,32 @@ test('getMondayOfWeek and getWeekBounds compute Monday-Sunday ranges accurately'
   assert.equal(shiftWeekStart('2026-11-30', 1), '2026-12-07');
 });
 
-test('calculateWeeklyPettyCashReport applies cashier weekly budget, top-ups, and detects over-budget', () => {
-  const budgets: PettyCashWeeklyBudget[] = [
-    {
-      week_start: '2026-11-30',
-      week_end: '2026-12-06',
-      allocated_amount: 400_000,
-      opening_balance: 50_000,
-      set_by_id: 'cashier-1',
-      set_by_name: 'Rina Kasir',
-      set_by_role: 'cashier',
-      notes: 'Anggaran kas kecil minggu pertama Desember',
-      updated_at: '2026-11-30T08:00:00.000Z',
-    },
-  ];
-
+test('calculateWeeklyPettyCashReport uses running balance from top-ups, shift opening modal, and expenses', () => {
   const transactions: PettyCashTransaction[] = [
+    {
+      id: 'pc-prev-topup',
+      reference_number: 'PC-20261124-001',
+      entry_type: 'topup',
+      category: 'lainnya',
+      title: 'Top-Up Minggu Lalu',
+      amount: 100_000,
+      transaction_date: '2026-11-24T08:00:00.000Z',
+      recorded_by_id: 'cashier-1',
+      recorded_by_name: 'Rina Kasir',
+      recorded_by_role: 'cashier',
+    },
+    {
+      id: 'pc-outside',
+      reference_number: 'PC-20261125-001',
+      entry_type: 'expense',
+      category: 'kebersihan_operasional',
+      title: 'Sabun Cuci Piring',
+      amount: 45_000,
+      transaction_date: '2026-11-25T10:00:00.000Z',
+      recorded_by_id: 'cashier-1',
+      recorded_by_name: 'Rina Kasir',
+      recorded_by_role: 'cashier',
+    },
     {
       id: 'pc-1',
       reference_number: 'PC-20261201-001',
@@ -86,34 +100,32 @@ test('calculateWeeklyPettyCashReport applies cashier weekly budget, top-ups, and
       recorded_by_role: 'cashier',
     },
     {
-      id: 'pc-outside',
-      reference_number: 'PC-20261125-001',
-      entry_type: 'expense',
-      category: 'kebersihan_operasional',
-      title: 'Sabun Cuci Piring',
-      amount: 45_000,
-      transaction_date: '2026-11-25T10:00:00.000Z',
+      id: 'pc-shift-SHF-20261203-01',
+      reference_number: 'PC-SHF-20261203-01',
+      entry_type: 'topup',
+      category: 'lainnya',
+      title: 'Modal Awal Shift SHF-20261203-01',
+      amount: 150_000,
+      transaction_date: '2026-12-03T07:00:00.000Z',
       recorded_by_id: 'cashier-1',
       recorded_by_name: 'Rina Kasir',
       recorded_by_role: 'cashier',
+      finance_approval_status: 'confirmed',
     },
   ];
 
   const report = calculateWeeklyPettyCashReport({
     weekStart: '2026-11-30',
     transactions,
-    weeklyBudgets: budgets,
   });
 
-  assert.equal(report.hasCustomBudget, true);
-  assert.equal(report.budgetSetByName, 'Rina Kasir');
-  assert.equal(report.allocatedBudget, 400_000);
-  assert.equal(report.openingBalance, 50_000);
-  assert.equal(report.totalTopUp, 100_000);
-  assert.equal(report.totalAvailableFunds, 550_000);
+  assert.equal(report.openingBalance, 55_000);
+  assert.equal(report.totalTopUp, 250_000);
+  assert.equal(report.shiftOpeningTotal, 150_000);
+  assert.equal(report.totalAvailableFunds, 305_000);
   assert.equal(report.totalExpense, 200_000);
   assert.equal(report.expenseCount, 2);
-  assert.equal(report.remainingBalance, 350_000);
+  assert.equal(report.remainingBalance, 105_000);
   assert.equal(report.isOverBudget, false);
   assert.equal(report.dailyBreakdown.length, 7);
   assert.equal(report.categoryBreakdown.length, 2);
@@ -122,61 +134,49 @@ test('calculateWeeklyPettyCashReport applies cashier weekly budget, top-ups, and
 
   const excel = buildWeeklyPettyCashExcelData({ report, shopName: "80's Coffee" });
   assert.equal(excel.sheets.length, 3);
-  assert.equal(excel.recordCount, 3);
+  assert.equal(excel.recordCount, 4);
   assert.match(excel.fileName, /Laporan_Petty_Cash_Mingguan_2026-11-30_sd_2026-12-06\.xlsx$/);
+  const summaryRows = excel.sheets[0].rows;
+  assert.equal(
+    summaryRows.some((row) =>
+      String(row.Keterangan ?? '').includes('Alokasi Petty Cash Mingguan')
+    ),
+    false
+  );
+  assert.equal(
+    summaryRows.some((row) => String(row.Keterangan ?? '').includes('Saldo Berjalan')),
+    true
+  );
 });
 
-test('calculateMonthlyPettyCashSummary splits month into weekly slices without double-counting', () => {
+test('weekly petty cash without any transaction/top-up starts at 0 (no default Rp 500.000 allocation)', () => {
+  const report = calculateWeeklyPettyCashReport({
+    weekStart: '2026-11-30',
+    transactions: [],
+  });
+  assert.equal(report.openingBalance, 0);
+  assert.equal(report.totalTopUp, 0);
+  assert.equal(report.totalAvailableFunds, 0);
+  assert.equal(report.remainingBalance, 0);
+  assert.equal(report.totalExpense, 0);
+});
+
+test('calculateMonthlyPettyCashSummary splits month into weekly slices with running balance', () => {
   const slices = getMonthWeekSlices('2026-12');
   assert.equal(slices[0].periodStart, '2026-12-01');
   assert.equal(slices[slices.length - 1].periodEnd, '2026-12-31');
 
-  const budgets: PettyCashWeeklyBudget[] = [
-    {
-      week_start: '2026-11-30',
-      week_end: '2026-12-06',
-      allocated_amount: 500_000,
-      opening_balance: 0,
-      set_by_id: 'c1',
-      set_by_name: 'Kasir A',
-      set_by_role: 'cashier',
-      updated_at: '2026-12-01T08:00:00.000Z',
-    },
-    {
-      week_start: '2026-12-07',
-      week_end: '2026-12-13',
-      allocated_amount: 450_000,
-      opening_balance: 0,
-      set_by_id: 'c2',
-      set_by_name: 'Kasir B',
-      set_by_role: 'cashier',
-      updated_at: '2026-12-07T08:00:00.000Z',
-    },
-  ];
-
   const transactions: PettyCashTransaction[] = [
     {
-      id: 'pc-m1',
-      reference_number: 'PC-20261202-001',
-      entry_type: 'expense',
-      category: 'es_batu_air',
-      title: 'Es Batu',
-      amount: 80_000,
-      transaction_date: '2026-12-02T09:00:00.000Z',
+      id: 'pc-nov-topup',
+      reference_number: 'PC-20261129-001',
+      entry_type: 'topup',
+      category: 'lainnya',
+      title: 'Top-Up Akhir November',
+      amount: 200_000,
+      transaction_date: '2026-11-29T09:00:00.000Z',
       recorded_by_id: 'c1',
       recorded_by_name: 'Kasir A',
-      recorded_by_role: 'cashier',
-    },
-    {
-      id: 'pc-m2',
-      reference_number: 'PC-20261209-001',
-      entry_type: 'expense',
-      category: 'transport_parkir_kurir',
-      title: 'Ongkir Kurir Instan',
-      amount: 45_000,
-      transaction_date: '2026-12-09T14:00:00.000Z',
-      recorded_by_id: 'c2',
-      recorded_by_name: 'Kasir B',
       recorded_by_role: 'cashier',
     },
     {
@@ -192,22 +192,149 @@ test('calculateMonthlyPettyCashSummary splits month into weekly slices without d
       recorded_by_name: 'Kasir A',
       recorded_by_role: 'cashier',
     },
+    {
+      id: 'pc-m0',
+      reference_number: 'PC-20261202-000',
+      entry_type: 'topup',
+      category: 'lainnya',
+      title: 'Top-Up Manual Desember',
+      amount: 50_000,
+      transaction_date: '2026-12-02T08:00:00.000Z',
+      recorded_by_id: 'c1',
+      recorded_by_name: 'Kasir A',
+      recorded_by_role: 'cashier',
+    },
+    {
+      id: 'pc-m1',
+      reference_number: 'PC-20261202-001',
+      entry_type: 'expense',
+      category: 'es_batu_air',
+      title: 'Es Batu',
+      amount: 80_000,
+      transaction_date: '2026-12-02T09:00:00.000Z',
+      recorded_by_id: 'c1',
+      recorded_by_name: 'Kasir A',
+      recorded_by_role: 'cashier',
+    },
+    {
+      id: 'pc-shift-SHF-20261207-01',
+      reference_number: 'PC-SHF-20261207-01',
+      entry_type: 'topup',
+      category: 'lainnya',
+      title: 'Modal Awal Shift SHF-20261207-01',
+      amount: 150_000,
+      transaction_date: '2026-12-07T07:00:00.000Z',
+      recorded_by_id: 'c2',
+      recorded_by_name: 'Kasir B',
+      recorded_by_role: 'cashier',
+      finance_approval_status: 'confirmed',
+    },
+    {
+      id: 'pc-m2',
+      reference_number: 'PC-20261209-001',
+      entry_type: 'expense',
+      category: 'transport_parkir_kurir',
+      title: 'Ongkir Kurir Instan',
+      amount: 45_000,
+      transaction_date: '2026-12-09T14:00:00.000Z',
+      recorded_by_id: 'c2',
+      recorded_by_name: 'Kasir B',
+      recorded_by_role: 'cashier',
+    },
+    {
+      id: 'pc-rejected',
+      reference_number: 'PC-20261210-001',
+      entry_type: 'expense',
+      category: 'lainnya',
+      title: 'Ditolak Owner',
+      amount: 500_000,
+      transaction_date: '2026-12-10T10:00:00.000Z',
+      recorded_by_id: 'c2',
+      recorded_by_name: 'Kasir B',
+      recorded_by_role: 'cashier',
+      finance_approval_status: 'rejected',
+    },
   ];
 
   const summary = calculateMonthlyPettyCashSummary({
     yearMonth: '2026-12',
     transactions,
-    weeklyBudgets: budgets,
   });
 
+  assert.equal(summary.openingBalance, 101_000);
+  assert.equal(summary.totalTopUp, 200_000);
+  assert.equal(summary.shiftOpeningTotal, 150_000);
+  assert.equal(summary.totalAvailableFunds, 301_000);
   assert.equal(summary.totalExpense, 125_000);
   assert.equal(summary.expenseCount, 2);
-  assert.equal(summary.totalAllocatedBudget, 950_000);
-  assert.equal(summary.remainingBalance, 825_000);
+  assert.equal(summary.remainingBalance, 176_000);
+  assert.equal(summary.weeklyBreakdown[0].openingBalance, 101_000);
+  assert.equal(summary.weeklyBreakdown[0].totalTopUp, 50_000);
   assert.equal(summary.weeklyBreakdown[0].totalExpense, 80_000);
-  assert.equal(summary.weeklyBreakdown[0].budgetSetByName, 'Kasir A');
+  assert.equal(summary.weeklyBreakdown[0].remainingBalance, 71_000);
+  assert.equal(summary.weeklyBreakdown[1].openingBalance, 71_000);
+  assert.equal(summary.weeklyBreakdown[1].totalTopUp, 150_000);
+  assert.equal(summary.weeklyBreakdown[1].shiftOpeningTotal, 150_000);
   assert.equal(summary.weeklyBreakdown[1].totalExpense, 45_000);
-  assert.equal(summary.weeklyBreakdown[1].budgetSetByName, 'Kasir B');
+  assert.equal(summary.weeklyBreakdown[1].remainingBalance, 176_000);
+});
+
+test('shift opening modal creates deterministic confirmed top-up that adds to petty cash balance', () => {
+  const tx = buildShiftOpeningPettyCashTransaction({
+    shiftNumber: 'SHF-20261203-01',
+    shiftLabel: 'Shift Pagi',
+    openingCash: 150_000,
+    cashierId: 'cashier-9',
+    cashierName: 'Rina Kasir',
+    cashierRole: 'cashier',
+    startedAtIso: '2026-12-03T07:00:00.000Z',
+  });
+  assert.ok(tx);
+  assert.equal(tx.reference_number, 'PC-SHF-20261203-01');
+  assert.equal(tx.id, 'pc-shift-SHF-20261203-01');
+  assert.equal(tx.entry_type, 'topup');
+  assert.equal(tx.amount, 150_000);
+  assert.equal(tx.finance_approval_status, 'confirmed');
+  assert.equal(isShiftOpeningPettyCashTransaction(tx), true);
+  // Hydrated rows from Supabase carry UUID ids; protection still relies on reference prefix.
+  assert.equal(
+    isShiftOpeningPettyCashTransaction({
+      entry_type: 'topup',
+      reference_number: 'pc-shf-20261203-01',
+    }),
+    true
+  );
+  assert.equal(buildShiftOpeningPettyCashRef('SHF-20261203-01'), 'PC-SHF-20261203-01');
+  assert.equal(buildShiftOpeningPettyCashRef('shf-20261203-01'), 'PC-SHF-20261203-01');
+
+  // Opening cash 0 does not create a top-up record.
+  assert.equal(
+    buildShiftOpeningPettyCashTransaction({
+      shiftNumber: 'SHF-20261203-02',
+      shiftLabel: 'Shift Siang',
+      openingCash: 0,
+      cashierId: 'cashier-9',
+      cashierName: 'Rina Kasir',
+      cashierRole: 'cashier',
+      startedAtIso: '2026-12-03T12:00:00.000Z',
+    }),
+    null
+  );
+
+  // Manual top-up is not treated as a shift-opening transaction.
+  assert.equal(
+    isShiftOpeningPettyCashTransaction({
+      entry_type: 'topup',
+      reference_number: 'PC-20261203-001',
+    }),
+    false
+  );
+
+  const balanceBeforeNextDay = calculatePettyCashBalanceBefore({
+    transactions: [tx],
+    beforeYmd: '2026-12-04',
+  });
+  assert.equal(balanceBeforeNextDay, 150_000);
 });
 
 test('generatePettyCashRefNumber increments daily sequence cleanly', () => {
@@ -294,11 +421,9 @@ test('petty cash finance confirmation workflow sets non-owner inputs pending, ma
   const report = calculateWeeklyPettyCashReport({
     weekStart: '2026-11-30',
     transactions: txs,
-    weeklyBudgets: [],
-    defaultWeeklyBudget: 500_000,
   });
-  // Rejected 999_000 must NOT inflate expense total
+  // Rejected 999_000 must NOT inflate expense total; pending top-up counts toward balance.
   assert.equal(report.totalExpense, 40_000);
   assert.equal(report.totalTopUp, 200_000);
-  assert.equal(report.remainingBalance, 660_000);
+  assert.equal(report.remainingBalance, 160_000);
 });

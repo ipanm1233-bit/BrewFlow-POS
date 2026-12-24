@@ -34,8 +34,6 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
     purchases,
     financeIncomes,
     pettyCashTransactions,
-    pettyCashWeeklyBudgets,
-    defaultWeeklyPettyCashBudget,
     inventory,
     menus,
     opnameLogs,
@@ -94,10 +92,6 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
     rangeData && rangeData.pettyCashTransactions.length > 0
       ? rangeData.pettyCashTransactions
       : pettyCashTransactions;
-  const reportPettyCashWeeklyBudgets =
-    rangeData && rangeData.pettyCashWeeklyBudgets.length > 0
-      ? rangeData.pettyCashWeeklyBudgets
-      : pettyCashWeeklyBudgets;
   const reportEmployeeAllowances =
     rangeData && rangeData.employeeAllowances.length > 0
       ? rangeData.employeeAllowances
@@ -113,8 +107,6 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
         purchases: reportPurchases,
         financeIncomes: reportIncomes,
         pettyCashTransactions: reportPettyCashTransactions,
-        pettyCashWeeklyBudgets: reportPettyCashWeeklyBudgets,
-        defaultWeeklyPettyCashBudget,
         inventory,
         menus,
         opnameLogs: reportOpnameLogs,
@@ -127,8 +119,6 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
       reportPurchases,
       reportIncomes,
       reportPettyCashTransactions,
-      reportPettyCashWeeklyBudgets,
-      defaultWeeklyPettyCashBudget,
       inventory,
       menus,
       reportOpnameLogs,
@@ -495,12 +485,16 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                 <div className="flex items-center gap-2">
                   <Banknote className="h-4 w-4 text-[#D97706]" />
                   <h3 className="text-xs font-bold uppercase tracking-wide text-[#1A2E26]">
-                    2. Penggunaan Petty Cash Bulanan &amp; Rekap Mingguan (Ditentukan Kasir)
+                    2. Penggunaan Petty Cash Bulanan &amp; Rekap Mingguan (Saldo Berjalan)
                   </h3>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold tabular-nums">
                   <span className="rounded-md bg-white px-2.5 py-1 text-[#1A2E26] border border-[#E5E7EB]">
-                    Alokasi: {formatRupiah(metrics.pettyCashAllocatedBudget)}
+                    Saldo Awal: {formatRupiah(metrics.pettyCashOpeningBalance)}
+                  </span>
+                  <span className="rounded-md bg-white px-2.5 py-1 text-[#109A58] border border-[#A7F3D0]">
+                    Penambahan: {formatRupiah(metrics.pettyCashTopUp)} (Modal Shift{' '}
+                    {formatRupiah(metrics.pettyCashShiftOpening)})
                   </span>
                   <span className="rounded-md bg-white px-2.5 py-1 text-[#D97706] border border-[#FDE68A]">
                     Terpakai: {formatRupiah(metrics.pettyCashExpenseTotal)} (
@@ -519,8 +513,8 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                     <tr>
                       <th className="px-3 py-2">Minggu</th>
                       <th className="px-3 py-2">Periode</th>
-                      <th className="px-3 py-2">Kasir Penentu</th>
-                      <th className="px-3 py-2 text-right">Alokasi + Top-Up</th>
+                      <th className="px-3 py-2 text-right">Saldo Awal</th>
+                      <th className="px-3 py-2 text-right">Penambahan (Top-Up + Modal Shift)</th>
                       <th className="px-3 py-2 text-right">Terpakai</th>
                       <th className="px-3 py-2 text-right">Sisa</th>
                     </tr>
@@ -532,9 +526,16 @@ export function OwnerMonthlyReportModal({ onClose }: OwnerMonthlyReportModalProp
                           Minggu {wk.weekNumber}
                         </td>
                         <td className="px-3 py-2 text-[#6B7280]">{wk.periodLabel}</td>
-                        <td className="px-3 py-2 text-[#1A2E26]">{wk.budgetSetByName}</td>
                         <td className="px-3 py-2 text-right tabular-nums text-[#1A2E26]">
-                          {formatRupiah(wk.allocatedBudget + wk.totalTopUp)}
+                          {formatRupiah(wk.openingBalance)}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-[#109A58]">
+                          +{formatRupiah(wk.totalTopUp)}
+                          {wk.shiftOpeningTotal > 0 && (
+                            <span className="block text-[10px] font-normal text-[#6B7280]">
+                              Modal shift {formatRupiah(wk.shiftOpeningTotal)}
+                            </span>
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right font-semibold tabular-nums text-[#D97706]">
                           {formatRupiah(wk.totalExpense)}{' '}

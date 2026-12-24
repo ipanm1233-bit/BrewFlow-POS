@@ -213,6 +213,59 @@ test('encodePurchaseNotesPreservingConversions & hydratePurchaseRowFromDb round-
   assert.equal(hydrated.items[1].stock_unit_price, 1.05);
 });
 
+test('encodePurchaseNotesPreservingConversions keeps identity conversion (factor 1, unit sama) across hydration', () => {
+  const encodedNotes = encodePurchaseNotesPreservingConversions({
+    notes: 'Beli galon',
+    items: [
+      {
+        inventory_item_id: 'inv-galon',
+        item_name: 'Galon Air Mineral',
+        unit: 'pcs',
+        quantity: 2,
+        unit_price: 20000,
+        net_line_total: 40000,
+        stock_unit: 'pcs',
+        stock_conversion_factor: 1,
+        stock_quantity: 2,
+        stock_unit_price: 20000,
+      },
+    ],
+  });
+  assert.match(encodedNotes, /\[BFMETA:/);
+
+  const hydrated = hydratePurchaseRowFromDb(
+    {
+      id: 'po-ident-1',
+      expense_category: 'pembelian_bahan_baku',
+      supplier_name: 'Depot Air',
+      invoice_number: 'INV-IDENT-1',
+      total_cost: 40000,
+      payment_method: 'transfer',
+      payment_status: 'paid',
+      notes: encodedNotes,
+      purchased_by_name: 'Owner',
+      purchase_date: '2026-12-01T10:00:00.000Z',
+    },
+    [
+      {
+        inventory_item_id: 'inv-galon',
+        item_name: 'Galon Air Mineral',
+        unit: 'pcs',
+        quantity: 2,
+        unit_price: 20000,
+      },
+    ]
+  );
+  assert.equal(hydrated.notes, 'Beli galon');
+  assert.equal(hydrated.total_cost, 40000);
+  assert.equal(hydrated.items[0].quantity, 2);
+  assert.equal(hydrated.items[0].unit, 'pcs');
+  assert.equal(hydrated.items[0].stock_unit, 'pcs');
+  assert.equal(hydrated.items[0].stock_conversion_factor, 1);
+  assert.equal(hydrated.items[0].stock_quantity, 2);
+  assert.equal(hydrated.items[0].stock_unit_price, 20000);
+});
+
 test('encodePurchaseNotesPreservingConversions and hydratePurchaseRowFromDb preserve Input Bebas skip_inventory_sync across reloads', () => {
   const encodedNotes = encodePurchaseNotesPreservingConversions({
     notes: 'Beli mendadak di warung sebelah',
