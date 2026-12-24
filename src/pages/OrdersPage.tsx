@@ -26,6 +26,7 @@ import { buildOrdersExcelData } from '../utils/excelExport';
 import { isOrderCancelled, normalizeOrderStatus } from '../utils/financeAnalytics';
 import { formatDateTime, formatRupiah } from '../utils/format';
 import { DEFAULT_PAGE_SIZE, paginateItems } from '../utils/pagination';
+import { resolveOrdersListViewState } from '../utils/ordersListState';
 import { canCancelOrders } from '../utils/rbac';
 import { SearchableSelect } from '../components/common/SearchableSelect';
 
@@ -33,10 +34,110 @@ interface OrdersPageProps {
   searchQuery: string;
 }
 
+function OrdersLoadingSkeleton() {
+  return (
+    <div
+      data-testid="orders-loading-skeleton"
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      aria-label="Memuat daftar pesanan"
+      className="animate-pulse"
+    >
+      <span className="sr-only">Memuat daftar pesanan...</span>
+
+      {/* Mobile Card Skeleton */}
+      <div className="divide-y divide-[#E5E7EB] md:hidden" aria-hidden="true">
+        {Array.from({ length: 4 }).map((_, index) => (
+          <div key={index} className="space-y-2.5 px-4 py-3.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 space-y-1.5">
+                <div className="h-3.5 w-24 rounded-full bg-[#E5E7EB]" />
+                <div className="h-3 w-40 max-w-full rounded-full bg-[#F3F4F6]" />
+              </div>
+              <div className="h-4 w-20 shrink-0 rounded-full bg-[#E5E7EB]" />
+            </div>
+            <div className="h-3 w-48 max-w-full rounded-full bg-[#F3F4F6]" />
+            <div className="flex items-center gap-2 pt-0.5">
+              <div className="h-9 w-24 rounded-lg bg-[#E5E7EB]" />
+              <div className="h-9 w-20 rounded-lg bg-[#F3F4F6]" />
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Desktop Table Skeleton */}
+      <div className="hidden overflow-x-auto md:block" aria-hidden="true">
+        <table className="w-full text-left text-sm">
+          <thead>
+            <tr className="border-b border-[#E5E7EB] bg-[#F4F6F5]/60 text-xs font-semibold text-[#6B7280]">
+              <th className="px-5 py-3.5">No. Order</th>
+              <th className="px-5 py-3.5">Waktu</th>
+              <th className="px-5 py-3.5">Pelanggan / Tipe</th>
+              <th className="px-5 py-3.5">Kasir</th>
+              <th className="px-5 py-3.5">Pembayaran</th>
+              <th className="px-5 py-3.5">Status</th>
+              <th className="px-5 py-3.5 text-right">Total</th>
+              <th className="px-5 py-3.5 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#E5E7EB]">
+            {Array.from({ length: 6 }).map((_, index) => (
+              <tr key={index}>
+                <td className="px-5 py-3.5">
+                  <div className="h-3.5 w-24 rounded-full bg-[#E5E7EB]" />
+                </td>
+                <td className="px-5 py-3.5">
+                  <div className="h-3 w-28 rounded-full bg-[#F3F4F6]" />
+                </td>
+                <td className="px-5 py-3.5">
+                  <div className="h-3.5 w-32 rounded-full bg-[#E5E7EB]" />
+                  <div className="mt-1.5 h-3 w-20 rounded-full bg-[#F3F4F6]" />
+                </td>
+                <td className="px-5 py-3.5">
+                  <div className="h-3 w-20 rounded-full bg-[#F3F4F6]" />
+                </td>
+                <td className="px-5 py-3.5">
+                  <div className="h-3 w-16 rounded-full bg-[#F3F4F6]" />
+                </td>
+                <td className="px-5 py-3.5">
+                  <div className="h-3 w-14 rounded-full bg-[#E5E7EB]" />
+                </td>
+                <td className="px-5 py-3.5">
+                  <div className="ml-auto h-3.5 w-20 rounded-full bg-[#E5E7EB]" />
+                </td>
+                <td className="px-5 py-3.5">
+                  <div className="ml-auto flex justify-end gap-3">
+                    <div className="h-3 w-14 rounded-full bg-[#E5E7EB]" />
+                    <div className="h-3 w-12 rounded-full bg-[#F3F4F6]" />
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div
+        className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E7EB] px-5 py-3.5"
+        aria-hidden="true"
+      >
+        <div className="h-3 w-40 rounded-full bg-[#F3F4F6]" />
+        <div className="flex items-center gap-2">
+          <div className="h-8 w-8 rounded-lg bg-[#F3F4F6]" />
+          <div className="h-8 w-8 rounded-lg bg-[#E5E7EB]" />
+          <div className="h-8 w-8 rounded-lg bg-[#F3F4F6]" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function OrdersPage({ searchQuery }: OrdersPageProps) {
   const { user } = useAuth();
   const {
     orders,
+    isHydratingFromSupabase,
     settings,
     activeCashierShift,
     shiftCalibrations,
@@ -95,6 +196,12 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
     () => paginateItems(filteredOrders, currentPage, pageSize),
     [filteredOrders, currentPage, pageSize]
   );
+
+  const ordersListViewState = resolveOrdersListViewState({
+    isHydrating: isHydratingFromSupabase,
+    totalOrders: orders.length,
+    visibleCount: paginatedOrders.items.length,
+  });
 
   const paymentLabel = (method: OrderRecord['payment_method']) =>
     method === 'qris' ? 'QRIS' : method === 'debit' ? 'Debit' : 'Tunai';
@@ -383,12 +490,28 @@ export function OrdersPage({ searchQuery }: OrdersPageProps) {
           </div>
         </div>
 
-        {paginatedOrders.items.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-14 text-center">
+        {ordersListViewState === 'skeleton' && <OrdersLoadingSkeleton />}
+
+        {(ordersListViewState === 'empty' || ordersListViewState === 'filtered-empty') && (
+          <div
+            data-testid="orders-empty-state"
+            className="flex flex-col items-center justify-center px-4 py-14 text-center"
+          >
             <ReceiptText className="h-9 w-9 text-[#6B7280]/50" />
-            <p className="mt-3 text-sm font-semibold text-[#1A2E26]">Belum ada pesanan</p>
+            <p className="mt-3 text-sm font-semibold text-[#1A2E26]">
+              {ordersListViewState === 'filtered-empty'
+                ? 'Tidak ada pesanan yang sesuai filter'
+                : 'Belum ada pesanan'}
+            </p>
+            <p className="mt-1 text-xs text-[#6B7280]">
+              {ordersListViewState === 'filtered-empty'
+                ? 'Coba ubah kata kunci atau reset filter untuk melihat semua pesanan.'
+                : 'Pesanan yang selesai checkout akan muncul di sini.'}
+            </p>
           </div>
-        ) : (
+        )}
+
+        {ordersListViewState === 'list' && (
           <>
           {/* Mobile Card List */}
           <div className="divide-y divide-[#E5E7EB] md:hidden" data-testid="orders-mobile-list">

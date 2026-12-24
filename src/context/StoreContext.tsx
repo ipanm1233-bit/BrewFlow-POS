@@ -422,6 +422,8 @@ interface StoreContextValue {
   menus: MenuItem[];
   inventory: InventoryItem[];
   orders: OrderRecord[];
+  /** True selama proses hydration data operasional dari Supabase masih berjalan. */
+  isHydratingFromSupabase: boolean;
   cashierShifts: CashierShiftRecord[];
   activeCashierShift: CashierShiftRecord | null;
   shiftModalMode: 'start' | 'end' | 'history' | null;
@@ -1405,6 +1407,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     []
   );
   const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
+  const hydrationInFlightRef = useRef<number>(0);
+  const [isHydratingFromSupabase, setIsHydratingFromSupabase] = useState<boolean>(() =>
+    Boolean(supabase)
+  );
   const [cashierShifts, setCashierShifts] = useState<CashierShiftRecord[]>(loadInitialCashierShifts);
   const [shiftModalMode, setShiftModalMode] = useState<'start' | 'end' | 'history' | null>(null);
   const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
@@ -6427,6 +6433,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // Hydrate ALL operational tables + employees from Supabase when either Supabase Auth OR Username session is active
   const refreshAllFromSupabase = useCallback(async () => {
     if (!supabase) return;
+    hydrationInFlightRef.current += 1;
+    setIsHydratingFromSupabase(true);
     try {
       const {
         data: { session },
@@ -6679,6 +6687,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     } catch {
       // Keep local state intact if remote tables are not yet created
+    } finally {
+      hydrationInFlightRef.current = Math.max(0, hydrationInFlightRef.current - 1);
+      if (hydrationInFlightRef.current === 0) {
+        setIsHydratingFromSupabase(false);
+      }
     }
   }, [
     persistEmployees,
@@ -7965,6 +7978,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       menus,
       inventory,
       orders,
+      isHydratingFromSupabase,
       cashierShifts,
       activeCashierShift,
       shiftModalMode,
@@ -8105,6 +8119,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       menus,
       inventory,
       orders,
+      isHydratingFromSupabase,
       cashierShifts,
       activeCashierShift,
       shiftModalMode,
