@@ -1,10 +1,48 @@
-# Backup BrewFlow POS ke Google Sheets (gratis)
+# Backup & Arsip Bulanan BrewFlow POS ke Google Sheets (gratis)
 
-Panduan ini membuat **backup otomatis harian** dari Supabase ke Google Spreadsheet.
-Script hanya **membaca** data (SELECT), tidak pernah mengubah atau menghapus data di Supabase.
+Panduan ini membuat **siklus arsip bulanan**:
+
+1. Setiap **tanggal 1 dan 2 pukul 02:00 WIB**, script membuat backup lengkap
+   semua tabel ke Google Spreadsheet baru di folder **BrewFlow Backups**.
+2. **Hanya jika backup selesai tanpa error**, script memanggil RPC
+   `purge_archived_monthly_data` untuk menghapus data transaksional
+   **sebelum awal bulan berjalan** dari Supabase.
+3. Jika backup gagal / ada tabel error, **purge tidak dijalankan** sehingga data
+   tetap aman di sistem.
+4. Tombol/fungsi `backupAll` manual **hanya membuat backup**, tidak menghapus data.
 
 > Untuk data yang sangat besar (puluhan ribu transaksi), Google Sheets tetap bisa,
 > tetapi backup CSV di Google Drive lebih cepat. Lihat bagian **Alternatif manual** di bawah.
+
+---
+
+## 0. Prasyarat database (sekali jalan)
+
+Owner harus menjalankan file SQL berikut di **Supabase Dashboard → SQL Editor**
+(jangan `supabase db push`):
+
+```
+supabase/20261224_p4_monthly_archive_purge.sql
+```
+
+File ini hanya membuat fungsi RPC `purge_archived_monthly_data` (idempotent,
+tidak menghapus data saat dijalankan). Pengaman purge:
+
+- hanya bisa dipanggil oleh karyawan aktif dengan role **Owner**;
+- hanya berjalan pada **tanggal 1 atau 2 WIB**;
+- wajib `p_confirm: true`;
+- cutoff selalu **awal bulan berjalan (WIB)** — tidak bisa ditentukan dari client;
+- shift kasir berstatus `open` tidak pernah dihapus;
+- tabel master/pengaturan (menu, resep, inventori, karyawan, pelanggan, voucher,
+  vendor, pengaturan toko, jadwal opname) **tidak dihapus**.
+
+Yang dihapus (hanya baris sebelum awal bulan berjalan): `orders` +
+`order_items`, `purchases` + `purchase_items`, `stock_opname_logs` +
+`stock_opname_details`, `cashier_shifts` (hanya yang `closed`),
+`petty_cash_transactions`, `finance_incomes`, `employee_allowance_logs`,
+`shift_calibrations`, `member_redemption_logs`, `login_audit_logs`,
+`whatsapp_logs`, `operational_notifications`, `restock_requests` (hanya yang
+`completed`), `daily_order_counters`, dan `petty_cash_weekly_budgets` lama.
 
 ---
 
@@ -61,9 +99,11 @@ Di Apps Script:
 | `SUPABASE_ANON_KEY` | anon public key |
 | `BACKUP_USERNAME` | `backup-bot` |
 | `BACKUP_PASSWORD` | password akun backup |
-| `RETENTION_DAYS` | `30` (opsional, jumlah hari backup disimpan) |
+| `RETENTION_DAYS` | `365` (opsional, jumlah hari file backup disimpan di Drive) |
+| `ENABLE_MONTHLY_PURGE` | `true` (opsional; isi `false` bila hanya ingin backup tanpa hapus data) |
 
 3. Klik **Save script properties**.
+4. Buka **Project Settings → Time zone**, pilih **Asia/Jakarta (WIB)**.
 
 ---
 
@@ -74,9 +114,11 @@ Di Apps Script:
 3. Setujui izin Google (Drive + Spreadsheet).
 4. Jika berhasil, akan muncul:
    - Folder **BrewFlow Backups** di Google Drive
-   - Trigger harian pukul **02:00** (timezone script)
+   - Dua trigger bulanan: **tanggal 1 dan 2 pukul 02:00 WIB**
+     (timezone project diset `Asia/Jakarta`)
 
-Setelah itu jalankan **`testLogin`** untuk memastikan koneksi dan jumlah data.
+Trigger lama (harian) otomatis dihapus oleh `setup`. Setelah itu jalankan
+**`testLogin`** untuk memastikan koneksi dan jumlah data.
 
 ---
 
@@ -96,6 +138,20 @@ Isinya:
 - Tab `_info` berisi waktu backup, jumlah baris, dan error (jika ada)
 
 Backup lama otomatis dipindahkan ke Trash setelah `RETENTION_DAYS` hari.
+Fungsi manual `backupAll` / menu **Backup sekarang** tidak menghapus data Supabase.
+
+### Tes siklus bulanan (tanggal 1 atau 2 WIB)
+
+Pilih fungsi **`monthlyArchiveAndPurge`** → **Run** (atau menu
+**BrewFlow → Backup + purge bulanan (tgl 1-2)**), lalu cek:
+
+- Di luar tanggal 1/2 WIB: fungsi mengembalikan `skipped: true` dan tidak
+  membuat backup maupun menghapus data.
+- Pada tanggal 1/2 WIB: backup dibuat tanpa error, lalu RPC purge dipanggil.
+  Tab `_info` akan mendapat baris tambahan **Purge arsip bulanan = BERHASIL**
+  beserta cutoff dan jumlah baris per tabel yang dihapus.
+- Jika ada tabel backup yang error, hasil berisi `purged: false` dan tidak ada
+  data Supabase yang dihapus.
 
 ---
 
@@ -103,13 +159,30 @@ Backup lama otomatis dipindahkan ke Trash setelah `RETENTION_DAYS` hari.
 
 Buka folder **BrewFlow Backups** di Google Drive. Pastikan:
 
-- Spreadsheet hari ini ada.
-- Tab `menus` berisi 34 menu.
-- Tab `menu_recipes` berisi 121 resep.
+- Spreadsheet terbaru ada.
+- Tab `menus` berisi menu terkini.
 - Tab `_info` tidak berisi `ERROR`.
+- Untuk backup tanggal 1/2, tab `_info` juga mencatat status purge.
 
 Jika ada `ERROR` pada tabel tertentu, biasanya karena akun backup tidak punya role
 yang cukup. Gunakan role Owner atau hapus tabel tersebut dari `TABLES`.
+Pada tanggal 1/2, backup yang error akan **membatalkan purge** (data tetap aman);
+perbaiki error lalu jalankan ulang `monthlyArchiveAndPurge`.
+
+---
+
+## 7b. Kirim analisa laporan bulanan ke Owner (email)
+
+Di aplikasi, buka **Laporan Bulanan Store** sebagai Owner (role tertinggi /
+superadmin operasional), lalu klik **Kirim Analisa ke Owner**. Ringkasan
+analisa (P&L, petty cash, arus kas, metode bayar, stok & opname) dikirim ke
+email Owner aktif yang terdaftar di Data Karyawan melalui endpoint
+`/api/send-report-email` (Vercel serverless, memakai `GMAIL_USER` +
+`GMAIL_APP_PASSWORD` atau `RESEND_API_KEY` yang sama dengan notifikasi login).
+
+- Penerima selalu di-resolve server dari database (bukan dari input browser).
+- Hanya sesi aktif dengan role **Owner** yang diizinkan; role lain ditolak 403.
+- Role `manager`, `head_barista`, dan `cashier` tidak melihat tombolnya.
 
 ---
 
@@ -177,6 +250,21 @@ dan `/rest/v1` yang tidak sengaja ikut tersalin.
 - Coba login akun tersebut lewat aplikasi BrewFlow.
 - Jika salah 5 kali, akun terkunci 15 menit.
 
+### `purge_archived_monthly_data HTTP 404` / `Could not find the function`
+
+File `supabase/20261224_p4_monthly_archive_purge.sql` belum dijalankan di
+Supabase SQL Editor. Jalankan file tersebut (idempotent), lalu ulangi.
+
+### `Purge ditolak: Purge hanya boleh dijalankan pada tanggal 1 atau 2 (WIB)`
+
+Normal jika trigger/tes dijalankan di luar tanggal 1 atau 2 WIB. RPC sengaja
+menolak agar data tidak terhapus di luar jadwal. Tidak ada data yang dihapus.
+
+### `Purge ditolak: Hanya Owner aktif ...`
+
+Akun `BACKUP_USERNAME` harus memiliki role **Owner** dan status Aktif, atau
+sesinya sudah kedaluwarsa.
+
 ### `permission denied` pada tabel tertentu
 
 Akun backup belum punya role yang cukup. Gunakan role Owner, atau hapus tabel
@@ -209,5 +297,8 @@ Untuk memperbaiki policy-nya secara permanen, jalankan
 - Batasi akses spreadsheet dan Apps Script hanya ke akun Google Owner.
 - Jangan bagikan link folder **BrewFlow Backups** ke publik.
 - Aktifkan 2FA di akun Google yang menjalankan script.
+- Penghapusan data hanya terjadi pada tanggal 1/2 WIB, hanya oleh role Owner,
+  hanya setelah backup selesai tanpa error. Simpan minimal satu backup sebelum
+  menjalankan purge manual.
 - Jika akun backup tidak dipakai lagi, nonaktifkan di menu Data Karyawan dan
   jalankan **Revoke semua sesi**.

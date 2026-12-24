@@ -7,6 +7,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 import handleAuthSessionRequest from './api/auth-session';
 import handleSendLoginAlertRequest from './api/send-login-alert';
+import handleSendReportEmailRequest from './api/send-report-email';
 import handleWebPushRequest from './api/web-push';
 
 export default defineConfig(() => {
@@ -101,6 +102,9 @@ export default defineConfig(() => {
           });
           server.middlewares.use('/api/send-login-alert', (req, res) => {
             void handleSendLoginAlertRequest(req, res);
+          });
+          server.middlewares.use('/api/send-report-email', (req, res) => {
+            void handleSendReportEmailRequest(req, res);
           });
           server.middlewares.use('/api/web-push', (req, res) => {
             void handleWebPushRequest(req, res);

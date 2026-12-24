@@ -9,6 +9,7 @@ import {
   canManageEmployees,
   canManageEmployeeShifts,
   canManageInventory,
+  canSendOwnerReportEmail,
   canViewHPP,
   getRoleDisplayLabel,
   getVisibleNavItems,
@@ -62,6 +63,13 @@ test('normalizeEmployeeRole and getRoleDisplayLabel support Head Barista', () =>
   assert.equal(normalizeEmployeeRole('Head Barista'), 'head_barista');
   assert.equal(normalizeEmployeeRole('Kepala Barista'), 'head_barista');
   assert.equal(getRoleDisplayLabel('head_barista'), 'Head Barista');
+});
+
+test('only Owner (superadmin operasional) can send monthly report analysis email', () => {
+  assert.equal(canSendOwnerReportEmail('owner'), true);
+  assert.equal(canSendOwnerReportEmail('manager'), false);
+  assert.equal(canSendOwnerReportEmail('head_barista'), false);
+  assert.equal(canSendOwnerReportEmail('cashier'), false);
 });
 
 test('no role (including Owner) can permanently delete orders', () => {
